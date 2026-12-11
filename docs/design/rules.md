@@ -9,7 +9,7 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 | Id | Rule | Status |
 |---|---|---|
 | R-TURN-01 | Turn order is Red, Yellow, Green, Blue among factions that still own a capital. | done |
-| R-TURN-02 | `EndTurn` pays the ending faction's income (R-ECO), then applies upkeep (R-UNIT-02/03), town feeding (R-ECO-04), forest growth (R-FOR-03) and the victory check (R-VIC), then passes the turn; a full round increments the turn counter. The economy stages run per territory of the ending faction; a territory without a capital has no treasury and skips them. | income and upkeep done, rest open; decided (capital-less territories skip) |
+| R-TURN-02 | `EndTurn` pays the ending faction's income (R-ECO), then applies upkeep (R-UNIT-02/03), town feeding (R-ECO-04), forest growth (R-FOR-03) and the victory check (R-VIC), then passes the turn; a full round increments the turn counter. The economy stages run per territory of the ending faction; a territory without a capital has no treasury and skips them. | income, upkeep and town feeding done, rest open; decided (capital-less territories skip) |
 | R-TURN-03 | Any command of the current turn can be undone until `EndTurn`; undo replays from the turn start (`cl-session`). | done |
 | R-TURN-04 | The camera of a watching human follows the acting faction's moves. | open (app) |
 
@@ -20,8 +20,8 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 | R-ECO-01 | Owned empty tile: +1 wheat per turn. | done |
 | R-ECO-02 | Capital: +1 wheat, +1 gold per turn. | done |
 | R-ECO-03 | Field: +2 wheat per turn. | done |
-| R-ECO-04 | Town: +2 gold, −3 wheat per turn. Towns are fed whole, in tile-id order, after units, until the wheat runs out; an unfed town yields no gold. Example: 3 towns and 7 wheat → 2 towns fed, 4 gold, 6 wheat eaten. | open |
-| R-ECO-05 | Wheat feeds units before towns. | done (upkeep runs before feeding) |
+| R-ECO-04 | Town: +2 gold, −3 wheat per turn. Towns are fed whole, in tile-id order, after units, until the wheat runs out; an unfed town yields no gold. Example: 3 towns and 7 wheat → 2 towns fed, 4 gold, 6 wheat eaten. Town gold counts towards all-time gold (R-STAT-01); each unfed town is reported as `Event::TownUnfed`. | done |
+| R-ECO-05 | Wheat feeds units before towns. | done (upkeep runs before town feeding) |
 | R-ECO-06 | Forest: nothing. | done (no income branch) |
 
 ## Building (within the acting faction's territory, paid by that territory)

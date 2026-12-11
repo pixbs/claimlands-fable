@@ -6,6 +6,7 @@
 mod apply;
 mod command;
 pub mod constants;
+mod feeding;
 mod state;
 mod upkeep;
 
@@ -81,6 +82,105 @@ mod tests {
         assert_eq!(state.turn, 0);
         apply(&mut state, &board, Command::EndTurn).unwrap();
         assert_eq!((state.current, state.turn), (Faction::Red, 1));
+    }
+
+    #[test]
+    fn r_eco_04_end_turn_feeds_towns_after_income() {
+        let (board, mut state) = two_player_flower();
+        for i in 1..=3 {
+            state.tile_mut(TileId(i)).cover = Cover::Town;
+        }
+        state.tile_mut(TileId(4)).cover = Cover::Town;
+        // The capital's +1 wheat brings Red to 7 wheat for its 3 towns.
+        state.treasuries.get_mut(&TileId(0)).unwrap().wheat = 6;
+        let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert_eq!(
+            events,
+            vec![
+                Event::TreasuryChanged {
+                    capital: TileId(0),
+                    gold: 1,
+                    wheat: 1
+                },
+                Event::TreasuryChanged {
+                    capital: TileId(0),
+                    gold: 4,
+                    wheat: -6
+                },
+                Event::TownUnfed { tile: TileId(3) },
+                Event::TurnStarted {
+                    faction: Faction::Yellow,
+                    turn: 0
+                },
+            ]
+        );
+        assert_eq!(
+            state.treasuries[&TileId(0)],
+            Treasury { gold: 10, wheat: 1 }
+        );
+        assert_eq!(
+            state.stats.all_time_gold[&Faction::Red],
+            5,
+            "capital gold plus town gold"
+        );
+        assert_eq!(
+            state.treasuries[&TileId(5)],
+            Treasury { gold: 5, wheat: 5 },
+            "yellow's town eats on yellow's turn"
+        );
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert_eq!(
+            state.treasuries[&TileId(5)],
+            Treasury { gold: 8, wheat: 4 },
+            "income +1/+2, then one town fed +2/-3"
+        );
+        assert_eq!(state.stats.all_time_gold[&Faction::Yellow], 3);
+    }
+
+    proptest::proptest! {
+        /// R-ECO-04 on any town layout and treasury: `min(towns, wheat / 3)` towns eat, the
+        /// fed ones are the lowest ids, and every gold piece they yield is counted.
+        #[test]
+        fn r_eco_04_feeds_lowest_ids_while_wheat_lasts(
+            towns in proptest::collection::vec(proptest::bool::ANY, 3),
+            wheat in -10i64..40,
+            gold in 0i64..20,
+        ) {
+            let (board, mut state) = two_player_flower();
+            let town_ids: Vec<TileId> = (1..=3u32)
+                .filter(|&i| towns[i as usize - 1])
+                .map(TileId)
+                .collect();
+            for &id in &town_ids {
+                state.tile_mut(id).cover = Cover::Town;
+            }
+            let empty = 3 - town_ids.len() as i64;
+            *state.treasuries.get_mut(&TileId(0)).unwrap() = Treasury { gold, wheat };
+            let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+
+            let after_income = wheat + constants::CAPITAL_WHEAT + empty * constants::EMPTY_WHEAT;
+            let fed = (town_ids.len() as i64).min(after_income.max(0) / constants::TOWN_WHEAT);
+            let town_gold = fed * constants::TOWN_GOLD;
+            proptest::prop_assert_eq!(
+                state.treasuries[&TileId(0)],
+                Treasury {
+                    gold: gold + constants::CAPITAL_GOLD + town_gold,
+                    wheat: after_income - fed * constants::TOWN_WHEAT,
+                }
+            );
+            proptest::prop_assert_eq!(
+                state.stats.all_time_gold[&Faction::Red],
+                constants::CAPITAL_GOLD + town_gold
+            );
+            let unfed: Vec<TileId> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::TownUnfed { tile } => Some(*tile),
+                    _ => None,
+                })
+                .collect();
+            proptest::prop_assert_eq!(&unfed[..], &town_ids[fed as usize..]);
+        }
     }
 
     #[test]
@@ -379,6 +479,55 @@ mod tests {
             "towns never take wheat the units need"
         );
         assert_eq!(state.treasuries[&TileId(0)].wheat, 0);
+    }
+
+    #[test]
+    fn r_eco_05_starvation_then_towns_eat_the_remaining_wheat() {
+        let (board, mut state) = two_player_flower();
+        state.tile_mut(TileId(2)).cover = Cover::Town;
+        state.tile_mut(TileId(3)).cover = Cover::Town;
+        place(&mut state, 1, UnitKind::Knight, Faction::Red, 0);
+        place(&mut state, 2, UnitKind::Knight, Faction::Red, 1);
+        place(&mut state, 3, UnitKind::Pawn, Faction::Red, 0);
+        // income: capital 1 gold 1 wheat, tile 1 one wheat -> 1 gold, 8 wheat.
+        // upkeep: two knights need 2 gold, so the older knight starves; the rest eat 1 gold, 3 wheat.
+        // feeding: 5 wheat left feeds town 2 (+2 gold, -3 wheat); town 3 goes hungry.
+        // Fed first, both towns would eat 6 of the 8 wheat and starve the units instead.
+        set_treasury(&mut state, 0, 0, 6);
+        let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert_eq!(
+            events,
+            vec![
+                Event::TreasuryChanged {
+                    capital: TileId(0),
+                    gold: 1,
+                    wheat: 2
+                },
+                Event::UnitDied {
+                    tile: TileId(1),
+                    kind: UnitKind::Knight,
+                    cause: DeathCause::Starved
+                },
+                Event::TreasuryChanged {
+                    capital: TileId(0),
+                    gold: -1,
+                    wheat: -3
+                },
+                Event::TreasuryChanged {
+                    capital: TileId(0),
+                    gold: 2,
+                    wheat: -3
+                },
+                Event::TownUnfed { tile: TileId(3) },
+                Event::TurnStarted {
+                    faction: Faction::Yellow,
+                    turn: 0
+                },
+            ]
+        );
+        assert_eq!(state.treasuries[&TileId(0)], Treasury { gold: 2, wheat: 2 });
+        assert_eq!(state.stats.lost[&Faction::Red], 1);
+        assert_eq!(state.stats.all_time_gold[&Faction::Red], 3);
     }
 
     #[test]
