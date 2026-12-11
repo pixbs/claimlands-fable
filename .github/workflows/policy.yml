@@ -1,10 +1,11 @@
 name: policy
 
 # Attribution and naming firewall (docs/workflow.md). Required on main: a pull request cannot merge
-# while this fails. Runs on every edit so a changed title or body is re-checked.
+# while this fails. Runs on every edit so a changed title or body is re-checked, and on every label
+# change so the `visual-change` label a baseline update needs is re-checked too.
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened, ready_for_review]
+    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -47,6 +48,7 @@ jobs:
           SKIP_BODY: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && '1' || '0' }}
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
         run: |
           set +e
           [ -f body.md ] || gh pr view "$PR" --json body -q .body > body.md
@@ -55,6 +57,7 @@ jobs:
             bash .github/policy/check.sh pr-title "$TITLE"
             bash .github/policy/check.sh pr-body-file body.md
             bash .github/policy/check.sh commits "$BASE_SHA..$HEAD_SHA"
+            bash .github/policy/check.sh baselines "$BASE_SHA...$HEAD_SHA" "$LABELS"
           } > findings.txt 2>&1
           added=$(git diff --numstat "$BASE_SHA..$HEAD_SHA" -- . ':!fixtures/**' ':!**/snapshots/**' ':!Cargo.lock' ':!vendor/**' | awk '{s+=$1} END {print s+0}')
           echo "added=$added" >> "$GITHUB_OUTPUT"

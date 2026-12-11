@@ -3398,6 +3398,7 @@ dependencies = [
  "anyhow",
  "cargo_metadata",
  "clap",
+ "image",
  "regex",
  "serde_json",
  "tiny_http",

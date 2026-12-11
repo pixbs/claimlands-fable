@@ -2,7 +2,8 @@
 
 Golden values extracted from `reference/hex-planet.html` by `reference/harness/extract.mjs`. Tests
 in `crates/*/tests/fixtures.rs` replay them. Do not edit by hand; regenerate with
-`cargo xtask fixtures` and review the diff.
+`cargo xtask fixtures` and review the diff. The one exception is `baseline/`: renders of the Rust
+web build, written by `cargo xtask screenshot --update` (`docs/testing.md`, "Visual regression").
 
 | Path | Holds | Consumed by |
 |---|---|---|
@@ -22,6 +23,7 @@ in `crates/*/tests/fixtures.rs` replay them. Do not edit by hand; regenerate wit
 | `scenery/clouds-n8.json` | deck scales, materials, injected shader and uniforms | `cl-render` (M1) |
 | `scenery/n4-s31676-border.json`, `-ring.json` | territory outline ribbons, hover ring | `cl-scenery` (M1) |
 | `scenery/space-<W>x<H>.json` | vignette and star quads with flicker states | `cl-scenery` (M1) |
+| `baseline/<view>.png` | the web build rendered headless, one PNG per view (`planet`, `close`) | `cargo xtask screenshot --check` |
 
 Mesh attributes are summarised as length, `sha256` of the little-endian `f32` bytes, `sha256` of the
 values quantised to 1e-6, the first 64 floats and a stride-97 sample; `--full` dumps of the complete

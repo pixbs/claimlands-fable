@@ -1,0 +1,9 @@
+{
+  "name": "claimlands-screenshot",
+  "private": true,
+  "description": "Pins the Chromium build `cargo xtask screenshot` renders with; see docs/testing.md.",
+  "type": "module",
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}
