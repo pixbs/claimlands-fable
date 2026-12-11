@@ -263,6 +263,39 @@ mod tests {
     }
 
     #[test]
+    fn r_vic_02_a_won_match_cannot_be_undone_and_replays_to_the_same_winner() {
+        // Red owns 4 of the 7 land tiles; at 50 % for one turn it wins as it ends its first turn.
+        let level = Level::parse(
+            "CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;victory=majority:50,1;\
+             tiles=0-6L,0-3N,0CR,1-3ER,5CY,4EY,6EY",
+        )
+        .unwrap();
+        let mut s = Session::start(level).unwrap();
+        s.apply(Command::BuildField { at: TileId(1) }).unwrap();
+        let events = s.apply(Command::EndTurn).unwrap();
+        assert_eq!(
+            events.last(),
+            Some(&Event::Victory {
+                faction: Faction::Red
+            })
+        );
+        assert_eq!(s.state().winner, Some(Faction::Red));
+        // The winning `EndTurn` closed the turn: nothing is left to undo, and no command or AI
+        // turn is accepted afterwards.
+        let won = s.state().clone();
+        assert_eq!(s.undo(), None);
+        assert_eq!(
+            s.apply(Command::BuildField { at: TileId(2) }),
+            Err(RuleError::GameOver)
+        );
+        assert_eq!(s.play_ai(), None);
+        assert_eq!(s.state(), &won);
+        assert_eq!(s.recording().commands.len(), 2);
+        let replayed = Session::replay(&s.recording()).unwrap();
+        assert_eq!(replayed.state(), &won);
+    }
+
+    #[test]
     fn play_ai_does_nothing_once_the_match_is_over() {
         let mut s = tiny();
         s.apply(Command::EndTurn).unwrap();
