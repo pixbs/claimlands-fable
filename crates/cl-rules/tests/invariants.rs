@@ -1,0 +1,1030 @@
+#![allow(clippy::pedantic)]
+//! Random games keep the invariants of `docs/design/rules.md`.
+//!
+//! Each case builds a small hex board (some of it sea, rimmed or wrapped) with two to four
+//! factions, one territory and one capital each, random covers, units and treasuries, then
+//! drives a few hundred commands through `apply`: most are picked from `legal_commands`, some
+//! are `EndTurn`, and some are random probes that are usually refused. After every step:
+//!
+//! - every command `legal_commands` lists is accepted by `apply` (each is tried on a copy), and
+//!   an accepted command was listed;
+//! - a refused command leaves the state bit-identical;
+//! - the state passes [`check_state`] and the step passes [`check_step`], which report every
+//!   broken invariant with its rule id, one message each;
+//!
+//! and at the end the log of accepted commands, replayed from the start, reproduces every
+//! intermediate state and every event list (R-STAT-02).
+//!
+//! One invariant is checked only in part until split and merge land (TODO(#29), see
+//! [`unsettles_capitals`]): every territory has exactly one capital.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use cl_model::{
+    Board, Cover, Faction, GraphBoard, Terrain, TileId, TileState, UnitKind, WorldSnapshot,
+};
+use cl_rules::{
+    Command, DeathCause, Event, GameState, Settings, Treasury, apply, legal_commands, territories,
+};
+use proptest::prelude::*;
+use proptest::sample::Index;
+
+/// Widest and tallest board side. 6 × 6 = 36 tiles is large enough for territories to touch,
+/// split and surround one another, and small enough that a game reaches every rule within a few
+/// hundred commands.
+const MAX_SIDE: u32 = 6;
+
+/// Tiles of the largest board.
+const MAX_TILES: usize = (MAX_SIDE * MAX_SIDE) as usize;
+
+/// Tile ids a probe may name: a few beyond the largest board, so `NoSuchTile` is exercised.
+const PROBE_IDS: u32 = MAX_TILES as u32 + 4;
+
+/// Largest starting territory, in tiles.
+const MAX_START_TILES: usize = 8;
+
+/// Commands per game. Long enough for several rounds of every faction, captures, relocations
+/// and starvation; see `CASES` for the time budget.
+const STEPS: std::ops::RangeInclusive<usize> = 150..=300;
+
+/// Games per run: about 25 000 accepted commands, each preceded by a check that `apply` accepts
+/// every listed command. Measured on a 4-core container for this many games: 1.1 s under the
+/// `test` profile (`opt-level = 2`), which CI's `cargo nextest run` and `cargo xtask test` use;
+/// 0.7 s in release; 5.3 s with optimisation off. That keeps the test inside the 10 s budget of
+/// issue #32 even unoptimised or under coverage instrumentation, while 256 games would take 10.7 s
+/// unoptimised. Every 64 games typically take about 530 units and 315 capitals, relocate about
+/// 230 treasuries to new capitals, found about 75 capitals without one and starve about 200 units.
+const CASES: u32 = 128;
+
+// ---------------------------------------------------------------------------------------------
+// Boards and starting positions.
+
+/// A `width × height` patch of hexagons in axial coordinates; tile `q + width·r` sits at
+/// `(q, r)`. With `wrap` both edges wrap round, so there is no rim, as on the sphere.
+fn hex_patch(width: u32, height: u32, wrap: bool) -> GraphBoard {
+    let mut edges = Vec::new();
+    for r in 0..height {
+        for q in 0..width {
+            // Three of the six directions; the other three are the same edges seen from the far
+            // tile.
+            for (dq, dr) in [(1i64, 0i64), (0, 1), (1, -1)] {
+                let (nq, nr) = (i64::from(q) + dq, i64::from(r) + dr);
+                let inside =
+                    (0..i64::from(width)).contains(&nq) && (0..i64::from(height)).contains(&nr);
+                if inside || wrap {
+                    let nq = nq.rem_euclid(i64::from(width)) as u32;
+                    let nr = nr.rem_euclid(i64::from(height)) as u32;
+                    edges.push((q + width * r, nq + width * nr));
+                }
+            }
+        }
+    }
+    GraphBoard::from_edges((width * height) as usize, &edges)
+}
+
+/// The random choices behind one starting position; [`Setup::build`] turns them into a board
+/// and a state that satisfies every invariant.
+#[derive(Debug, Clone)]
+struct Setup {
+    width: u32,
+    height: u32,
+    /// Sides at least 3 wrap without repeating a neighbour.
+    wrap: bool,
+    /// Per tile: sea. Tile 0 is always land, so the first faction always finds a seed.
+    sea: Vec<bool>,
+    /// Per faction in play: which free land tile seeds its territory, and how many tiles the
+    /// territory grows to.
+    factions: Vec<(Index, usize)>,
+    /// Per tile: cover selector for land that is not a capital.
+    covers: Vec<u8>,
+    /// Per tile: the kind of the unit standing there, if the tile is owned.
+    units: Vec<Option<UnitKind>>,
+    /// Per faction: starting gold and wheat.
+    treasuries: Vec<(i64, i64)>,
+    /// Match RNG seed (R-CAP-02 ties).
+    seed: u32,
+}
+
+impl Setup {
+    fn build(&self) -> (GraphBoard, GameState) {
+        let board = hex_patch(self.width, self.height, self.wrap);
+        let n = board.tile_count();
+        let mut tiles: Vec<TileState> = (0..n)
+            .map(|i| {
+                if self.sea[i] && i != 0 {
+                    TileState {
+                        terrain: Terrain::Sea,
+                        ..TileState::land()
+                    }
+                } else {
+                    TileState::land()
+                }
+            })
+            .collect();
+
+        // One territory per faction, grown breadth first from its seed over unowned land, with
+        // the capital on the seed.
+        let mut placed = Vec::new();
+        for (i, &(seed, size)) in self.factions.iter().enumerate() {
+            let faction = Faction::ALL[i];
+            let free: Vec<usize> = (0..n)
+                .filter(|&k| tiles[k].terrain.is_land() && tiles[k].owner.is_none())
+                .collect();
+            if free.is_empty() {
+                break;
+            }
+            let start = *seed.get(&free);
+            tiles[start].owner = Some(faction);
+            tiles[start].cover = Cover::Capital;
+            let mut grown = 1;
+            let mut queue = VecDeque::from([start]);
+            while let Some(k) = queue.pop_front() {
+                for &next in board.neighbors(TileId(k as u32)) {
+                    let t = &mut tiles[next.index()];
+                    if grown < size && t.terrain.is_land() && t.owner.is_none() {
+                        t.owner = Some(faction);
+                        grown += 1;
+                        queue.push_back(next.index());
+                    }
+                }
+            }
+            placed.push(faction);
+        }
+
+        for (k, tile) in tiles.iter_mut().enumerate() {
+            if !tile.terrain.is_land() || tile.cover == Cover::Capital {
+                continue;
+            }
+            tile.cover = match self.covers[k] % 8 {
+                0..=4 => Cover::None,
+                5 => Cover::Forest,
+                6 => Cover::Field,
+                _ => Cover::Town,
+            };
+            if let (Some(owner), Some(kind)) = (tile.owner, self.units[k]) {
+                tile.unit = Some(cl_model::UnitView {
+                    kind,
+                    owner,
+                    can_act: false,
+                });
+            }
+        }
+
+        let world = WorldSnapshot {
+            frequency: 2,
+            seed: 0,
+            tiles,
+        };
+        let settings = Settings {
+            factions: placed,
+            ..Settings::default()
+        };
+        let mut state = GameState::new(&world, settings, self.seed);
+        for id in state.treasuries.keys().copied().collect::<Vec<_>>() {
+            let owner = state.tile(id).owner.expect("capitals are owned");
+            let (gold, wheat) = self.treasuries[owner.index()];
+            state.treasuries.insert(id, Treasury { gold, wheat });
+        }
+        (board, state)
+    }
+}
+
+fn arb_setup() -> impl Strategy<Value = Setup> {
+    (3..=MAX_SIDE, 3..=MAX_SIDE, any::<bool>(), 2..=4usize).prop_flat_map(
+        |(width, height, wrap, players)| {
+            (
+                prop::collection::vec(prop::bool::weighted(0.2), MAX_TILES),
+                prop::collection::vec((any::<Index>(), 1..=MAX_START_TILES), players),
+                prop::collection::vec(any::<u8>(), MAX_TILES),
+                prop::collection::vec(
+                    prop::option::weighted(
+                        0.3,
+                        prop::sample::select(vec![
+                            UnitKind::Pawn,
+                            UnitKind::Warrior,
+                            UnitKind::Knight,
+                        ]),
+                    ),
+                    MAX_TILES,
+                ),
+                prop::collection::vec((0..=20i64, 0..=20i64), 4),
+                any::<u32>(),
+            )
+                .prop_map(move |(sea, factions, covers, units, treasuries, seed)| {
+                    Setup {
+                        width,
+                        height,
+                        wrap,
+                        sea,
+                        factions,
+                        covers,
+                        units,
+                        treasuries,
+                        seed,
+                    }
+                })
+        },
+    )
+}
+
+/// One move of the driver.
+#[derive(Debug, Clone)]
+enum Step {
+    /// A command other than `EndTurn` from `legal_commands`, picked by index; `EndTurn` when it
+    /// is the only one.
+    Legal(Index),
+    /// `EndTurn`.
+    EndTurn,
+    /// Any command on any tile id, mostly refused.
+    Probe(Command),
+}
+
+fn arb_probe() -> impl Strategy<Value = Command> {
+    let id = (0..PROBE_IDS).prop_map(TileId);
+    prop_oneof![
+        (id.clone(), id.clone()).prop_map(|(from, to)| Command::MoveUnit { from, to }),
+        id.clone().prop_map(|at| Command::RecruitPawn { at }),
+        id.clone().prop_map(|at| Command::Upgrade { at }),
+        id.clone().prop_map(|at| Command::BuildTown { at }),
+        id.prop_map(|at| Command::BuildField { at }),
+    ]
+}
+
+fn arb_step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        14 => any::<Index>().prop_map(Step::Legal),
+        3 => Just(Step::EndTurn),
+        3 => arb_probe().prop_map(Step::Probe),
+    ]
+}
+
+// ---------------------------------------------------------------------------------------------
+// The invariants.
+
+/// Every invariant a single state must satisfy, as one message per violation, each led by the
+/// rule it breaks. Empty when the state is sound. `capitals_settled` is `false` once the game
+/// has made a split or merge that R-CAP-03..05 would resolve (see [`unsettles_capitals`]).
+fn check_state(state: &GameState, board: &dyn Board, capitals_settled: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if state.tiles.len() != board.tile_count() {
+        out.push(format!(
+            "[board] the state has {} tiles, the board {}",
+            state.tiles.len(),
+            board.tile_count()
+        ));
+        return out;
+    }
+
+    let capitals: BTreeSet<TileId> = state
+        .ids()
+        .filter(|&id| state.tile(id).cover == Cover::Capital)
+        .collect();
+    for id in state.ids() {
+        let tile = state.tile(id);
+        // Sea tiles never carry cover, owner or unit (crate README).
+        if !tile.terrain.is_land()
+            && (tile.cover != Cover::None || tile.owner.is_some() || tile.unit.is_some())
+        {
+            out.push(format!("[sea] sea tile {id} carries {tile:?}"));
+        }
+        // R-CAP-02 / R-CAP-04: a capital records its founding turn, and only a capital does.
+        match (tile.cover == Cover::Capital, tile.capital_born) {
+            (true, None) => out.push(format!("[R-CAP-04] capital {id} has no founding turn")),
+            (false, Some(_)) => out.push(format!(
+                "[R-CAP-04] {id} is a {:?}, not a capital, but has a founding turn",
+                tile.cover
+            )),
+            (true, Some(born)) if born > state.turn => out.push(format!(
+                "[R-CAP-04] capital {id} was founded on turn {born}, after the current turn {}",
+                state.turn
+            )),
+            _ => {}
+        }
+        // R-CAP-02: a capital belongs to a territory.
+        if tile.cover == Cover::Capital && tile.owner.is_none() {
+            out.push(format!("[R-CAP-02] capital {id} has no owner"));
+        }
+        if let Some(unit) = tile.unit {
+            // R-UNIT-04 / R-UNIT-10: a unit stands on its own land; R-CAP-02 leaves the units
+            // of a dissolved territory on unowned land. Never on a rival's tile: entering one
+            // claims it.
+            if let Some(owner) = tile.owner
+                && owner != unit.owner
+            {
+                out.push(format!(
+                    "[R-UNIT-10] a {:?} unit stands on {id}, which {owner:?} owns",
+                    unit.owner
+                ));
+            }
+            if unit.born > state.turn {
+                out.push(format!(
+                    "[R-UNIT-03] the unit on {id} was born on turn {}, after the current turn {}",
+                    unit.born, state.turn
+                ));
+            }
+        }
+    }
+
+    // Treasuries are keyed by capital tile, one per capital (R-CAP-01, R-CAP-02, crate README).
+    let keys: BTreeSet<TileId> = state.treasuries.keys().copied().collect();
+    for id in keys.difference(&capitals) {
+        out.push(format!(
+            "[R-CAP-02] treasury keyed by {id}, which is not a capital"
+        ));
+    }
+    for id in capitals.difference(&keys) {
+        out.push(format!("[R-CAP-02] capital {id} has no treasury"));
+    }
+    // R-UNIT-03 starves units rather than overdraw, R-ECO-04 feeds towns only from wheat in
+    // hand, purchases check the gold first, and R-CAP-01 takes a share of a positive treasury.
+    for (id, t) in &state.treasuries {
+        if t.gold < 0 || t.wheat < 0 {
+            out.push(format!(
+                "[R-UNIT-03] the treasury of {id} is in debt: {} gold, {} wheat",
+                t.gold, t.wheat
+            ));
+        }
+    }
+
+    // R-CAP-02: every territory has exactly one capital.
+    if capitals_settled {
+        for territory in territories(state, board) {
+            let held: Vec<TileId> = territory
+                .tiles
+                .iter()
+                .copied()
+                .filter(|id| capitals.contains(id))
+                .collect();
+            if held.len() != 1 {
+                out.push(format!(
+                    "[R-CAP-02] the {:?} territory of {} tiles from {} has capitals {held:?}",
+                    territory.owner,
+                    territory.tiles.len(),
+                    territory.tiles[0]
+                ));
+            }
+        }
+    }
+
+    // R-TURN-01: the faction to move is in play and, while anyone owns a capital, owns one.
+    let living = state.living_factions();
+    if !state.settings.factions.contains(&state.current) {
+        out.push(format!(
+            "[R-TURN-01] {:?} moves but is not in play",
+            state.current
+        ));
+    } else if state.winner.is_none() && !living.is_empty() && !living.contains(&state.current) {
+        out.push(format!(
+            "[R-TURN-01] {:?} moves without a capital; living: {living:?}",
+            state.current
+        ));
+    }
+    // R-STAT-01: completed rounds.
+    if state.stats.turns != state.turn {
+        out.push(format!(
+            "[R-STAT-01] stats count {} turns, the state is on turn {}",
+            state.stats.turns, state.turn
+        ));
+    }
+
+    // `legal_commands`: each command once, `EndTurn` last, nothing once the match is over.
+    let legal = legal_commands(state, board);
+    if state.winner.is_some() {
+        if !legal.is_empty() {
+            out.push("[R-VIC] the match is over but commands are listed".to_string());
+        }
+    } else {
+        let unique: BTreeSet<String> = legal.iter().map(|c| format!("{c:?}")).collect();
+        if unique.len() != legal.len() {
+            out.push("[legal] legal_commands lists a command twice".to_string());
+        }
+        let ends = legal.iter().filter(|c| **c == Command::EndTurn).count();
+        if ends != 1 || legal.last() != Some(&Command::EndTurn) {
+            out.push(format!(
+                "[R-TURN-02] legal_commands lists EndTurn {ends} times, last: {:?}",
+                legal.last()
+            ));
+        }
+    }
+    out
+}
+
+/// What the events of an accepted command say the tiles and treasuries became.
+#[derive(Debug, Default)]
+struct Replayed {
+    owners: Vec<Option<Faction>>,
+    covers: Vec<Cover>,
+    units: Vec<Option<(Faction, UnitKind)>>,
+    treasuries: BTreeMap<TileId, Treasury>,
+}
+
+/// Every invariant of one accepted command, `before` to `after` with its `events`, one message
+/// per violation.
+fn check_step(
+    before: &GameState,
+    after: &GameState,
+    cmd: Command,
+    events: &[Event],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mover = before.current;
+
+    // R-TURN-01 / R-TURN-02: only EndTurn passes the turn, to the next faction that owns a
+    // capital, and a full round increments the turn counter.
+    let starts: Vec<&Event> = events
+        .iter()
+        .filter(|e| matches!(e, Event::TurnStarted { .. }))
+        .collect();
+    if cmd == Command::EndTurn {
+        let order = before.living_factions();
+        let (next, wrapped) = match order.iter().position(|f| *f == mover) {
+            Some(pos) => (order[(pos + 1) % order.len()], pos + 1 == order.len()),
+            None => (after.current, after.turn == before.turn + 1),
+        };
+        if after.current != next {
+            out.push(format!(
+                "[R-TURN-01] after {mover:?} ends its turn {:?} moves, not {next:?}",
+                after.current
+            ));
+        }
+        let turn = before.turn + u32::from(wrapped);
+        if after.turn != turn {
+            out.push(format!(
+                "[R-TURN-02] the turn counter went from {} to {}, not {turn}",
+                before.turn, after.turn
+            ));
+        }
+        let expected = Event::TurnStarted {
+            faction: after.current,
+            turn: after.turn,
+        };
+        if starts.len() != 1 || events.last() != Some(&expected) {
+            out.push(format!(
+                "[R-TURN-02] EndTurn must end with exactly one {expected:?}; got {starts:?}"
+            ));
+        }
+    } else {
+        if (after.current, after.turn) != (before.current, before.turn) {
+            out.push(format!(
+                "[R-TURN-02] {cmd:?} passed the turn from {:?} on {} to {:?} on {}",
+                before.current, before.turn, after.current, after.turn
+            ));
+        }
+        if !starts.is_empty() {
+            out.push(format!("[R-TURN-02] {cmd:?} reported {starts:?}"));
+        }
+    }
+
+    // Units: a command touches only the units on the tiles it names; EndTurn starves units of
+    // the ending faction only (R-UNIT-03) and gives the next faction its moves back (R-UNIT-04).
+    let named: Vec<TileId> = match cmd {
+        Command::MoveUnit { from, to } => vec![from, to],
+        Command::RecruitPawn { at } | Command::Upgrade { at } => vec![at],
+        Command::BuildTown { .. } | Command::BuildField { .. } | Command::EndTurn => vec![],
+    };
+    for id in before.ids() {
+        let (was, is) = (before.tile(id).unit, after.tile(id).unit);
+        if cmd == Command::EndTurn {
+            // The ending faction may also be the next one, when it is the last one standing.
+            let ok = match was {
+                None => is.is_none(),
+                Some(u) => {
+                    let kept = if u.owner == after.current {
+                        cl_rules::Unit { acted: false, ..u }
+                    } else {
+                        u
+                    };
+                    is == Some(kept) || (u.owner == mover && is.is_none())
+                }
+            };
+            if !ok {
+                out.push(format!(
+                    "[R-UNIT-03] EndTurn turned the unit on {id} from {was:?} into {is:?}"
+                ));
+            }
+        } else if !named.contains(&id) && was != is {
+            out.push(format!(
+                "[R-UNIT-04] {cmd:?} changed the unit on {id} from {was:?} to {is:?}"
+            ));
+        }
+        // R-UNIT-04, R-UNIT-08/09: one move or upgrade per unit and turn, and it uses the turn up.
+        if let Command::MoveUnit { from: at, .. } | Command::Upgrade { at } = cmd {
+            let acting = before.tile(at).unit;
+            let landed = match cmd {
+                Command::MoveUnit { to, .. } => after.tile(to).unit,
+                _ => after.tile(at).unit,
+            };
+            if acting.is_none_or(|u| u.acted || u.owner != mover) || landed.is_none_or(|u| !u.acted)
+            {
+                out.push(format!(
+                    "[R-UNIT-04] {cmd:?} acted with {acting:?}, which became {landed:?}"
+                ));
+            }
+        }
+        // R-CAP-02: units stay on the land of a dissolved territory; nothing else puts a unit on
+        // unowned land.
+        if let Some(u) = is
+            && after.tile(id).owner.is_none()
+            && was.map(|w| w.owner) != Some(u.owner)
+        {
+            out.push(format!(
+                "[R-UNIT-10] {cmd:?} put a {:?} unit on unowned {id}",
+                u.owner
+            ));
+        }
+    }
+
+    // R-STAT-01: kills, losses and all-time gold only grow, by exactly what the events report.
+    let captured = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                Event::UnitDied {
+                    cause: DeathCause::Captured,
+                    ..
+                }
+            )
+        })
+        .count() as u32;
+    let died = events
+        .iter()
+        .filter(|e| matches!(e, Event::UnitDied { .. }))
+        .count() as u32;
+    let total = |m: &BTreeMap<Faction, u32>| m.values().sum::<u32>();
+    if total(&after.stats.killed) != total(&before.stats.killed) + captured {
+        out.push(format!(
+            "[R-STAT-01] {captured} units were taken but kills went from {} to {}",
+            total(&before.stats.killed),
+            total(&after.stats.killed)
+        ));
+    }
+    if total(&after.stats.lost) != total(&before.stats.lost) + died {
+        out.push(format!(
+            "[R-STAT-01] {died} units died but losses went from {} to {}",
+            total(&before.stats.lost),
+            total(&after.stats.lost)
+        ));
+    }
+    for f in Faction::ALL {
+        let get = |s: &GameState| s.stats.all_time_gold.get(&f).copied().unwrap_or(0);
+        if get(after) < get(before) {
+            out.push(format!(
+                "[R-STAT-01] all-time gold of {f:?} fell from {} to {}",
+                get(before),
+                get(after)
+            ));
+        }
+    }
+
+    // The events describe the change: folding them over `before` gives `after`'s owners,
+    // covers, units and treasuries (the view and the replay read nothing else).
+    let mut r = Replayed {
+        owners: before.tiles.iter().map(|t| t.owner).collect(),
+        covers: before.tiles.iter().map(|t| t.cover).collect(),
+        units: before
+            .tiles
+            .iter()
+            .map(|t| t.unit.map(|u| (u.owner, u.kind)))
+            .collect(),
+        treasuries: before.treasuries.clone(),
+    };
+    for event in events {
+        if let Err(e) = fold(&mut r, mover, *event) {
+            out.push(format!("[events] {cmd:?}: {e}"));
+        }
+    }
+    r.treasuries
+        .retain(|id, _| after.tile(*id).cover == Cover::Capital);
+    for id in after.ids() {
+        let t = after.tile(id);
+        let k = id.index();
+        if r.owners[k] != t.owner {
+            out.push(format!(
+                "[events] {cmd:?}: events leave {id} owned by {:?}, the state by {:?}",
+                r.owners[k], t.owner
+            ));
+        }
+        if r.covers[k] != t.cover {
+            out.push(format!(
+                "[events] {cmd:?}: events leave {id} with {:?}, the state with {:?}",
+                r.covers[k], t.cover
+            ));
+        }
+        if r.units[k] != t.unit.map(|u| (u.owner, u.kind)) {
+            out.push(format!(
+                "[events] {cmd:?}: events leave {:?} on {id}, the state {:?}",
+                r.units[k], t.unit
+            ));
+        }
+    }
+    if r.treasuries != after.treasuries {
+        out.push(format!(
+            "[events] {cmd:?}: events give treasuries {:?}, the state {:?}",
+            r.treasuries, after.treasuries
+        ));
+    }
+    out
+}
+
+/// Applies one event to `r`, checking that it starts from what `r` holds.
+fn fold(r: &mut Replayed, mover: Faction, event: Event) -> Result<(), String> {
+    match event {
+        Event::TurnStarted { .. } | Event::TownUnfed { .. } | Event::Victory { .. } => {}
+        Event::TreasuryChanged {
+            capital,
+            gold,
+            wheat,
+        } => {
+            let t = r.treasuries.entry(capital).or_default();
+            t.gold += gold;
+            t.wheat += wheat;
+        }
+        Event::OwnerChanged { tile, from, to } => {
+            let owner = &mut r.owners[tile.index()];
+            if *owner != from {
+                return Err(format!("{event:?} but {tile} was owned by {owner:?}"));
+            }
+            *owner = to;
+        }
+        Event::CoverChanged { tile, from, to } => {
+            let cover = &mut r.covers[tile.index()];
+            if *cover != from {
+                return Err(format!("{event:?} but {tile} held {cover:?}"));
+            }
+            *cover = to;
+        }
+        Event::UnitCreated { tile, kind } => {
+            let unit = &mut r.units[tile.index()];
+            if unit.is_some() {
+                return Err(format!("{event:?} on {unit:?}"));
+            }
+            *unit = Some((mover, kind));
+        }
+        Event::UnitUpgraded { tile, kind } => match &mut r.units[tile.index()] {
+            Some((_, k)) => *k = kind,
+            None => return Err(format!("{event:?} but no unit stands there")),
+        },
+        Event::UnitMoved { from, to } => {
+            let unit = r.units[from.index()].take();
+            if unit.is_none() || r.units[to.index()].is_some() {
+                return Err(format!(
+                    "{event:?} from {unit:?} onto {:?}",
+                    r.units[to.index()]
+                ));
+            }
+            r.units[to.index()] = unit;
+        }
+        Event::UnitDied { tile, kind, .. } => {
+            let unit = r.units[tile.index()].take();
+            if unit.map(|u| u.1) != Some(kind) {
+                return Err(format!("{event:?} but {unit:?} stood there"));
+            }
+        }
+        Event::CapitalMoved { from, to } => {
+            let treasury = from
+                .and_then(|f| r.treasuries.remove(&f))
+                .unwrap_or_default();
+            r.treasuries.insert(to, treasury);
+        }
+    }
+    Ok(())
+}
+
+/// TODO(#29): R-CAP-03..05 are not implemented, so a claim that cuts a rival territory leaves a
+/// part without a capital, one that joins two territories of the mover leaves two capitals, and
+/// a unit that stands on unowned land (R-CAP-02 dissolution) founds a territory without one.
+/// This says whether the accepted `cmd` did any of those; from then on the game no longer
+/// checks the one-capital invariant. A capital capture is not one of them: R-CAP-01 resolves
+/// every part it leaves. Delete this function and the flag when #29 lands.
+fn unsettles_capitals(before: &GameState, board: &dyn Board, cmd: Command) -> bool {
+    let Command::MoveUnit { to, .. } = cmd else {
+        return false;
+    };
+    let mover = before.current;
+    let victim = before.tile(to).owner;
+    if victim == Some(mover) {
+        return false;
+    }
+    let groups = territories(before, board);
+    let group_of = |id: TileId| {
+        groups
+            .iter()
+            .position(|t| t.tiles.binary_search(&id).is_ok())
+    };
+    let joined: BTreeSet<usize> = board
+        .neighbors(to)
+        .iter()
+        .filter(|n| before.tile(**n).owner == Some(mover))
+        .filter_map(|n| group_of(*n))
+        .collect();
+    if joined.len() != 1 {
+        return true;
+    }
+    let Some(victim) = victim else {
+        return false;
+    };
+    if before.tile(to).cover == Cover::Capital {
+        return false;
+    }
+    // Is the victim's territory still connected without `to`?
+    let rest: Vec<TileId> = groups[group_of(to).expect("owned")]
+        .tiles
+        .iter()
+        .copied()
+        .filter(|id| *id != to)
+        .collect();
+    let Some(&first) = rest.first() else {
+        return false;
+    };
+    let mut seen = BTreeSet::from([first]);
+    let mut queue = vec![first];
+    while let Some(id) = queue.pop() {
+        for &n in board.neighbors(id) {
+            if n != to && before.tile(n).owner == Some(victim) && seen.insert(n) {
+                queue.push(n);
+            }
+        }
+    }
+    seen.len() != rest.len()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The driver.
+
+/// Plays `steps` from `setup` and checks every invariant after every step, then replays the
+/// log.
+fn play(setup: &Setup, steps: &[Step]) -> Result<(), TestCaseError> {
+    let (board, start) = setup.build();
+    let report = |v: Vec<String>| v.join("\n  ");
+    let mut settled = true;
+    let initial = check_state(&start, &board, settled);
+    prop_assert!(initial.is_empty(), "start position:\n  {}", report(initial));
+
+    let mut state = start.clone();
+    let mut log: Vec<(Command, Vec<Event>, GameState)> = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
+        let legal = legal_commands(&state, &board);
+        if legal.is_empty() {
+            break;
+        }
+        // Every listed command is accepted (R-UI-01/02 and the AI rely on it).
+        for &cmd in &legal {
+            let mut probe = state.clone();
+            if let Err(e) = apply(&mut probe, &board, cmd) {
+                prop_assert!(
+                    false,
+                    "step {i}: legal_commands lists {cmd:?}, apply refuses it: {e}"
+                );
+            }
+        }
+        let cmd = match step {
+            Step::Legal(pick) => {
+                let actions: Vec<Command> = legal
+                    .iter()
+                    .copied()
+                    .filter(|c| *c != Command::EndTurn)
+                    .collect();
+                if actions.is_empty() {
+                    Command::EndTurn
+                } else {
+                    *pick.get(&actions)
+                }
+            }
+            Step::EndTurn => Command::EndTurn,
+            Step::Probe(cmd) => *cmd,
+        };
+        let before = state.clone();
+        match apply(&mut state, &board, cmd) {
+            Ok(events) => {
+                prop_assert!(
+                    legal.contains(&cmd),
+                    "step {i}: apply accepted {cmd:?}, which legal_commands does not list"
+                );
+                if unsettles_capitals(&before, &board, cmd) {
+                    settled = false;
+                }
+                let mut broken = check_step(&before, &state, cmd, &events);
+                broken.extend(check_state(&state, &board, settled));
+                prop_assert!(
+                    broken.is_empty(),
+                    "step {i}, {cmd:?}:\n  {}",
+                    report(broken)
+                );
+                log.push((cmd, events, state.clone()));
+            }
+            Err(e) => {
+                prop_assert!(
+                    !legal.contains(&cmd),
+                    "step {i}: legal_commands lists {cmd:?}, apply refuses it: {e}"
+                );
+                prop_assert!(
+                    state == before,
+                    "step {i}: refused {cmd:?} ({e}) changed the state"
+                );
+            }
+        }
+    }
+
+    // R-STAT-02: the level plus the command log reproduce the match, state and events alike.
+    let mut replay = start;
+    for (i, (cmd, events, after)) in log.iter().enumerate() {
+        let again = apply(&mut replay, &board, *cmd);
+        prop_assert_eq!(
+            again.as_ref(),
+            Ok(events),
+            "replayed command {} ({:?})",
+            i,
+            cmd
+        );
+        prop_assert!(
+            &replay == after,
+            "replayed command {i} ({cmd:?}) reached another state"
+        );
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+    /// R-STAT-02, R-TURN-01/02, R-CAP-01/02, R-UNIT-03/04/10, R-STAT-01 and `legal_commands`
+    /// under random play: see the module documentation.
+    #[test]
+    fn r_stat_02_random_command_sequences_keep_the_invariants(
+        setup in arb_setup(),
+        steps in prop::collection::vec(arb_step(), STEPS),
+    ) {
+        play(&setup, &steps)?;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The checkers catch what they claim to: each broken invariant on a sound position is reported
+// under its rule.
+
+/// The flower: Red owns the centre (capital) and ring tiles 1–3 with a pawn on 2, Yellow owns
+/// 4–6 with a capital on 5. Red to move.
+fn flower_game() -> (GraphBoard, GameState) {
+    let mut tiles = vec![TileState::land(); 7];
+    for (i, tile) in tiles.iter_mut().enumerate() {
+        tile.owner = Some(if i <= 3 {
+            Faction::Red
+        } else {
+            Faction::Yellow
+        });
+    }
+    tiles[0].cover = Cover::Capital;
+    tiles[5].cover = Cover::Capital;
+    tiles[2].unit = Some(cl_model::UnitView {
+        kind: UnitKind::Pawn,
+        owner: Faction::Red,
+        can_act: false,
+    });
+    let world = WorldSnapshot {
+        frequency: 2,
+        seed: 0,
+        tiles,
+    };
+    (
+        GraphBoard::flower(),
+        GameState::new(&world, Settings::default(), 7),
+    )
+}
+
+#[test]
+fn check_state_reports_each_broken_invariant_under_its_rule() {
+    let (board, sound) = flower_game();
+    assert_eq!(check_state(&sound, &board, true), Vec::<String>::new());
+    let cases: [(&str, fn(&mut GameState)); 13] = [
+        ("[sea] sea tile #6", |s| s.tiles[6].terrain = Terrain::Sea),
+        ("[R-CAP-04] capital #0 has no founding turn", |s| {
+            s.tiles[0].capital_born = None;
+        }),
+        ("[R-CAP-04] #1 is a None, not a capital", |s| {
+            s.tiles[1].capital_born = Some(0);
+        }),
+        ("[R-CAP-02] capital #0 has no owner", |s| {
+            s.tiles[0].owner = None
+        }),
+        ("[R-CAP-02] capital #0 has no treasury", |s| {
+            s.treasuries.remove(&TileId(0));
+        }),
+        ("[R-CAP-02] treasury keyed by #1", |s| {
+            s.treasuries.insert(TileId(1), Treasury::default());
+        }),
+        ("[R-CAP-02] the Red territory of 4 tiles from #0", |s| {
+            s.tiles[1].cover = Cover::Capital;
+            s.tiles[1].capital_born = Some(0);
+            s.treasuries.insert(TileId(1), Treasury::default());
+        }),
+        ("[R-UNIT-10] a Red unit stands on #4", |s| {
+            s.tiles[4].unit = s.tiles[2].unit.take();
+        }),
+        ("[R-UNIT-03] the unit on #2 was born on turn 1", |s| {
+            s.tiles[2].unit.as_mut().unwrap().born = 1;
+        }),
+        ("[R-UNIT-03] the treasury of #5 is in debt", |s| {
+            s.treasuries.get_mut(&TileId(5)).unwrap().wheat = -1;
+        }),
+        ("[R-TURN-01] Green moves but is not in play", |s| {
+            s.current = Faction::Green;
+        }),
+        ("[R-TURN-01] Yellow moves without a capital", |s| {
+            s.current = Faction::Yellow;
+            s.tiles[5].cover = Cover::None;
+            s.tiles[5].capital_born = None;
+            s.treasuries.remove(&TileId(5));
+        }),
+        ("[R-STAT-01] stats count 1 turns", |s| s.stats.turns = 1),
+    ];
+    for (expected, break_it) in cases {
+        let mut state = sound.clone();
+        break_it(&mut state);
+        let report = check_state(&state, &board, true);
+        assert!(
+            report.iter().any(|m| m.starts_with(expected)),
+            "expected {expected:?} in {report:#?}"
+        );
+    }
+    // The one-capital check is the only one the flag turns off.
+    let mut two = sound.clone();
+    two.tiles[1].cover = Cover::Capital;
+    two.tiles[1].capital_born = Some(0);
+    two.treasuries.insert(TileId(1), Treasury::default());
+    assert_eq!(check_state(&two, &board, false), Vec::<String>::new());
+}
+
+#[test]
+fn check_step_reports_each_broken_invariant_under_its_rule() {
+    let (board, start) = flower_game();
+    let recruit = Command::RecruitPawn { at: TileId(1) };
+    let mut after = start.clone();
+    let events = apply(&mut after, &board, recruit).unwrap();
+    assert_eq!(
+        check_step(&start, &after, recruit, &events),
+        Vec::<String>::new()
+    );
+
+    let without = |dropped: fn(&Event) -> bool| -> Vec<Event> {
+        events.iter().copied().filter(|e| !dropped(e)).collect()
+    };
+    let unreported_unit = without(|e| matches!(e, Event::UnitCreated { .. }));
+    let unreported_cost = without(|e| matches!(e, Event::TreasuryChanged { .. }));
+    let report = |after: &GameState, events: &[Event]| check_step(&start, after, recruit, events);
+    let has = |report: Vec<String>, expected: &str| {
+        assert!(
+            report.iter().any(|m| m.starts_with(expected)),
+            "expected {expected:?} in {report:#?}"
+        );
+    };
+    has(
+        report(&after, &unreported_unit),
+        "[events] RecruitPawn { at: TileId(1) }: events leave None on #1",
+    );
+    has(
+        report(&after, &unreported_cost),
+        "[events] RecruitPawn { at: TileId(1) }: events give treasuries",
+    );
+
+    let mut passed = after.clone();
+    passed.current = Faction::Yellow;
+    has(
+        report(&passed, &events),
+        "[R-TURN-02] RecruitPawn { at: TileId(1) } passed the turn",
+    );
+    let mut moved = after.clone();
+    moved.tiles[3].unit = moved.tiles[2].unit.take();
+    has(
+        report(&moved, &events),
+        "[R-UNIT-04] RecruitPawn { at: TileId(1) } changed the unit on #2",
+    );
+    let mut killed = after.clone();
+    killed.stats.killed.insert(Faction::Red, 1);
+    has(
+        report(&killed, &events),
+        "[R-STAT-01] 0 units were taken but kills went from 0 to 1",
+    );
+
+    let mut ended = start.clone();
+    let events = apply(&mut ended, &board, Command::EndTurn).unwrap();
+    assert_eq!(
+        check_step(&start, &ended, Command::EndTurn, &events),
+        Vec::<String>::new()
+    );
+    let silent: Vec<Event> = events
+        .iter()
+        .copied()
+        .filter(|e| !matches!(e, Event::TurnStarted { .. }))
+        .collect();
+    has(
+        check_step(&start, &ended, Command::EndTurn, &silent),
+        "[R-TURN-02] EndTurn must end with exactly one TurnStarted",
+    );
+    let mut stuck = ended.clone();
+    stuck.current = Faction::Red;
+    has(
+        check_step(&start, &stuck, Command::EndTurn, &events),
+        "[R-TURN-01] after Red ends its turn Red moves, not Yellow",
+    );
+}

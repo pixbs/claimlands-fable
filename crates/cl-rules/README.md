@@ -31,12 +31,20 @@ the same identifiers.
 - Every owned tile belongs to exactly one territory. A territory that loses its capital to a capture founds a new one or dissolves (R-CAP-01, R-CAP-02); every territory has exactly one capital after every command once split and merge (R-CAP-03, R-CAP-04) land.
 - Treasuries are keyed by capital tile: a capital that moves takes its treasury with it (`Event::CapitalMoved`).
 - Sea tiles never carry cover, owner or unit.
+- Units stand on their own faction's land, or on unowned land where a dissolved territory left them (R-CAP-02); never on a rival's tile.
+- No treasury goes into debt: purchases check the gold, upkeep starves units rather than overdraw (R-UNIT-03), towns eat only the wheat left (R-ECO-04).
+- The events of a command describe it completely: folding them over the previous state gives the new owners, covers, units and treasuries.
 - `EndTurn` runs the economy per territory of the ending faction in rule order: income (R-ECO-01..03), then upkeep with starvation (R-UNIT-02/03), then town feeding (R-ECO-04) from the wheat the units left (R-ECO-05). Events follow that order: income `TreasuryChanged`, `UnitDied { cause: Starved }` per starved unit, upkeep `TreasuryChanged`, feeding `TreasuryChanged` and `TownUnfed` per hungry town, then `TurnStarted`.
 - Determinism: same state + same command → same events and state on every platform (`cl_noise::Mulberry32` is the only randomness).
 
 ## Testing
-Unit tests per rule id on `GraphBoard::flower()` and small graphs; a proptest that random legal
-command sequences keep the invariants; `insta` snapshots of scripted games once the move rules land.
+Unit tests per rule id on `GraphBoard::flower()` and small graphs. `tests/invariants.rs` plays
+random games on small hex boards (sea, rim or wrap, two to four factions) from `legal_commands`,
+`EndTurn` and random probes, and after every command checks the invariants above with their rule
+ids: listed commands are accepted and accepted ones listed, refusals leave the state unchanged,
+the events fold to the new state, and replaying the log reproduces every state and event
+(R-STAT-02). Until split and merge land (#29) it checks one capital per territory only up to a
+game's first split or merge. `insta` snapshots of scripted games once the move rules land.
 
 ## Non-goals
 Turn orchestration, undo, replays (`cl-session`), AI (`cl-ai`), level parsing (`cl-level`).
