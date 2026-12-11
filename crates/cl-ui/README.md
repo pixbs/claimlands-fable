@@ -17,12 +17,15 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 | `tile_line`, `tiles_label`, `cover_label`, `slider_value`, `slider_x` | The strings and slider mapping, pure and tested | ported |
 | `covers(ctx, pos)` | Whether a point is on a HUD panel or button as last laid out, so the app can route a press before egui's next pass | ported |
 | `icons` | The prototype's 12 × 12 pixel icons as rectangles | ported |
+| `Hud::replay_ui(ctx, Option<&ReplayInfo>) -> Option<ReplayAction>`, `Hud::replay_open`, `ReplayPanel` | The replay viewer behind the `REPLAY` toggle, open only while the debug panels are, shown beside `≡` while the debug panels are open (the prototype has no such button, so the default screen keeps its look): start, step back, play/pause, step forward, end, scrubber, speed, the recording text box with COPY (through `egui::Context::copy_text`), PASTE, LOAD and SAMPLE. Apart from `HudAction`, which stays `Copy` while a replay action can carry a recording's text | done |
 | Game HUD (treasury, turn, build/recruit buttons, end turn, undo), menus, victory | game screens | issues M3, M6 |
 
 ## Invariants
 - Pure presentation: no game logic, no rendering resources; the app supplies data and applies actions.
-- Every interactive control returns its effect through `HudAction`; nothing mutates shared state.
-  The one piece of state the HUD keeps is whether the debug panels are open, and they start closed.
+- Every interactive control returns its effect through `HudAction`, or `ReplayAction` for the
+  replay window; nothing mutates shared state. The HUD keeps whether the debug panels and the
+  replay window are open (both start closed) and the replay window's text box and last message.
+  COPY is the one control that acts directly, since it only hands egui the box's text.
 - A segment reports a pick only when it differs from the current value, so a click on the pressed
   button does no work.
 - Every HUD area shows in full on the frame it appears, as the prototype's panels do (no CSS

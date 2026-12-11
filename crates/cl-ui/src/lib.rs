@@ -3,6 +3,7 @@
 
 pub mod icons;
 mod info;
+pub mod replay;
 pub mod theme;
 
 use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
@@ -15,6 +16,7 @@ pub use info::{
     ClickMode, FieldCount, HudAction, HudInfo, PIXEL_SCALES, Readout, Settings, Span, TileLine,
     TownCount, WoodCount, cover_label, tile_line, tiles_label,
 };
+pub use replay::{ReplayAction, ReplayInfo, ReplayPanel};
 
 /// Gap between every panel and the edge of the screen (`top:12px; left:12px` …).
 const EDGE: f32 = 12.0;
@@ -300,6 +302,8 @@ pub fn covers(ctx: &egui::Context, pos: egui::Pos2) -> bool {
 pub struct Hud {
     /// Whether the instrumentation panels are open. They start hidden, as in the prototype.
     pub debug: bool,
+    /// The replay viewer's window, opened by the toggle beside the debug one.
+    pub replay: ReplayPanel,
 }
 
 impl Hud {
@@ -315,16 +319,47 @@ impl Hud {
         actions
     }
 
+    /// Whether the replay window is on screen: its toggle is on and the debug panels it rides
+    /// with are open. Closing either closes the viewer.
+    pub fn replay_open(&self) -> bool {
+        self.debug && self.replay.open
+    }
+
+    /// Draws the replay window when [`Hud::replay_open`], in the same pass as [`Hud::ui`]. `info`
+    /// is `None` while no recording is loaded. Kept apart from [`HudAction`], which stays a plain
+    /// copyable value while a replay action can carry a whole recording's text.
+    pub fn replay_ui(
+        &mut self,
+        ctx: &egui::Context,
+        info: Option<&ReplayInfo>,
+    ) -> Option<ReplayAction> {
+        if !self.replay_open() {
+            return None;
+        }
+        self.replay.ui(ctx, info)
+    }
+
     fn toggle_ui(&mut self, ctx: &egui::Context) {
         hud_area("debug-toggle")
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_TOP, vec2(-EDGE, EDGE))
             .show(ctx, |ui| {
-                let response = icon_button(ui, TOGGLE, TOGGLE_ICON, &icons::MENU, self.debug)
-                    .on_hover_text("Debug panel");
-                if response.clicked() {
-                    self.debug = !self.debug;
-                }
+                ui.horizontal(|ui| {
+                    // The replay toggle rides with the debug panels: the prototype has no such
+                    // button, so the default screen keeps its exact look.
+                    if self.debug {
+                        let replay = egui::Button::selectable(self.replay.open, "REPLAY")
+                            .min_size(vec2(TOGGLE, TOGGLE));
+                        if ui.add(replay).on_hover_text("Replay viewer").clicked() {
+                            self.replay.open = !self.replay.open;
+                        }
+                    }
+                    let response = icon_button(ui, TOGGLE, TOGGLE_ICON, &icons::MENU, self.debug)
+                        .on_hover_text("Debug panel");
+                    if response.clicked() {
+                        self.debug = !self.debug;
+                    }
+                });
             });
     }
 }
@@ -688,7 +723,10 @@ mod tests {
     #[test]
     fn an_open_panel_draws_without_acting() {
         let ctx = context();
-        let mut hud = Hud { debug: true };
+        let mut hud = Hud {
+            debug: true,
+            ..Hud::default()
+        };
         let info = HudInfo {
             tile: Some(TileLine {
                 id: cl_model::TileId(5),
@@ -703,6 +741,25 @@ mod tests {
         for _ in 0..3 {
             assert!(frame(&ctx, &mut hud, &info, vec![]).is_empty());
         }
+    }
+
+    #[test]
+    fn r_stat_02_the_replay_viewer_closes_with_the_debug_panels() {
+        let mut hud = Hud::default();
+        hud.replay.open = true;
+        assert!(!hud.replay_open(), "the toggle rides with the debug panels");
+        hud.debug = true;
+        assert!(hud.replay_open());
+        let ctx = context();
+        hud.debug = false;
+        let mut output = ctx.run_ui(RawInput::default(), |ctx| {
+            assert_eq!(hud.replay_ui(ctx, None), None);
+        });
+        output.textures_delta.clear();
+        assert!(
+            !covers(&ctx, pos2(SCREEN.right() - 40.0, SCREEN.bottom() - 40.0)),
+            "nothing drawn"
+        );
     }
 
     #[test]
