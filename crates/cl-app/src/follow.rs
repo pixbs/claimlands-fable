@@ -288,6 +288,13 @@ impl Follow {
         }
     }
 
+    /// Follows the system's reduce-motion switch when it changes during the game. Stops queued
+    /// from now on jump or glide by it; those already queued keep the timing they were planned
+    /// with, so the camera never changes speed mid-path.
+    pub fn set_reduced(&mut self, reduced: bool) {
+        self.reduced = reduced;
+    }
+
     /// Whether stops are still queued or playing. The view can hold the human's next turn until it
     /// is idle.
     pub fn busy(&self) -> bool {

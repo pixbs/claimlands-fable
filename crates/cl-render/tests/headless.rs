@@ -187,6 +187,7 @@ fn one_frame_renders_the_prototype_lambert_formula() {
             wrap_t: Wrap::Clamp,
             filter: Filter::Nearest,
             repeat: [1.0, 1.0],
+            flip_y: true,
         },
     );
     let mesh = renderer.upload_mesh(&h.device, &quad([0.5, 1.0, 1.0]));
