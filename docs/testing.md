@@ -9,10 +9,11 @@
 | Property tests | `proptest` | `cl-level`, `cl-rules` | invariants under random input (round trips, transactional `apply`) |
 | Snapshot tests | `insta` | scripted matches, level parses | regressions in behaviour that has no oracle |
 | Compile targets | CI: host, `wasm32`, Android, iOS | `.github/workflows` | platform breakage |
-| Visual regression (M1) | headless screenshot vs baseline PNG | CI | accidental look changes |
+| Visual regression | `cargo xtask screenshot --check`: headless render vs `fixtures/baseline/*.png` | CI `screenshot regression` | accidental look changes |
 | Coverage floor | `cargo llvm-cov` on `cl-rules`, 80 % lines now, raised as rules land | CI | untested rules |
 
-`cargo xtask check` runs the local layers; CI runs the same commands.
+`cargo xtask check` runs the local layers; CI runs the same commands. The screenshot needs a browser
+and the web bundle, so it is its own command rather than part of `check`.
 
 ## Fixtures
 
@@ -26,6 +27,7 @@
 | `pixelart/` | PNGs of every texture the prototype draws, plus sampler settings | texel-exact |
 | `scenery/` | per builder: attribute lengths, `sha256` of the `f32` bytes, first 64 floats, a stride sample | exact hash |
 | `constants.json` | every top-level prototype constant | exact |
+| `designs/` | capital plans and castle parts from the approved design pack (`reference/harness/designs.mjs`) | exact |
 
 Rules: never edit fixtures by hand; regenerate with `cargo xtask fixtures` only when the harness
 changed; a fixture diff in a PR needs the `visual-change` label and a reason. The reference file is
@@ -37,7 +39,60 @@ There are none. Every fixture comparison is exact: a single differing bit fails.
 were the last exception — `libm` (musl lineage) rounds `sin`, `cos` and `pow` differently from V8's
 fdlibm for about 1 % of arguments, which reached `hash2` and the strips built on it — and
 `cl_noise::js::{sin, cos, pow}` now reproduces V8 bit for bit, so those rows are exact too. A new
-tolerance needs a reason in the PR and a constant named after what it covers.
+tolerance needs a reason in the PR and a constant named after what it covers. The screenshot
+comparison below is not a fixture comparison: it renders through a browser, and its two tolerances
+are named and explained there.
+
+## Visual regression
+
+`cargo xtask screenshot` serves `dist/` on a free local port and runs `xtask/screenshot/shoot.mjs`,
+which renders each view in headless Chromium and writes `target/screenshot/actual/<view>.png`.
+`--check` compares every view with `fixtures/baseline/<view>.png`; `--update` replaces the baselines.
+
+What makes the render repeatable:
+
+| Pinned | How |
+|---|---|
+| Browser | Playwright `1.63.0` in `xtask/screenshot/package.json`, which installs Chromium `153.0.8010.12`; that version is pinned beside it (`config.chromium`) and the script refuses any other, because a machine can hold a different build under the same revision name |
+| GPU | SwiftShader everywhere, even on machines with a GPU: it is the WebGPU adapter (`--use-webgpu-adapter=swiftshader`), the compositor runs on its Vulkan with no window-system surface (`--enable-features=Vulkan --use-vulkan=swiftshader --disable-vulkan-surface`), and ANGLE stays on it for GL (`--use-angle=swiftshader`). The GL compositor has no shared-image backing for a WebGPU swap chain in headless Chromium, so without the Vulkan one the device is destroyed on the first frame and the capture is blank. The script also fails if the page has no WebGPU adapter rather than let wgpu fall back |
+| Size | a 960 × 600 viewport at device pixel ratio 1, so a 320 × 200 target at the default pixel scale; `prefers-reduced-motion: no-preference`, which the animation clocks read |
+| Clock | `performance.now()` frozen at 0 before the page loads: it is the game's only clock (`cl-app` `time::now_ms`), so the surf, the star flicker and every later animation stand still |
+| World and camera | the app's default world (`n = 8`, seed `8 × 7919`) and camera; no input for `planet`, twenty wheel notches in (clamped at the closest distance) for `close` |
+| Frame | captured once three captures in a row, two animation frames apart, are byte-identical |
+| Presentation | a capture of a single colour fails the run: it means the browser composited no WebGPU frame (a missing flag or another Chromium build), and it must not reach a comparison or a baseline |
+
+Comparison, from `xtask/src/screenshot.rs`: a pixel differs when any channel moves by more than
+`RASTER_CHANNEL_SLACK` (2 of 255), and a view fails when more than `RASTER_PIXEL_SHARE` (0.005 %, under
+four world pixels) of its pixels differ. Both tolerances cover the one residue the pinning leaves:
+SwiftShader compiles shaders for the CPU it runs on, so another x86-64 model may round a colour or
+put a triangle-edge pixel on the other side. Any palette, lighting or geometry change moves far
+more: the unit tests in that file fail a six-unit shift of one colour over a small island, and
+moving the vignette's core colour (`cl-scenery` `SKY_CORE`) by six units of blue fails `planet` with
+120 321 pixels marked. On one machine, repeated renders are byte-identical. The committed baselines are CI's own renders.
+
+CI (`ci.yml`, job `screenshot regression`) renders the `web` job's bundle, uploads `baseline/`,
+`actual/` and `diff/` (differing pixels in magenta over a dimmed render) as the `screenshot`
+artifact, and posts a summary with the artifact link on the PR.
+
+Updating baselines — only when the look is meant to change:
+
+```bash
+npm ci --prefix xtask/screenshot                                          # once
+npx --prefix xtask/screenshot playwright install chromium-headless-shell  # once
+cargo xtask web
+cargo xtask screenshot --update
+```
+
+Or download the `screenshot` artifact of the failing CI run and copy its `actual/*.png` into
+`fixtures/baseline/`. Commit the PNGs (GitHub shows the before and after side by side) and label the
+PR `visual-change`: `policy` fails a PR that touches `fixtures/baseline/` without that label.
+
+A PR that changes what the web build renders (scene, HUD, panels, default camera or world) updates
+the baselines in the same PR. Render them only after merging current `main` into the branch, and
+render again after every later merge of `main`: a baseline rendered on a branch that lacks another
+merged change does not match `main` once both land, even when each PR was green on its own. That is
+how #104 left `main` red: its baselines predated #106 (#123). Never resolve PNG conflicts by hand;
+take either side, merge, and re-render on top.
 
 ## Writing tests
 

@@ -14,6 +14,10 @@
 //! are not re-timed: their first frame back is the frame after a stall that [`Clocks`] already
 //! handles — the drift moves on by at most [`crate::clocks::SKY_DT_MAX`], and the surf and stars
 //! step once.
+//!
+//! Animations timed against the clock rather than stepped by it — the camera follow — are fed
+//! [`Frame::shown_ms`] instead: the frame time with every pause taken out, so a glide that was
+//! playing when the app went away picks up where it stood instead of having finished meanwhile.
 
 use crate::clocks::{Clocks, Tick};
 
@@ -28,12 +32,29 @@ pub enum Transition {
     Unchanged,
 }
 
+/// One drawn frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    /// What the animation clocks ask the scene to change.
+    pub tick: Tick,
+    /// The frame's time in milliseconds on a clock that stood still while the app was paused:
+    /// the real time less every stretch between the last frame drawn before a pause and the first
+    /// one after it.
+    pub shown_ms: f64,
+}
+
 /// The animation clocks behind the pause: they advance only on frames that are drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pacer {
     suspended: bool,
     occluded: bool,
     clocks: Clocks,
+    /// Time of the last frame drawn, in milliseconds.
+    last: Option<f64>,
+    /// A pause began since the last frame drawn.
+    paused_since_last: bool,
+    /// Milliseconds spent paused so far.
+    hidden_ms: f64,
 }
 
 impl Pacer {
@@ -43,6 +64,9 @@ impl Pacer {
             suspended: false,
             occluded: false,
             clocks: Clocks::new(now, reduced),
+            last: None,
+            paused_since_last: false,
+            hidden_ms: 0.0,
         }
     }
 
@@ -76,20 +100,34 @@ impl Pacer {
         self.suspended = suspended;
         self.occluded = occluded;
         match (was, self.running()) {
-            (true, false) => Transition::Paused,
+            (true, false) => {
+                self.paused_since_last = true;
+                Transition::Paused
+            }
             (false, true) => Transition::Resumed,
             _ => Transition::Unchanged,
         }
     }
 
-    /// The frame at `now`, in milliseconds, under the system's current reduce-motion switch:
-    /// the clocks' tick, or `None` while paused, when nothing advances and nothing is drawn.
-    pub fn frame(&mut self, now: f64, reduced: bool) -> Option<Tick> {
+    /// The frame at `now`, in milliseconds, under the system's current reduce-motion switch, or
+    /// `None` while paused, when nothing advances and nothing is drawn.
+    pub fn frame(&mut self, now: f64, reduced: bool) -> Option<Frame> {
         if !self.running() {
             return None;
         }
+        if self.paused_since_last {
+            self.paused_since_last = false;
+            if let Some(last) = self.last {
+                // The lower bound only guards a clock running backwards, which `now_ms` never does.
+                self.hidden_ms += (now - last).max(0.0);
+            }
+        }
+        self.last = Some(now);
         self.clocks.set_reduced(reduced);
-        Some(self.clocks.advance(now))
+        Some(Frame {
+            tick: self.clocks.advance(now),
+            shown_ms: now - self.hidden_ms,
+        })
     }
 }
 
@@ -124,7 +162,7 @@ mod tests {
             let mut last = None;
             for _ in 0..n {
                 self.now += DT;
-                last = self.pacer.frame(self.now, reduced);
+                last = self.pacer.frame(self.now, reduced).map(|f| f.tick);
             }
             last
         }
@@ -243,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_shorter_than_a_frame_changes_nothing_but_the_frame_time() {
+    fn a_pause_shorter_than_a_frame_leaves_the_clocks_as_they_were() {
         let mut rig = Rig::new(false);
         rig.run(3, false);
         rig.pacer.suspend();
@@ -251,7 +289,7 @@ mod tests {
         let mut plain = Rig::new(false);
         plain.run(3, false);
         assert_eq!(rig.run(30, false), plain.run(30, false));
-        assert_eq!(rig.pacer, plain.pacer);
+        assert_eq!(rig.pacer.clocks(), plain.pacer.clocks());
     }
 
     #[test]
@@ -295,5 +333,47 @@ mod tests {
         rig.pacer.occlude(false);
         rig.run(1, true);
         assert!(rig.pacer.clocks().reduced());
+    }
+
+    #[test]
+    fn the_shown_clock_leaves_out_every_pause() {
+        let mut rig = Rig::new(false);
+        let shown = |rig: &mut Rig| rig.pacer.frame(rig.now, false).unwrap().shown_ms;
+        let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-9, "{got} vs {want}");
+        rig.now = 1000.0;
+        close(shown(&mut rig), 1000.0);
+        rig.now += DT;
+        close(shown(&mut rig), 1000.0 + DT);
+        // Hidden for a minute: the first frame back stands where the last one before it did.
+        rig.pacer.occlude(true);
+        rig.now += 60_000.0;
+        rig.pacer.occlude(false);
+        close(shown(&mut rig), 1000.0 + DT);
+        rig.now += DT;
+        close(shown(&mut rig), 1000.0 + 2.0 * DT);
+        // Suspended twice before a frame is drawn: still one gap, still taken out whole.
+        rig.pacer.suspend();
+        rig.now += 5000.0;
+        rig.pacer.resume();
+        rig.pacer.suspend();
+        rig.now += 5000.0;
+        rig.pacer.resume();
+        close(shown(&mut rig), 1000.0 + 2.0 * DT);
+        // A frame requested while paused draws nothing and moves nothing.
+        rig.pacer.occlude(true);
+        rig.now += 3000.0;
+        assert_eq!(rig.pacer.frame(rig.now, false), None);
+        rig.now += 3000.0;
+        rig.pacer.occlude(false);
+        close(shown(&mut rig), 1000.0 + 2.0 * DT);
+    }
+
+    #[test]
+    fn without_a_pause_the_shown_clock_is_the_real_one() {
+        let mut p = Pacer::new(0.0, false);
+        for i in 1..=600 {
+            let now = f64::from(i) * DT;
+            assert_eq!(p.frame(now, false).unwrap().shown_ms, now);
+        }
     }
 }

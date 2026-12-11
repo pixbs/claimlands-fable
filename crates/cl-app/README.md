@@ -11,7 +11,7 @@ no desktop binary. Local runs use the web build.
 |---|---|---|
 | `App` (`winit::application::ApplicationHandler`) | Window, GPU init (async on the web), resize, redraw, input, egui events | ported |
 | `Planet` | The ported builders assembled once and drawn every frame, the cloud decks and the territory outline included; `Planet::update` re-uploads only what a change rebuilt | ported |
-| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover and the territory outline. `World::update` runs only the planned builders and reports which parts it replaced | ported |
+| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover, the capital castles and the territory outline. `World::update` runs only the planned builders and reports which parts it replaced | ported |
 | `Dirty`, `Build` | Tiles whose level, cover or owner changed, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
 | `edits` | The debug panel's edits as snapshot changes (`tap` per `ClickMode`, `clear_territory`, `clear_cover`); the app applies them through `Dirty::between` and `Planet::update` | ported |
 | `Shared`, `Layers` | The strips and the sky every world shares, built once; the `Air` / `Clouds` / `Edges` switches | ported |
@@ -23,11 +23,12 @@ no desktop binary. Local runs use the web build.
 | `claimlands_main` | iOS entry called from the Xcode project's `main.m` | compiled by `mobile.yml` |
 | Tap picking and the hover ring | prototype section 6 through `cl_scenery::pick`; `setRing` as `Planet::set_hover`, a teal line strip around the hovered tile | ported |
 | `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion | ported |
-| `Pacer`, `Transition` | the pause while backgrounded or hidden: suspend, resume and occlusion; the clocks advance only on drawn frames | done |
+| `Pacer`, `Transition`, `Frame` | the pause while backgrounded or hidden: suspend, resume and occlusion; the clocks advance only on drawn frames, and `Frame::shown_ms` is the frame time with the pauses taken out, for the camera follow | done |
 | Reduced motion per platform (`platform::ReducedMotion`) | `prefers-reduced-motion` on the web, *Remove animations* on Android, *Reduce Motion* on iOS | done |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
+| `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -66,7 +67,9 @@ no desktop binary. Local runs use the web build.
   back-forward cache) or occluded (a hidden tab via `document.visibilitychange`, a canvas scrolled
   away, iOS in the background), the redraw draws nothing and asks for no other frame, so the loop
   and all GPU work stop. Coming back asks for one redraw; the clocks are not re-timed, and the stall
-  cap moves the sky on by at most 0.1 s while the surf and stars step once.
+  cap moves the sky on by at most 0.1 s while the surf and stars step once. The camera follow is
+  timed on the shown clock instead, which stands still while paused, so a glide resumes where it
+  stood; it also takes the reduce-motion switch for every stop queued after it changes.
 - Android releases the GPU surface on suspend and attaches a new one to the window on resume,
   keeping the device, the format and everything uploaded; iOS and the web keep their surface.
 - The cloud decks share one uploaded shell; their scale rides the model matrix, which the shader
@@ -84,8 +87,20 @@ no desktop binary. Local runs use the web build.
   | cover | `ground.repaint` of the tile and its ring, `refreshCover`, `rebuildBorder` |
   | level | `computeTileFrames`, `ground.refresh` around the tile, `buildMesh`, `paintTile` on every owned tile, `refreshCover`, `rebuildBorder` |
 
+  The castles, which the prototype does not have, follow `cl_scenery::capital_refresh` of the
+  snapshot before and after: a capital appearing, vanishing or changing level rebuilds them, an
+  owner change only recolours the banners in place.
+
   Unit, turn, treasury and victory events dirty nothing here. The atmosphere and the cloud decks
   sit at fixed heights and are never rebuilt.
+- The camera follow (`follow.rs`) is a pure function of the events, the board and the orientation
+  it starts from, planned in `f64` with `cl_noise::js` and `libm`. It turns the planet like a drag
+  does and owns the orientation only while it plays: the human's own moves never feed it, a press
+  on the planet interrupts it, and its last frame lands exactly on the last stop. Its total time
+  per faction's turn is bounded by `TURN_BUDGET_MS`. It plans on the board of the planet on screen.
+  Who drives `App::watch` is the session loop (#33, #35); until then nothing calls it and the
+  planet behaves as before. That loop can hold the human's next turn while `App::following` is
+  true, so a turn that ends mid-glide does not hand the planet over mid-glide.
 - A frame is two passes into one target: the backdrop clears the colour and writes no depth, then
   the depth clear starts the planet, so nothing behind the planet can ever occlude it.
 - The halo belongs to the planet's pass rather than to the backdrop's: the trackball never reaches
@@ -94,6 +109,11 @@ no desktop binary. Local runs use the web build.
   two distances, which keeps it the same multiple of the atmosphere at every zoom.
 
 ## Testing
+The camera follow is unit tested (`r_turn_04_*`): which events are followed and which are not, that
+`aim` lands every tile of a sphere on the sub-camera point along the shortest arc, the antipodal
+and zero-length cases, that a glide stays on one great circle, the pause, reduced motion, the turn
+budget for one batch, for one command at a time and per faction, queueing mid-glide, interruption,
+late frames and a backwards clock, and that the same events give the same path.
 The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
 the strict gate, the first-frame step, the drift rate, whole-texel offsets, the stall cap, the wrap,
 and reduced motion. The pacer is unit tested with a fake clock through every lifecycle transition
@@ -105,7 +125,8 @@ range across the whole zoom range, and that a flick decays to a stop without the
 drifting off unit length. `Dirty` is unit tested per `Event` variant and per batch. `World` is
 tested against `World::build` of the same snapshot: each cover kind, sinking and raising a tile,
 rule events from a `cl-session` match, an undo through `Dirty::between`, a claim retinting only its
-own tile and a terrain rebuild keeping every claim's tint, a village whose neighbours are sunk and
+own tile and a terrain rebuild keeping every claim's tint, a capital built, captured (banner only)
+and razed, a village whose neighbours are sunk and
 raised around it, and a property test over random batches of level, cover and owner edits, half of
 them near one coast so that a village's bare earth, a moved coastline and a re-cut zone overlap. The debug edits are
 tested through `Dirty::between` and `World::update` against `World::build` (claim, cover, sinking

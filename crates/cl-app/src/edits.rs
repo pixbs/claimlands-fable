@@ -207,6 +207,35 @@ mod tests {
     }
 
     #[test]
+    fn edits_around_a_capital_keep_its_castle_up_to_date() {
+        // A capital placed by a level, then every debug tool used on its neighbours: the castle is
+        // rebuilt or kept exactly as a world built from scratch would have it.
+        let mut w = world();
+        let t = first(&w.snapshot, true);
+        apply(&mut w, |s| {
+            let tile = s.tile_mut(t);
+            tile.cover = Cover::Capital;
+            tile.owner = Some(Faction::Blue);
+        });
+        let castle = w.capitals.clone().expect("the capital's castle stands");
+        let ring = w.sphere.tiles[t.index()].neighbors.clone();
+        for mode in [
+            ClickMode::Forest,
+            ClickMode::Houses,
+            ClickMode::Fields,
+            ClickMode::Claim,
+        ] {
+            apply(&mut w, |s| tap(s, ring[0], mode));
+            apply(&mut w, |s| tap(s, ring[0], mode));
+        }
+        apply(&mut w, |s| tap(s, ring[1], ClickMode::Sculpt));
+        apply(&mut w, |s| tap(s, ring[1], ClickMode::Sculpt));
+        apply(&mut w, clear_cover);
+        // Nothing done beside it moved a stone of the castle.
+        assert_eq!(w.capitals, Some(castle));
+    }
+
+    #[test]
     fn out_of_range_taps_are_ignored() {
         let w = world();
         let mut s = w.snapshot.clone();

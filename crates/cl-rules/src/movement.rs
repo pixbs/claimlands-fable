@@ -1,4 +1,6 @@
-//! Unit movement and claiming: R-UNIT-04, R-UNIT-05, R-UNIT-10, R-FOR-02, R-BLD-03.
+//! Unit movement and claiming: R-UNIT-04, R-UNIT-10, R-FOR-02, R-BLD-03. Which tiles a unit
+//! may enter and what it takes there (R-UNIT-05..07) is `crate::capture`; what entering an enemy
+//! capital does (R-CAP-01, R-CAP-02) is `crate::capital`.
 //!
 //! One search serves both the UI and `apply`: [`reachable`] lists exactly the destinations for
 //! which `apply` accepts `Command::MoveUnit`, so highlighting, legal-command enumeration and the
@@ -6,9 +8,11 @@
 
 use std::collections::VecDeque;
 
-use cl_model::{Board, Cover, TileId, UnitKind};
+use cl_model::{Board, Cover, TileId};
 
 use crate::apply::check_tile;
+use crate::capital::capture_capital;
+use crate::capture::{self, enters_enemy_capital, take};
 use crate::command::{Event, RuleError};
 use crate::constants::{MOVE_RANGE_CLAIM, MOVE_RANGE_OWN};
 use crate::state::{GameState, Unit};
@@ -34,14 +38,18 @@ pub fn reachable(state: &GameState, board: &dyn Board, from: TileId) -> Vec<(Til
         .filter_map(|(i, steps)| {
             let to = TileId(i as u32);
             let steps = steps?;
-            entry(state, unit, from, to).ok().map(|()| (to, steps))
+            capture::entry(state, unit, from, to)
+                .ok()
+                .map(|_| (to, steps))
         })
         .collect()
 }
 
-/// R-UNIT-04 and R-UNIT-10: moves the unit on `from` to `to`, claims `to`, clears a forest
-/// (R-FOR-02) and destroys a foreign field or town (R-BLD-03). Every check runs before the
-/// first write.
+/// R-UNIT-04 and R-UNIT-10: moves the unit on `from` to `to`, takes the enemy unit standing
+/// there (R-UNIT-06, R-UNIT-07), claims `to`, clears a forest (R-FOR-02), destroys a foreign
+/// field or town (R-BLD-03) and captures a foreign capital (R-CAP-01, R-CAP-02). Every check
+/// runs before the first write. A taken unit is reported before the move, so a view that
+/// replays the events in order removes it before the mover arrives on its tile.
 pub(crate) fn move_unit(
     state: &mut GameState,
     board: &dyn Board,
@@ -54,16 +62,22 @@ pub(crate) fn move_unit(
     if !in_range {
         return Err(RuleError::OutOfRange { from, to });
     }
-    entry(state, unit, from, to)?;
+    let victim = capture::entry(state, unit, from, to)?;
+    let captures_capital = enters_enemy_capital(state, unit, to);
 
-    let mut events = vec![Event::UnitMoved { from, to }];
+    let mut events = Vec::new();
+    if let Some(victim) = victim {
+        events.push(take(state, unit.owner, to, victim));
+    }
+    events.push(Event::UnitMoved { from, to });
     state.tile_mut(from).unit = None;
     let tile = state.tile_mut(to);
     tile.unit = Some(Unit {
         acted: true,
         ..unit
     });
-    let foreign = tile.owner != Some(unit.owner);
+    let previous_owner = tile.owner;
+    let foreign = previous_owner != Some(unit.owner);
     if foreign {
         events.push(Event::OwnerChanged {
             tile: to,
@@ -85,8 +99,9 @@ pub(crate) fn move_unit(
         });
         tile.cover = Cover::None;
     }
-    // TODO(#28): a warrior or knight entering a foreign capital captures it (R-CAP-01, R-CAP-02);
-    // `entry` refuses that move until then.
+    if captures_capital {
+        events.extend(capture_capital(state, board, to, previous_owner));
+    }
     // TODO(#29): a claim can split the previous owner's territory or join two of the mover's;
     // capitals and treasuries are rebalanced here (R-CAP-03..05).
     Ok(events)
@@ -155,34 +170,6 @@ fn steps_from(state: &GameState, board: &dyn Board, from: TileId, unit: Unit) ->
         .collect()
 }
 
-/// Whether `unit` may end its move on `to`, range aside: land, no unit of its own side (R-UNIT-04),
-/// and outside its territory only empty, forest and field tiles without a unit (R-UNIT-05).
-/// Inside its territory a unit may stand on any land tile, as a recruit may (R-UNIT-01).
-/// Captures by warriors and knights report the rule that will allow them (R-UNIT-06, R-UNIT-07).
-fn entry(state: &GameState, unit: Unit, from: TileId, to: TileId) -> Result<(), RuleError> {
-    let tile = state.tile(to);
-    if !tile.terrain.is_land() {
-        return Err(RuleError::NotLand(to));
-    }
-    if let Some(other) = tile.unit {
-        if other.owner == unit.owner {
-            return Err(RuleError::Occupied(to));
-        }
-        return Err(match (unit.kind, other.kind) {
-            (UnitKind::Warrior, UnitKind::Pawn) => RuleError::NotYetImplemented("R-UNIT-06"),
-            (UnitKind::Knight, _) => RuleError::NotYetImplemented("R-UNIT-07"),
-            _ => RuleError::Forbidden { from, to },
-        });
-    }
-    if tile.owner != Some(unit.owner) && tile.cover.is_building() {
-        return Err(match unit.kind {
-            UnitKind::Pawn => RuleError::Forbidden { from, to },
-            UnitKind::Warrior | UnitKind::Knight => RuleError::NotYetImplemented("R-UNIT-06"),
-        });
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 #[allow(clippy::pedantic)]
 mod tests {
@@ -190,7 +177,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{Command, Settings, Tile, apply, territory_of};
+    use crate::{Command, DeathCause, Settings, Tile, Treasury, apply, territory_of};
+    use cl_model::UnitKind;
 
     /// A hexagon of radius 2 in axial coordinates, ids row by row:
     ///
@@ -667,49 +655,303 @@ mod tests {
         );
     }
 
-    #[test]
-    fn warriors_and_knights_move_like_pawns_until_r_unit_06_07_land() {
+    fn died(at: u32, kind: UnitKind) -> Event {
+        Event::UnitDied {
+            tile: TileId(at),
+            kind,
+            cause: DeathCause::Captured,
+        }
+    }
+
+    fn forbidden(from: u32, to: u32) -> RuleError {
+        RuleError::Forbidden {
+            from: TileId(from),
+            to: TileId(to),
+        }
+    }
+
+    /// Red holds the centre of the flower; Yellow holds ring tiles 1–4: a town on 1, a pawn on
+    /// 2, a warrior on 3, a knight on 4. Tile 5 is a neutral town, tile 6 bare neutral land.
+    fn front(attacker: UnitKind) -> (GraphBoard, GameState) {
         let board = GraphBoard::flower();
         let mut state = land(&board);
         own(&mut state, Faction::Red, &[0]);
-        own(&mut state, Faction::Yellow, &[1, 2, 3]);
+        own(&mut state, Faction::Yellow, &[1, 2, 3, 4]);
         state.tile_mut(TileId(1)).cover = Cover::Town;
+        state.tile_mut(TileId(5)).cover = Cover::Town;
+        put(&mut state, 0, attacker, Faction::Red);
         put(&mut state, 2, UnitKind::Pawn, Faction::Yellow);
         put(&mut state, 3, UnitKind::Warrior, Faction::Yellow);
-        put(&mut state, 0, UnitKind::Warrior, Faction::Red);
-        let expect = |s: &GameState, to: u32| {
-            let mut s = s.clone();
-            apply(&mut s, &board, mv(0, to))
-        };
+        put(&mut state, 4, UnitKind::Knight, Faction::Yellow);
+        (board, state)
+    }
+
+    #[test]
+    fn r_unit_06_a_warrior_takes_an_enemy_pawn_and_claims_its_tile() {
+        let (board, mut state) = front(UnitKind::Warrior);
         assert_eq!(
-            expect(&state, 1),
-            Err(RuleError::NotYetImplemented("R-UNIT-06"))
+            apply(&mut state, &board, mv(0, 2)),
+            Ok(vec![
+                died(2, UnitKind::Pawn),
+                Event::UnitMoved {
+                    from: TileId(0),
+                    to: TileId(2)
+                },
+                Event::OwnerChanged {
+                    tile: TileId(2),
+                    from: Some(Faction::Yellow),
+                    to: Some(Faction::Red)
+                },
+            ])
         );
+        let dest = state.tile(TileId(2));
+        assert_eq!(dest.owner, Some(Faction::Red));
         assert_eq!(
-            expect(&state, 2),
-            Err(RuleError::NotYetImplemented("R-UNIT-06"))
+            dest.unit.map(|u| (u.kind, u.owner, u.acted)),
+            Some((UnitKind::Warrior, Faction::Red, true)),
+            "the taker stands where the pawn stood"
         );
-        assert_eq!(
-            expect(&state, 3),
-            Err(RuleError::Forbidden {
-                from: TileId(0),
-                to: TileId(3)
-            }),
-            "a warrior never takes a warrior"
-        );
+        assert_eq!(state.tile(TileId(0)).unit, None);
+    }
+
+    #[test]
+    fn r_unit_06_a_warrior_never_takes_a_warrior_or_a_knight() {
+        let (board, state) = front(UnitKind::Warrior);
+        for to in [3, 4] {
+            let mut s = state.clone();
+            assert_eq!(apply(&mut s, &board, mv(0, to)), Err(forbidden(0, to)));
+            assert_eq!(s, state, "refused 0 → {to} leaves the state untouched");
+        }
         assert_eq!(
             reachable(&state, &board, TileId(0)),
-            ids(&[(4, 1), (5, 1), (6, 1)])
+            ids(&[(1, 1), (2, 1), (5, 1), (6, 1)])
         );
-        state.tile_mut(TileId(0)).unit.as_mut().unwrap().kind = UnitKind::Knight;
+    }
+
+    #[test]
+    fn r_unit_06_a_warrior_enters_enemy_and_neutral_towns_and_razes_them() {
+        let (board, mut state) = front(UnitKind::Warrior);
+        let mut s = state.clone();
         assert_eq!(
-            expect(&state, 3),
-            Err(RuleError::NotYetImplemented("R-UNIT-07"))
+            apply(&mut s, &board, mv(0, 1)),
+            Ok(vec![
+                Event::UnitMoved {
+                    from: TileId(0),
+                    to: TileId(1)
+                },
+                Event::OwnerChanged {
+                    tile: TileId(1),
+                    from: Some(Faction::Yellow),
+                    to: Some(Faction::Red)
+                },
+                Event::CoverChanged {
+                    tile: TileId(1),
+                    from: Cover::Town,
+                    to: Cover::None
+                },
+            ])
         );
+        let events = apply(&mut state, &board, mv(0, 5)).unwrap();
+        assert!(
+            events.contains(&Event::CoverChanged {
+                tile: TileId(5),
+                from: Cover::Town,
+                to: Cover::None
+            }),
+            "a neutral town is foreign too (R-BLD-03): {events:?}"
+        );
+    }
+
+    #[test]
+    fn r_unit_06_a_warrior_takes_a_pawn_standing_on_an_enemy_town() {
+        let (board, mut state) = front(UnitKind::Warrior);
+        put(&mut state, 1, UnitKind::Pawn, Faction::Yellow);
         assert_eq!(
-            expect(&state, 1),
-            Err(RuleError::NotYetImplemented("R-UNIT-06"))
+            apply(&mut state, &board, mv(0, 1)),
+            Ok(vec![
+                died(1, UnitKind::Pawn),
+                Event::UnitMoved {
+                    from: TileId(0),
+                    to: TileId(1)
+                },
+                Event::OwnerChanged {
+                    tile: TileId(1),
+                    from: Some(Faction::Yellow),
+                    to: Some(Faction::Red)
+                },
+                Event::CoverChanged {
+                    tile: TileId(1),
+                    from: Cover::Town,
+                    to: Cover::None
+                },
+            ])
         );
+    }
+
+    #[test]
+    fn r_unit_06_never_a_tile_with_an_allied_unit() {
+        // Red's own units are its only allies. A knight that may take anything still may not
+        // take one of them, inside the territory or outside it.
+        let (board, mut state) = front(UnitKind::Knight);
+        put(&mut state, 6, UnitKind::Pawn, Faction::Red);
+        own(&mut state, Faction::Red, &[1]);
+        put(&mut state, 1, UnitKind::Pawn, Faction::Red);
+        for to in [1, 6] {
+            let mut s = state.clone();
+            assert_eq!(
+                apply(&mut s, &board, mv(0, to)),
+                Err(RuleError::Occupied(TileId(to)))
+            );
+            assert_eq!(s, state);
+        }
+        assert!(
+            !reachable(&state, &board, TileId(0))
+                .iter()
+                .any(|&(t, _)| t == TileId(1) || t == TileId(6))
+        );
+    }
+
+    #[test]
+    fn r_unit_06_r_cap_01_warriors_and_knights_capture_an_enemy_capital() {
+        for attacker in [UnitKind::Pawn, UnitKind::Warrior, UnitKind::Knight] {
+            let (board, mut state) = front(attacker);
+            for (at, gold) in [(0, 5), (1, 8)] {
+                let tile = state.tile_mut(TileId(at));
+                tile.cover = Cover::Capital;
+                tile.capital_born = Some(0);
+                state
+                    .treasuries
+                    .insert(TileId(at), Treasury { gold, wheat: 4 });
+            }
+            put(&mut state, 1, UnitKind::Pawn, Faction::Yellow);
+            let before = state.clone();
+            let result = apply(&mut state, &board, mv(0, 1));
+            if attacker == UnitKind::Pawn {
+                assert_eq!(result, Err(forbidden(0, 1)));
+                assert_eq!(state, before, "nothing taken, nothing counted");
+                assert!(
+                    !reachable(&state, &board, TileId(0))
+                        .iter()
+                        .any(|&(t, _)| t == TileId(1))
+                );
+                continue;
+            }
+            assert!(
+                reachable(&before, &board, TileId(0))
+                    .iter()
+                    .any(|&(t, _)| t == TileId(1)),
+                "{attacker:?}"
+            );
+            // Yellow keeps the arc 2–3–4, whose centre is 3; Red's capital on 0 takes a
+            // quarter of 8 gold.
+            assert_eq!(
+                result,
+                Ok(vec![
+                    died(1, UnitKind::Pawn),
+                    Event::UnitMoved {
+                        from: TileId(0),
+                        to: TileId(1)
+                    },
+                    Event::OwnerChanged {
+                        tile: TileId(1),
+                        from: Some(Faction::Yellow),
+                        to: Some(Faction::Red)
+                    },
+                    Event::TreasuryChanged {
+                        capital: TileId(1),
+                        gold: -2,
+                        wheat: 0
+                    },
+                    Event::TreasuryChanged {
+                        capital: TileId(0),
+                        gold: 2,
+                        wheat: 0
+                    },
+                    Event::CoverChanged {
+                        tile: TileId(1),
+                        from: Cover::Capital,
+                        to: Cover::None
+                    },
+                    Event::CapitalMoved {
+                        from: Some(TileId(1)),
+                        to: TileId(3)
+                    },
+                    Event::CoverChanged {
+                        tile: TileId(3),
+                        from: Cover::None,
+                        to: Cover::Capital
+                    },
+                ]),
+                "{attacker:?}"
+            );
+            assert_eq!(state.treasuries[&TileId(0)], Treasury { gold: 7, wheat: 4 });
+            assert_eq!(state.treasuries[&TileId(3)], Treasury { gold: 6, wheat: 4 });
+            assert!(!state.treasuries.contains_key(&TileId(1)));
+            assert_eq!(state.stats.killed[&Faction::Red], 1);
+        }
+    }
+
+    #[test]
+    fn r_unit_07_a_knight_takes_any_enemy_unit() {
+        for (to, kind) in [
+            (2, UnitKind::Pawn),
+            (3, UnitKind::Warrior),
+            (4, UnitKind::Knight),
+        ] {
+            let (board, mut state) = front(UnitKind::Knight);
+            assert_eq!(
+                reachable(&state, &board, TileId(0)),
+                ids(&[(1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1)])
+            );
+            let events = apply(&mut state, &board, mv(0, to)).unwrap();
+            assert_eq!(events[0], died(to, kind), "{kind:?}");
+            let dest = state.tile(TileId(to)).unit.unwrap();
+            assert_eq!((dest.kind, dest.owner), (UnitKind::Knight, Faction::Red));
+        }
+    }
+
+    #[test]
+    fn r_unit_05_a_pawn_takes_nothing() {
+        let (board, state) = front(UnitKind::Pawn);
+        for to in [1, 2, 3, 4, 5] {
+            let mut s = state.clone();
+            assert_eq!(apply(&mut s, &board, mv(0, to)), Err(forbidden(0, to)));
+            assert_eq!(s, state);
+        }
+        assert_eq!(reachable(&state, &board, TileId(0)), ids(&[(6, 1)]));
+    }
+
+    #[test]
+    fn r_stat_01_takes_count_kills_for_the_taker_and_losses_per_victim_faction() {
+        let board = GraphBoard::flower();
+        let mut state = land(&board);
+        state.settings.factions = vec![Faction::Red, Faction::Yellow, Faction::Green];
+        own(&mut state, Faction::Red, &[0, 1, 2]);
+        own(&mut state, Faction::Yellow, &[3, 4]);
+        own(&mut state, Faction::Green, &[5]);
+        put(&mut state, 0, UnitKind::Knight, Faction::Red);
+        put(&mut state, 1, UnitKind::Knight, Faction::Red);
+        put(&mut state, 2, UnitKind::Warrior, Faction::Red);
+        put(&mut state, 3, UnitKind::Knight, Faction::Yellow);
+        put(&mut state, 4, UnitKind::Pawn, Faction::Yellow);
+        put(&mut state, 5, UnitKind::Pawn, Faction::Green);
+        apply(&mut state, &board, mv(0, 3)).unwrap();
+        apply(&mut state, &board, mv(1, 5)).unwrap();
+        apply(&mut state, &board, mv(2, 4)).unwrap();
+        let tally = |m: &std::collections::BTreeMap<Faction, u32>| {
+            m.iter().map(|(&f, &n)| (f, n)).collect::<Vec<_>>()
+        };
+        assert_eq!(tally(&state.stats.killed), vec![(Faction::Red, 3)]);
+        assert_eq!(
+            tally(&state.stats.lost),
+            vec![(Faction::Yellow, 2), (Faction::Green, 1)]
+        );
+        assert!([3, 4, 5].iter().all(|&t| {
+            state
+                .tile(TileId(t))
+                .unit
+                .is_some_and(|u| u.owner == Faction::Red)
+        }));
     }
 
     /// Fewest steps to `to` over every simple path of R-UNIT-04, found by exhaustive search:
@@ -758,13 +1000,31 @@ mod tests {
         best
     }
 
-    /// Whether R-UNIT-04/05 let a unit of `owner` end on `to` today, range aside.
-    fn may_end_on(state: &GameState, owner: Faction, to: TileId) -> bool {
+    /// Whether R-UNIT-04..07 let `unit` end on `to` today, range aside, written out case by
+    /// case from `docs/design/rules.md` rather than from the matrix in `crate::capture`.
+    fn may_end_on(state: &GameState, unit: Unit, to: TileId) -> bool {
         let t = state.tile(to);
-        t.terrain.is_land()
-            && t.unit.is_none()
-            && (t.owner == Some(owner)
-                || matches!(t.cover, Cover::None | Cover::Forest | Cover::Field))
+        let rank = |k: UnitKind| match k {
+            UnitKind::Pawn => 0,
+            UnitKind::Warrior => 1,
+            UnitKind::Knight => 2,
+        };
+        let unit_ok = match t.unit {
+            None => true,
+            Some(other) if other.owner == unit.owner => false,
+            // A warrior takes pawns, a knight takes anything.
+            Some(other) => match unit.kind {
+                UnitKind::Pawn => false,
+                UnitKind::Warrior => rank(other.kind) == 0,
+                UnitKind::Knight => true,
+            },
+        };
+        let cover_ok = t.owner == Some(unit.owner)
+            || match t.cover {
+                Cover::None | Cover::Forest | Cover::Field => true,
+                Cover::Town | Cover::Capital => rank(unit.kind) >= 1,
+            };
+        t.terrain.is_land() && unit_ok && cover_ok
     }
 
     fn arb_tile() -> impl Strategy<Value = Tile> {
@@ -829,8 +1089,8 @@ mod tests {
 
         /// On random 19-tile boards, for every pair of tiles: `apply` accepts the move exactly
         /// when `reachable` lists it, `reachable` agrees with an exhaustive path search, a
-        /// refusal changes nothing and an accepted move has every effect of R-UNIT-04/10,
-        /// R-FOR-02 and R-BLD-03.
+        /// refusal changes nothing and an accepted move has every effect of R-UNIT-04/06/07/10,
+        /// R-FOR-02, R-BLD-03 and R-STAT-01.
         #[test]
         fn r_unit_04_reachable_is_exactly_what_apply_accepts(
             tiles in prop::collection::vec(arb_tile(), 19),
@@ -852,7 +1112,7 @@ mod tests {
                                 .into_iter()
                                 .enumerate()
                                 .filter_map(|(i, s)| Some((TileId(i as u32), s?)))
-                                .filter(|&(to, _)| may_end_on(&state, u.owner, to))
+                                .filter(|&(to, _)| may_end_on(&state, u, to))
                                 .collect();
                         prop_assert_eq!(&reach, &oracle, "from {}", from);
                     }
@@ -872,7 +1132,16 @@ mod tests {
                             let foreign = before.owner != Some(unit.owner);
                             let cleared = before.cover == Cover::Forest
                                 || (foreign && matches!(before.cover, Cover::Field | Cover::Town));
-                            let mut expected = vec![Event::UnitMoved { from, to }];
+                            let victim = before.unit;
+                            let mut expected = Vec::new();
+                            if let Some(v) = victim {
+                                expected.push(Event::UnitDied {
+                                    tile: to,
+                                    kind: v.kind,
+                                    cause: DeathCause::Captured,
+                                });
+                            }
+                            expected.push(Event::UnitMoved { from, to });
                             if foreign {
                                 expected.push(Event::OwnerChanged {
                                     tile: to,
@@ -887,6 +1156,24 @@ mod tests {
                                     to: Cover::None,
                                 });
                             }
+                            if foreign && before.cover == Cover::Capital {
+                                // R-CAP-01 continues from the state the move leaves behind;
+                                // `crate::capital` tests what it does from there.
+                                let mut moved = state.clone();
+                                let tile = moved.tile_mut(to);
+                                tile.unit = Some(Unit { acted: true, ..unit });
+                                tile.owner = Some(unit.owner);
+                                moved.tile_mut(from).unit = None;
+                                if let Some(v) = victim {
+                                    *moved.stats.killed.entry(unit.owner).or_default() += 1;
+                                    *moved.stats.lost.entry(v.owner).or_default() += 1;
+                                }
+                                expected.extend(capture_capital(&mut moved, &board, to, before.owner));
+                                prop_assert_eq!(&events, &expected, "{} → {}", from, to);
+                                prop_assert_eq!(&after, &moved, "{} → {}", from, to);
+                                prop_assert_eq!(after.tile(to).cover, Cover::None);
+                                continue;
+                            }
                             prop_assert_eq!(&events, &expected, "{} → {}", from, to);
                             let dest = after.tile(to);
                             prop_assert_eq!(after.tile(from).unit, None);
@@ -897,6 +1184,12 @@ mod tests {
                             let changed: Vec<TileId> =
                                 after.ids().filter(|&i| after.tile(i) != state.tile(i)).collect();
                             prop_assert_eq!(changed, vec![from.min(to), from.max(to)]);
+                            let mut stats = state.stats.clone();
+                            if let Some(v) = victim {
+                                *stats.killed.entry(unit.owner).or_default() += 1;
+                                *stats.lost.entry(v.owner).or_default() += 1;
+                            }
+                            prop_assert_eq!(&after.stats, &stats);
                         }
                     }
                 }
