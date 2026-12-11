@@ -27,13 +27,14 @@ use crate::world::World;
 /// Colour of the debug edge ribbons (`MeshBasicMaterial({color: 0x1b2c22})`).
 pub const EDGE_COLOR: &str = "#1b2c22";
 
-/// Ring around the selected tile: the territory outline's gold, which is also the HUD's accent
-/// (`cl_ui::theme::GOLD`). Not in the prototype, which has no selection.
-pub const SELECT_COLOR: u32 = TERRITORY_COLOR;
+/// Ring around the selected tile: the hover ring's teal (`cl_ui::theme::TEAL`), the colour the
+/// readout's tile line wears. Not gold, which the territory outline under it already is. Not in the
+/// prototype, which has no selection.
+pub const SELECT_COLOR: u32 = HOVER_COLOR;
 
 /// Rings around the tiles the selected unit can reach: the HUD's text colour
-/// (`cl_ui::theme::TEXT`), so the range reads apart from the gold selection and the teal hover
-/// ring. Not in the prototype, which has no units to move.
+/// (`cl_ui::theme::TEXT`), so the range reads apart from the teal selection and the gold
+/// territory outline. Not in the prototype, which has no units to move.
 pub const REACH_COLOR: u32 = 0x00ec_e4d4;
 
 /// `alphaTest` of the surf: its sheet is either a foam texel or nothing.
@@ -719,8 +720,9 @@ mod tests {
     #[test]
     fn the_selection_rings_wear_the_huds_colours() {
         let rgb = |c: egui::Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
-        assert_eq!(SELECT_COLOR, rgb(cl_ui::theme::GOLD));
+        assert_eq!(SELECT_COLOR, rgb(cl_ui::theme::TEAL));
         assert_eq!(REACH_COLOR, rgb(cl_ui::theme::TEXT));
-        assert_ne!(REACH_COLOR, HOVER_COLOR);
+        assert_ne!(SELECT_COLOR, TERRITORY_COLOR);
+        assert_ne!(REACH_COLOR, TERRITORY_COLOR);
     }
 }

@@ -263,7 +263,11 @@ mod tests {
             };
             let (origin, dir) = planet_ray(&camera, &facing, aspect, size, (640.0, 400.0));
             assert_eq!(origin, facing.orientation.inverse() * camera.eye());
-            assert_eq!(world.pick(origin, dir), Some(TileId(id as u32)), "{id} centred");
+            assert_eq!(
+                world.pick(origin, dir),
+                Some(TileId(id as u32)),
+                "{id} centred"
+            );
             // Turned up and to the left of the axis: the tile is wherever its centre projects.
             let aside = Trackball {
                 orientation: Quat::from_rotation_arc(
@@ -275,7 +279,11 @@ mod tests {
             let at = on_screen(&camera, aspect, size, aside.orientation * (center * radius));
             assert!(at.0 < 640.0 && at.1 < 400.0, "{at:?} is up and left");
             let (origin, dir) = planet_ray(&camera, &aside, aspect, size, at);
-            assert_eq!(world.pick(origin, dir), Some(TileId(id as u32)), "{id} aside");
+            assert_eq!(
+                world.pick(origin, dir),
+                Some(TileId(id as u32)),
+                "{id} aside"
+            );
         }
     }
 

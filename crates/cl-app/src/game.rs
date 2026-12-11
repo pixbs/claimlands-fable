@@ -206,11 +206,7 @@ impl Game {
         let state = self.session.state();
         let tile = tile.filter(|t| t.index() < state.tiles.len());
         let unit = tile.filter(|&t| {
-            self.human_to_move()
-                && state
-                    .tile(t)
-                    .unit
-                    .is_some_and(|u| u.owner == state.current)
+            self.human_to_move() && state.tile(t).unit.is_some_and(|u| u.owner == state.current)
         });
         let reach = unit.map_or_else(BTreeSet::new, |at| {
             self.legal
@@ -228,8 +224,9 @@ impl Game {
     /// comes through here.
     ///
     /// Refused unless a human is to move. A command is applied only when it is in
-    /// [`Game::legal`]. A move selects the tile the unit lands on; every order leaves the rest of
-    /// the selection on the same tile, brought up to date. Returns the rules' events, which are
+    /// [`Game::legal`]. A move selects the tile the unit lands on, and undoing it while that tile is
+    /// selected selects the tile the unit went back to; every other order leaves the selection on
+    /// the same tile, brought up to date. Returns the rules' events, which are
     /// empty for an undo: the caller compares snapshots to see what it changed.
     pub fn dispatch(&mut self, order: Order) -> Result<Vec<Event>, Refusal> {
         if self.session.state().winner.is_some() {
@@ -240,7 +237,13 @@ impl Game {
         }
         let command = match order {
             Order::Undo => {
-                self.session.undo().ok_or(Refusal::NothingToUndo)?;
+                let undone = self.session.undo().ok_or(Refusal::NothingToUndo)?;
+                // The selection follows a unit whose move was taken back.
+                if let Command::MoveUnit { from, to } = undone
+                    && self.selection.tile == Some(to)
+                {
+                    self.selection.tile = Some(from);
+                }
                 self.refresh();
                 return Ok(Vec::new());
             }
@@ -288,10 +291,7 @@ impl Game {
                 owner: t.owner,
                 capital: t.capital,
                 tiles: t.tiles.len(),
-                treasury: t
-                    .capital
-                    .and_then(|c| state.treasuries.get(&c))
-                    .copied(),
+                treasury: t.capital.and_then(|c| state.treasuries.get(&c)).copied(),
             });
         let actions = self
             .legal

@@ -662,7 +662,10 @@ mod tests {
         }
         let play = find_text(&ctx, &mut hud, &info, "Play").expect("Play is offered");
         assert_eq!(find_text(&ctx, &mut hud, &info, "Leave"), None);
-        assert!(covers(&ctx, play), "a click on Play never reaches the planet");
+        assert!(
+            covers(&ctx, play),
+            "a click on Play never reaches the planet"
+        );
         assert_eq!(click(&ctx, &mut hud, &info, play), [HudAction::Play]);
         info.in_match = true;
         for _ in 0..2 {

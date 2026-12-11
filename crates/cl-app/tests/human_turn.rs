@@ -164,10 +164,12 @@ fn r_bld_01_and_r_bld_02_build_through_dispatch() {
     }));
     assert_eq!(state(&game).tile(t(3)).cover, Cover::Town);
     // Both tiles are built: nothing more to buy on either.
-    assert!(game.view().actions.iter().all(|c| matches!(
-        c,
-        Command::RecruitPawn { .. } | Command::Upgrade { .. }
-    )));
+    assert!(
+        game.view()
+            .actions
+            .iter()
+            .all(|c| matches!(c, Command::RecruitPawn { .. } | Command::Upgrade { .. }))
+    );
 }
 
 #[test]
@@ -179,7 +181,10 @@ fn r_unit_08_upgrade_through_dispatch_uses_the_move() {
     game.dispatch(Order::Act(Action::Upgrade)).unwrap();
     let unit = state(&game).tile(t(1)).unit.unwrap();
     assert_eq!(unit.kind, UnitKind::Warrior);
-    assert!(game.selection().reach.is_empty(), "the upgrade used the move");
+    assert!(
+        game.selection().reach.is_empty(),
+        "the upgrade used the move"
+    );
 }
 
 #[test]
@@ -251,6 +256,25 @@ fn r_turn_03_undo_takes_back_each_command_of_the_turn() {
     assert_eq!(game.dispatch(Order::Undo), Err(Refusal::NothingToUndo));
     game.tap(Some(t(1))).unwrap();
     assert_eq!(game.selection().unit, None, "the recruit was undone too");
+}
+
+#[test]
+fn r_turn_03_undoing_a_move_selects_the_unit_where_it_went_back_to() {
+    let mut game = tiny();
+    game.tap(Some(t(1))).unwrap();
+    game.dispatch(Order::Act(Action::Recruit)).unwrap();
+    let to = *game.selection().reach.iter().next().unwrap();
+    game.tap(Some(to)).unwrap();
+    assert_eq!(game.selection().tile, Some(to));
+    game.dispatch(Order::Undo).unwrap();
+    let sel = game.selection();
+    assert_eq!((sel.tile, sel.unit), (Some(t(1)), Some(t(1))));
+    assert_eq!(sel.reach, reach_of(&game, t(1)), "its move is back");
+    // With another tile selected, an undo leaves the selection alone.
+    game.tap(Some(to)).unwrap();
+    game.tap(Some(t(3))).unwrap();
+    game.dispatch(Order::Undo).unwrap();
+    assert_eq!(game.selection().tile, Some(t(3)));
 }
 
 #[test]
@@ -344,9 +368,8 @@ fn play_turn(game: &mut Game, human: Faction) {
                 .copied()
                 .unwrap_or_default()
         };
-        let units = |id: TileId, keep: fn(UnitKind) -> bool| {
-            mine(id).map_or(0, |t| t.count_units(s, keep))
-        };
+        let units =
+            |id: TileId, keep: fn(UnitKind) -> bool| mine(id).map_or(0, |t| t.count_units(s, keep));
         let score = |c: &Command| -> Option<f64> {
             match *c {
                 Command::MoveUnit { from, to } => {
@@ -423,10 +446,11 @@ fn play_match(level: Level, cap: u32) -> Played {
 fn a_whole_campaign_match_is_won_against_the_tier_0_opponent() {
     let first = Level::campaign().into_iter().next().unwrap();
     assert!(
-        first.level.factions().iter().all(|&f| first
+        first
             .level
-            .ai_for(f)
-            .is_none_or(|a| a.intelligence <= 1)),
+            .factions()
+            .iter()
+            .all(|&f| first.level.ai_for(f).is_none_or(|a| a.intelligence <= 1)),
         "the opening level plays against the lowest tier"
     );
     let land = |g: &Game, f| state(g).owned_count(f);

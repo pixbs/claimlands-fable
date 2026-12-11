@@ -33,7 +33,7 @@ constant of the prototype) and in the crate that ports them; tests compare the t
 | halo | unlit radial gradient, transparent, no depth write, render order −1, linear filter | quad behind the planet scaled to the atmosphere |
 | territory border | unlit `#f2b45c`, double-sided, polygon offset −2/−2, render order 1 | ribbons inset one texel, lifted per cover |
 | hover ring | line loop `#58c2b0` | above the tile's cover |
-| selection ring (game) | line list `#f2b45c` | the hover ring's corners around the selected tile; not in the prototype |
+| selection ring (game) | line list `#58c2b0` | the hover ring's corners around the selected tile, so it stays ringed when the pointer leaves it; not in the prototype |
 | range rings (game) | line list `#ece4d4` | the hover ring's corners around every tile the selected unit can move to; not in the prototype |
 
 ## Clocks and interaction
@@ -67,9 +67,9 @@ only rests. Moves reported while a follow plays queue behind it; the turn's budg
 every command of that turn and reset by `TurnStarted`.
 
 The prototype has no units and no turns, so the selection and the range preview are decided here
-and kept minimal: rings like the hover ring, in the HUD's gold for the selected tile and its text
-colour for the range, drawn as one line list each, so the teal hover ring still reads on top of
-them. The range is exactly the destinations of the unit's legal `MoveUnit` commands, so every
+and kept minimal: rings like the hover ring, teal for the selected tile (the territory outline
+under it is already gold) and the HUD's text colour for the range, drawn as one line list each.
+The range is exactly the destinations of the unit's legal `MoveUnit` commands, so every
 ringed tile is a move the rules accept. While the camera follows an opponent the human's orders are
 held; the next opponent plays only once the follow of the one before has stopped.
 

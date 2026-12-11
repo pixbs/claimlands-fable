@@ -1209,8 +1209,14 @@ mod tests {
             key_intent(&Key::Named(NamedKey::Backspace), none),
             order(Order::Undo)
         );
-        assert_eq!(key_intent(&ch("z"), ModifiersState::CONTROL), order(Order::Undo));
-        assert_eq!(key_intent(&ch("Z"), ModifiersState::SUPER), order(Order::Undo));
+        assert_eq!(
+            key_intent(&ch("z"), ModifiersState::CONTROL),
+            order(Order::Undo)
+        );
+        assert_eq!(
+            key_intent(&ch("Z"), ModifiersState::SUPER),
+            order(Order::Undo)
+        );
         for (c, action) in [
             ("r", Action::Recruit),
             ("F", Action::Field),
@@ -1219,11 +1225,18 @@ mod tests {
         ] {
             assert_eq!(key_intent(&ch(c), none), order(Order::Act(action)), "{c}");
             // A browser or system shortcut is not the match's.
-            assert_eq!(key_intent(&ch(c), ModifiersState::CONTROL), None, "ctrl {c}");
+            assert_eq!(
+                key_intent(&ch(c), ModifiersState::CONTROL),
+                None,
+                "ctrl {c}"
+            );
         }
         assert_eq!(key_intent(&ch("z"), none), None);
         assert_eq!(key_intent(&ch("z"), ModifiersState::ALT), None);
-        assert_eq!(key_intent(&Key::Named(NamedKey::Enter), ModifiersState::CONTROL), None);
+        assert_eq!(
+            key_intent(&Key::Named(NamedKey::Enter), ModifiersState::CONTROL),
+            None
+        );
         assert_eq!(key_intent(&Key::Named(NamedKey::Tab), none), None);
     }
 

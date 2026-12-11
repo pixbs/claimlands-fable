@@ -627,7 +627,10 @@ mod tests {
         let ring = w.ring(hexagon).unwrap();
         let sides = w.sphere.tile(hexagon).corners.len();
         for i in 0..sides {
-            assert_eq!(mesh.positions[i * 6..i * 6 + 3], ring.positions[i * 3..i * 3 + 3]);
+            assert_eq!(
+                mesh.positions[i * 6..i * 6 + 3],
+                ring.positions[i * 3..i * 3 + 3]
+            );
             assert_eq!(
                 mesh.positions[i * 6 + 3..i * 6 + 6],
                 ring.positions[(i + 1) * 3..(i + 1) * 3 + 3]
