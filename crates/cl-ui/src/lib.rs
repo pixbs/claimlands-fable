@@ -44,7 +44,7 @@ impl Hud {
     /// Draws the HUD and returns the action the app should apply.
     pub fn ui(&mut self, ctx: &egui::Context, info: &HudInfo) -> HudAction {
         let mut action = HudAction::None;
-        egui::Area::new(egui::Id::new("debug-toggle"))
+        egui::Area::new(egui::Id::unique("debug-toggle"))
             .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 12.0))
             .show(ctx, |ui| {
                 let label = if self.debug { "×" } else { "≡" };
