@@ -578,6 +578,7 @@ impl App {
             self.trackball.drag(dx, dy);
         }
     }
+
     /// The app's side of a pointer event — a cursor move or exit, a mouse button, a touch — which
     /// egui-winit has already queued for the frame's UI pass.
     ///
@@ -1878,6 +1879,10 @@ mod tests {
     /// egui records the names of buttons only while it shows its interactive-widget overlay, and
     /// only in a build with debug assertions, as the test profile is; [`Driver::find`] reads them.
     fn label_buttons(driver: &mut Driver) {
+        assert!(
+            cfg!(debug_assertions),
+            "the input tests find buttons by label, which egui records only with debug assertions"
+        );
         driver
             .app
             .ui
