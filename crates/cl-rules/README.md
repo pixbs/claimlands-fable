@@ -13,7 +13,7 @@ the same identifiers.
 |---|---|
 | `GameState` | Tiles, treasuries per capital, settings, stats, turn and current faction; `GameState::new(&snapshot, settings, seed)` |
 | `Command` | `MoveUnit`, `RecruitPawn`, `Upgrade`, `BuildTown`, `BuildField`, `EndTurn` |
-| `Event` | What a command changed, in order; the view layer marks dirty regions from these |
+| `Event` | What a command changed, in order; the view layer marks dirty regions from these (`TownUnfed` marks a town that went hungry under R-ECO-04) |
 | `RuleError` | Why a command was refused; `NotYetImplemented(rule id)` for rules still on the backlog |
 | `apply` | The only entry point that changes a state |
 | `territories(&state, board)` | Connected same-owner components with their capital, recomputed on demand |
