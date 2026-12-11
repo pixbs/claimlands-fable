@@ -13,8 +13,8 @@ use cl_render::{Gpu, Renderer, SceneUniform};
 use cl_rules::Event;
 use cl_session::{Recording, Session};
 use cl_ui::{
-    Hud, HudAction, HudInfo, LevelChoice, Menu, MenuAction, Screen, Settings, VictoryAction,
-    VictoryInfo,
+    Hud, HudAction, HudInfo, LevelChoice, MatchInfo, Menu, MenuAction, Screen, Settings,
+    VictoryAction, VictoryInfo,
 };
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
@@ -25,6 +25,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 use crate::camera::{Camera, TAP_SLOP, Trackball, ndc, spread};
 use crate::dirty::Dirty;
 use crate::follow::Follow;
+use crate::game::Game;
 use crate::lifecycle::{Pacer, Transition};
 use crate::planet::{Layers, Planet, Shared, StarPose};
 use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
@@ -97,8 +98,9 @@ pub struct App {
     menu: Menu,
     /// The campaign, parsed once: the menu lists it and a pick starts from it.
     campaign: Vec<CampaignLevel>,
-    /// The match in play, kept while the menu is open so CONTINUE can resume it.
-    session: Option<Session>,
+    /// The match in play, kept while the menu is open so CONTINUE can resume it. While it runs, a
+    /// tap selects a tile instead of painting it and the planet on show is the match's world.
+    game: Option<Game>,
     attributes: WindowAttributes,
     renderer: Option<Renderer>,
     shared: Option<Rc<Shared>>,
@@ -141,8 +143,8 @@ pub struct App {
     /// Where a read for the paste shortcut lands, to be typed into the focused field.
     shortcut_paste: ClipboardSlot,
     /// The victory screen of the match that just ended, with that match's recording, on show until
-    /// the player leaves it. It opens by itself when the match reports its winner; the game HUD
-    /// (#33) must keep it reachable once the player can close it.
+    /// the player leaves it. It opens by itself when the match reports its winner, and in a match
+    /// it is up whenever the finished match is on screen (`show_match_victory`).
     victory: Option<Finished>,
     /// The replay viewer: the loaded recording, its autoplay and its clipboard traffic.
     viewer: Viewer,
@@ -165,6 +167,16 @@ struct Finished {
     info: VictoryInfo,
     /// The whole match, for `REPLAY`.
     recording: Recording,
+}
+
+impl Finished {
+    /// The victory screen of `session`, or `None` while its match runs.
+    fn of(session: &Session) -> Option<Finished> {
+        crate::victory::victory_info(session.state()).map(|info| Finished {
+            info,
+            recording: session.recording(),
+        })
+    }
 }
 
 /// A tap waiting for the next frame.
@@ -242,7 +254,7 @@ impl App {
             settings: Settings::default(),
             menu: Menu::new(level_entries(&campaign)),
             campaign,
-            session: None,
+            game: None,
             attributes,
             renderer: None,
             shared: None,
@@ -281,10 +293,7 @@ impl App {
     /// (R-VIC-01/02) opens the victory screen on the session's statistics and recording.
     pub fn observe(&mut self, session: &Session, events: &[Event]) {
         if crate::victory::decides(events) {
-            self.victory = crate::victory::victory_info(session.state()).map(|info| Finished {
-                info,
-                recording: session.recording(),
-            });
+            self.victory = Finished::of(session);
             if self.victory.is_some() {
                 // The screen is drawn over the match, like the HUD, so a menu in front gives way.
                 self.menu.close();
@@ -318,7 +327,7 @@ impl App {
             }
             // The decided match is over: the main menu sets up the next, without CONTINUE.
             VictoryAction::NewMatch => {
-                self.session = None;
+                self.game = None;
                 self.menu.ended();
             }
         }
@@ -359,6 +368,10 @@ impl App {
             target: gpu.target_extent(),
             build: crate::BUILD,
             settings: self.settings,
+            game: match &self.game {
+                Some(game) => MatchInfo::Playing(Box::new(game.view().clone())),
+                None => MatchInfo::None,
+            },
         }
     }
 
@@ -512,7 +525,7 @@ impl App {
             self.planets.insert(n, planet);
         }
         self.show(gpu, n);
-        self.session = Some(session);
+        self.game = Some(Game::new(session));
     }
 
     /// Does what the menu asked once the frame is out.
@@ -611,7 +624,14 @@ impl App {
         let mode = self.settings.mode;
         for Tap { at, .. } in self.take_taps(after_hud) {
             let tile = self.pick(gpu, at);
-            if let Some(t) = tile {
+            let paused = self.paused();
+            if let Some(game) = &mut self.game {
+                // In a match a tap selects: the HUD's buttons act on the selected tile. Over a
+                // replay the tile is the replay's, not the match's, so nothing is selected.
+                if !paused {
+                    game.select(tile);
+                }
+            } else if let Some(t) = tile {
                 self.edit(gpu, |s| crate::edits::tap(s, t, mode));
             }
             // The tile line shows the tapped tile until the mouse moves again, as `endPointer`'s
@@ -664,6 +684,42 @@ impl App {
         let dirty = Dirty::between(&planet.world().snapshot, &next);
         if !dirty.is_clean() {
             planet.update(renderer, &gpu.device, &gpu.queue, next, &dirty);
+        }
+    }
+
+    /// Whether the match, if one runs, stands still: a menu is open (CONTINUE resumes it), or the
+    /// replay viewer or its world is on screen. Meanwhile the computer does not play, taps do not
+    /// select, the game HUD's presses are ignored and its ring leaves the selected tile; the HUD
+    /// itself is hidden, since the screen shows a menu or the replay's world.
+    fn paused(&self) -> bool {
+        self.menu.screen().is_menu() || self.hud.replay_open() || self.live.is_some()
+    }
+
+    /// Keeps a finished match's victory screen up whenever the match is on screen: it opens on the
+    /// frame after the deciding command (the human's or the computer's), and comes back when the
+    /// replay its `REPLAY` opened is closed or a menu gives way to the match again, so only
+    /// `NEW MATCH` leaves a finished match.
+    fn show_match_victory(&mut self) {
+        if self.victory.is_some() || self.paused() {
+            return;
+        }
+        self.victory = self.game.as_ref().and_then(|g| Finished::of(g.session()));
+    }
+
+    /// Brings the match's planet up to the session after a command, an undo or a computer turn,
+    /// rebuilding only the tiles [`Dirty::between`] finds changed.
+    fn sync_game(&mut self, gpu: &Gpu) {
+        let Some(game) = &self.game else { return };
+        let snapshot = game.session().snapshot();
+        let (Some(renderer), Some(planet)) = (
+            self.renderer.as_mut(),
+            self.planets.get_mut(&snapshot.frequency),
+        ) else {
+            return;
+        };
+        let dirty = Dirty::between(&planet.world().snapshot, &snapshot);
+        if !dirty.is_clean() {
+            planet.update(renderer, &gpu.device, &gpu.queue, snapshot, &dirty);
         }
     }
 
@@ -811,6 +867,24 @@ impl App {
                 continue;
             }
             match action {
+                // The HUD hides the game panels over a replay; a press that raced the window
+                // opening must not act on a match the screen does not show.
+                HudAction::Game(_) if self.paused() => {}
+                HudAction::Game(a) => match self.game.as_mut().and_then(|g| g.act(a)) {
+                    Some(crate::game::Played::Command(_, events)) => {
+                        self.sync_game(gpu);
+                        self.watch(&events, true);
+                    }
+                    Some(crate::game::Played::Undo(_)) => self.sync_game(gpu),
+                    None => {}
+                },
+                // The world tools are the sandbox's; the HUD turns them off during a match, and a
+                // stray one must not swap the match's world for another.
+                HudAction::SetFrequency(_)
+                | HudAction::NewContinents
+                | HudAction::ClearTerritory
+                | HudAction::ClearCover
+                    if self.game.is_some() => {}
                 HudAction::SetFrequency(n) => self.show(gpu, n),
                 HudAction::NewContinents => self.reroll(gpu),
                 HudAction::ClearTerritory => self.edit(gpu, crate::edits::clear_territory),
@@ -860,10 +934,22 @@ impl App {
             if self.live.is_some() {
                 self.leave_replay(gpu);
                 self.viewer.reshow();
+                self.sync_game(gpu);
             }
         }
         let replay_info = self.viewer.info();
+        self.show_match_victory();
         self.apply_taps(gpu, false);
+        // The computer plays one whole turn a frame, so a round of opponents never holds a frame,
+        // and only once the camera has finished following the turn before (R-TURN-04). The match
+        // stands still while a replay is on screen.
+        if !self.following()
+            && !self.paused()
+            && let Some(events) = self.game.as_mut().and_then(Game::advance)
+        {
+            self.sync_game(gpu);
+            self.watch(&events, false);
+        }
         let over_ui = self.over_hud(self.cursor);
         self.update_hover(gpu, over_ui);
         let info = self.hud_info(gpu);
@@ -896,11 +982,17 @@ impl App {
                 },
             );
         }
+        // The ring follows the mouse only, never the picked tile, as the prototype's does. In a
+        // match it rests on the selected tile, which the HUD's buttons act on.
+        let selected = self
+            .game
+            .as_ref()
+            .filter(|_| !self.paused())
+            .and_then(Game::selected);
         if let (Some(planet), Some(renderer)) =
             (self.planets.get_mut(&self.active), self.renderer.as_mut())
         {
-            // The ring follows the mouse only, never the picked tile, as the prototype's does.
-            planet.set_hover(renderer, &gpu.device, self.hovered);
+            planet.set_hover(renderer, &gpu.device, self.hovered.or(selected));
             planet.set_surf_frame(&gpu.queue, self.surf_frame);
             planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());
@@ -1450,9 +1542,58 @@ mod tests {
         assert!(!app.hud.debug, "a new match opens no panel");
         assert_eq!(app.menu.screen(), Screen::MainMenu);
         assert!(!app.menu.can_continue());
-        assert!(app.session.is_none());
+        assert!(app.game.is_none());
         app.show_scripted_victory();
         assert_eq!(shown(&app), crate::victory::victory_info(won.state()));
+    }
+
+    #[test]
+    fn r_stat_01_a_won_match_keeps_its_victory_screen_until_new_match() {
+        // Red alone owns a capital, so the human's first `EndTurn` decides the match (R-VIC-01).
+        let level =
+            Level::parse("CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER")
+                .unwrap();
+        let mut app = App::new(WindowAttributes::default());
+        // As `App::install` does for a level the menu started.
+        app.game = Some(Game::start(level).unwrap());
+        app.menu.started();
+        app.show_match_victory();
+        assert!(app.victory.is_none(), "the match runs");
+        let game = app.game.as_mut().unwrap();
+        game.act(cl_ui::GameAction::EndTurn).unwrap();
+        let (info, recording) = (
+            crate::victory::victory_info(game.session().state()),
+            game.session().recording(),
+        );
+        assert!(info.is_some());
+        app.show_match_victory();
+        let finished = app
+            .victory
+            .as_ref()
+            .expect("the next frame shows the screen");
+        assert_eq!(Some(&finished.info), info.as_ref());
+        assert_eq!(finished.recording, recording);
+        // REPLAY opens the viewer over the match; closing it brings the screen back.
+        app.apply_victory_action(VictoryAction::Replay);
+        app.show_match_victory();
+        assert!(app.victory.is_none(), "the replay is on screen");
+        app.hud.replay.open = false;
+        app.show_match_victory();
+        assert!(app.victory.is_some(), "back on the finished match");
+        // A menu over the finished match hides the screen; CONTINUE brings it back.
+        app.victory = None;
+        app.menu.back();
+        assert!(app.menu.screen().is_menu());
+        app.show_match_victory();
+        assert!(app.victory.is_none(), "the menu is in front");
+        app.menu.started();
+        app.show_match_victory();
+        assert!(app.victory.is_some());
+        // NEW MATCH leaves the match for the main menu.
+        app.apply_victory_action(VictoryAction::NewMatch);
+        app.show_match_victory();
+        assert!(app.game.is_none() && app.victory.is_none());
+        assert_eq!(app.menu.screen(), Screen::MainMenu);
     }
 
     #[test]
