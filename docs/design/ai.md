@@ -68,7 +68,8 @@ deterministic, never draws from `GameState::rng` and plays on identically from a
 
 Speed: the policy builds the parts of the value that only a change of owner can change (territories,
 distances to the border, rival reach) once per step, and again only for commands that claim a tile or
-take a rival unit. Commands of one class — a field or town in one territory, a pawn on tiles equally
+take a rival unit — once per destination, since which unit moves there does not change the owners,
+covers and rival units the move leaves. Commands of one class — a field or town in one territory, a pawn on tiles equally
 threatened and equally far from the border, a unit stepping onto equivalent tiles — lead to positions
 of equal value, so one per class is applied. Property tests compare both shortcuts with valuing every
 command from scratch.
@@ -81,12 +82,21 @@ make no difference against tier 1, which seldom threatens a capital; constructed
 ### Budget
 
 A whole tier-2 turn on Last Stand (frequency 8, 642 tiles, four factions) takes at most 50 ms in the
-web build, so playing it on the main thread stalls the view for at most three frames. Measured over a 146-turn all-tier-2
-match on Last Stand, release build: slowest turn 12 ms and mean 3 ms natively, slowest 17 ms and mean
-5 ms as `wasm32` under Node; tier 2 against three tier-1 opponents, which lets it grow to most of the
-planet, peaked at 17 ms in `wasm32`. The most commands any of those turns issued was 15, far below
-the cap of 64. Re-measure with `cargo test --release -p cl-session --test ai_strength -- --ignored
---nocapture`.
+web build, so playing it on the main thread stalls the view for at most three frames. Release builds,
+`wasm32` measured under Node:
+
+| Match on Last Stand | Slowest turn, native | Slowest turn, `wasm32` |
+|---|---|---|
+| Tier 2 on every seat at the level's hostility (146 turns) | 7 ms (mean 2.5 ms) | about 10 ms |
+| Tier 2 against three tier-1 players, hostility 0, four seeds | 22 ms | 26 ms |
+| The same at hostility 50 and 100 | 12 ms | 15 ms |
+
+Hostility 0 is the slowest case: it never attacks, so rival units survive while tier 2 grows over most
+of the planet and claims along a long border. Most of a turn is spent in `cl_rules::apply` and
+`cl_rules::legal_commands` on copies of the state and in rebuilding the model per destination; before
+the model was shared per destination that case took up to 63 ms in `wasm32`. The most commands any
+measured turn issued was 23, below the cap of 64. Re-measure the first row with `cargo test --release
+-p cl-session --test ai_strength -- --ignored --nocapture`.
 
 ## Hostility
 

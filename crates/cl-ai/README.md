@@ -28,9 +28,10 @@ reads the `GameState` and `Board` and returns the next `Command`. Policies only 
   caller stops there (`Session::play_ai` returns `None`).
 - Tier 2 values a command by `cl_rules::apply` on a copy of the state. It skips work only where the
   result is provably equal: commands that change no owner and no rival unit keep the model (territories,
-  border distances, rival reach) and the rivals' terms, and commands of one class (a build in one
-  territory, a recruit or a step onto an equivalent tile) score alike. Property tests check both
-  against valuing every command from scratch.
+  border distances, rival reach) and the rivals' terms, moves that do change them share one model per
+  destination, and commands of one class (a build in one territory, a recruit or a step onto an
+  equivalent tile) score alike. Property tests check these shortcuts against valuing every command
+  from scratch.
 - Tier 2's forecast of the next turn end equals what `EndTurn` pays whenever no unit starves, and its
   map of rival reach equals `cl_rules::reachable` for every rival warrior and knight (property tests).
 - No policy inspects anything the rules would not let it act on.

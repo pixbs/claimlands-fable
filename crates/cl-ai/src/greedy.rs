@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use cl_model::Board;
+use cl_model::{Board, TileId};
 use cl_rules::{Command, GameState, apply, legal_commands};
 
 use crate::eval::{Class, Model, combine, own, reshapes, rivals, value};
@@ -48,8 +48,9 @@ impl Greedy {
     ///
     /// Commands of one class (a field or town in one territory, a pawn on equivalent tiles, a unit
     /// stepping onto equivalent tiles of its territory) lead to positions of equal value, so only
-    /// the first of each class is applied and the rest take its score. A property test compares
-    /// this with applying and valuing every command from scratch.
+    /// the first of each class is applied and the rest take its score. Moves that claim a tile or
+    /// take a rival unit share one model per destination. A property test compares this with
+    /// applying and valuing every command from scratch.
     pub fn scores(&self, state: &GameState, board: &dyn Board) -> Vec<(Command, i64)> {
         self.score_with(state, board, true)
     }
@@ -74,6 +75,7 @@ impl Greedy {
         let rivals_now = rivals(state, me);
         let now = combine(own(state, &model), rivals_now, hostility);
         let mut by_class_score: BTreeMap<Class, i64> = BTreeMap::new();
+        let mut by_destination: BTreeMap<TileId, (Model, i64)> = BTreeMap::new();
         let mut out = Vec::new();
         for cmd in legal {
             let attack = is_attack(state, cmd);
@@ -96,11 +98,19 @@ impl Greedy {
                 continue;
             }
             // A command that leaves owners as they are leaves the model and the rivals' terms as
-            // they are too (tested against the full valuation `exact_scores` runs).
-            let after = if !by_class || reshapes(state, cmd) {
-                value(&next, &Model::new(&next, board, me), hostility)
-            } else {
-                combine(own(&next, &model), rivals_now, hostility)
+            // they are too. A command that reshapes them is a move, and which unit moves does not
+            // change the owners, covers and rival units it leaves: those depend on the destination
+            // alone, so its model and rivals' terms are built once per destination (both tested
+            // against the full valuation `exact_scores` runs).
+            let after = match cmd {
+                _ if !by_class => value(&next, &Model::new(&next, board, me), hostility),
+                Command::MoveUnit { to, .. } if reshapes(state, cmd) => {
+                    let (reshaped, rivals_after) = by_destination
+                        .entry(to)
+                        .or_insert_with(|| (Model::new(&next, board, me), rivals(&next, me)));
+                    combine(own(&next, reshaped), *rivals_after, hostility)
+                }
+                _ => combine(own(&next, &model), rivals_now, hostility),
             };
             let score = after - now;
             if let Some(class) = class {
