@@ -268,6 +268,9 @@ impl Menu {
             .fixed_pos(rect.center())
             .pivot(Align2::CENTER_CENTER)
             .constrain_to(rect)
+            // Shown at once: a fade-in runs on egui's clock, and a screen that only half appears
+            // when that clock stands still (the frozen screenshot clock) is unreadable.
+            .fade_in(false)
             .show(ctx, |ui| {
                 button_visuals(ui, Color32::TRANSPARENT);
                 panel().inner_margin(PADDING).show(ui, |ui| {
@@ -435,6 +438,7 @@ impl Menu {
     fn game_ui(&mut self, ctx: &egui::Context) {
         egui::Area::new(egui::Id::unique("menu-button"))
             .anchor(Align2::RIGHT_TOP, vec2(-(GUTTER + TOGGLE + GAP), GUTTER))
+            .fade_in(false)
             .show(ctx, |ui| {
                 // Over the planet the button carries the panel fill, as the prototype's `#dbg` does.
                 button_visuals(ui, theme::PANEL);
