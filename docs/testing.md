@@ -85,9 +85,14 @@ cargo xtask screenshot --update
 
 Or download the `screenshot` artifact of the failing CI run and copy its `actual/*.png` into
 `fixtures/baseline/`. Commit the PNGs (GitHub shows the before and after side by side) and label the
-PR `visual-change`: `policy` fails a PR that touches `fixtures/baseline/` without that label. A PR
-that merges after another visual change re-renders on top of it, so after merging `main` run the
-update again rather than resolving PNG conflicts by hand.
+PR `visual-change`: `policy` fails a PR that touches `fixtures/baseline/` without that label.
+
+A PR that changes what the web build renders (scene, HUD, panels, default camera or world) updates
+the baselines in the same PR. Render them only after merging current `main` into the branch, and
+render again after every later merge of `main`: a baseline rendered on a branch that lacks another
+merged change does not match `main` once both land, even when each PR was green on its own. That is
+how #104 left `main` red: its baselines predated #106 (#123). Never resolve PNG conflicts by hand;
+take either side, merge, and re-render on top.
 
 ## Writing tests
 
