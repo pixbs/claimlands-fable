@@ -13,7 +13,7 @@ the same identifiers.
 |---|---|
 | `GameState` | Tiles, treasuries per capital, settings, stats, turn and current faction; `GameState::new(&snapshot, settings, seed)` |
 | `Command` | `MoveUnit`, `RecruitPawn`, `Upgrade`, `BuildTown`, `BuildField`, `EndTurn` |
-| `Event` | What a command changed, in order; the view layer marks dirty regions from these (`TownUnfed` marks a town that went hungry under R-ECO-04; `UnitDied { cause: Captured }` precedes the taker's `UnitMoved`; `CapitalMoved` re-keys a treasury under R-CAP-02) |
+| `Event` | What a command changed, in order; the view layer marks dirty regions from these (`TownUnfed` marks a town that went hungry under R-ECO-04; `UnitDied { cause: Captured }` precedes the taker's `UnitMoved`; `CapitalMoved` re-keys a treasury under R-CAP-02; gold and wheat moving between treasuries under R-CAP-01, R-CAP-03 and R-CAP-05 arrive as a debit and a credit `TreasuryChanged`) |
 | `RuleError` | Why a command was refused; `NotYetImplemented(rule id)` for rules still on the backlog |
 | `apply` | The only entry point that changes a state |
 | `reachable(&state, board, from)` | Legal `MoveUnit` destinations of the unit on `from` with their step counts (R-UNIT-04..07), takes included; `apply` accepts exactly these |
@@ -24,7 +24,8 @@ the same identifiers.
 ## Invariants
 - `apply` is transactional: on `Err` the state is unchanged (checked by tests that compare before and after).
 - `apply` accepts `MoveUnit { from, to }` exactly when `to` is in `reachable(&state, board, from)` (property test against an exhaustive path search).
-- Every owned tile belongs to exactly one territory. A territory that loses its capital to a capture founds a new one or dissolves (R-CAP-01, R-CAP-02); every territory has exactly one capital after every command once split and merge (R-CAP-03, R-CAP-04) land.
+- Every owned tile belongs to exactly one territory, and every territory has exactly one capital after every command, given it had one before (property test over random command sequences). A claim that splits a territory founds a capital in each part that lost it and shares the treasury by tile count (R-CAP-02, R-CAP-03); one that joins territories keeps the capital closest to the claimed tile and pools the treasuries (R-CAP-04, R-CAP-05); a territory that cannot host a capital dissolves.
+- A claim never creates gold or wheat, and destroys them only when a captured capital leaves no part of its territory able to inherit its treasury (R-CAP-01); a claim that captures no capital conserves both (property test).
 - Treasuries are keyed by capital tile: a capital that moves takes its treasury with it (`Event::CapitalMoved`).
 - Sea tiles never carry cover, owner or unit.
 - `EndTurn` runs the economy per territory of the ending faction in rule order: income (R-ECO-01..03), then upkeep with starvation (R-UNIT-02/03), then town feeding (R-ECO-04) from the wheat the units left (R-ECO-05). Events follow that order: income `TreasuryChanged`, `UnitDied { cause: Starved }` per starved unit, upkeep `TreasuryChanged`, feeding `TreasuryChanged` and `TownUnfed` per hungry town, then `TurnStarted`.

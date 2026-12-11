@@ -49,7 +49,9 @@ pub enum Event {
         /// Full rounds completed so far.
         turn: u32,
     },
-    /// A territory's treasury changed by income, upkeep or town feeding.
+    /// A territory's treasury changed by income, upkeep or town feeding, or by gold and wheat
+    /// moving to another treasury (R-CAP-01 loot, R-CAP-03 shares, R-CAP-05 pooling), which is
+    /// reported as a debit on one capital and a credit on the other.
     TreasuryChanged {
         /// Capital of the territory.
         capital: TileId,

@@ -11,6 +11,7 @@ pub mod constants;
 mod feeding;
 mod movement;
 mod state;
+mod territory;
 mod upkeep;
 
 pub use apply::apply;
