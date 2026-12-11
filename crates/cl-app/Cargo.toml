@@ -33,14 +33,12 @@ log = { workspace = true }
 libm = { workspace = true }
 
 [dev-dependencies]
-cl-level = { workspace = true }
-cl-session = { workspace = true }
 proptest = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
-web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlCanvasElement", "CssStyleDeclaration", "MediaQueryList", "Performance", "Navigator", "Clipboard", "Storage"] }
+web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlCanvasElement", "CssStyleDeclaration", "MediaQueryList", "Performance", "Navigator", "Clipboard", "Location", "Storage"] }
 console_error_panic_hook = { workspace = true }
 console_log = { workspace = true }
 

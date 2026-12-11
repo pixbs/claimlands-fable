@@ -258,6 +258,18 @@ impl Menu {
         self.go(Screen::Game);
     }
 
+    /// Closes the menus onto the game screen, as when the app shows something over the match (the
+    /// victory screen). CONTINUE stays as it was.
+    pub fn close(&mut self) {
+        self.go(Screen::Game);
+    }
+
+    /// The match in memory is over: the main menu opens, without CONTINUE.
+    pub fn ended(&mut self) {
+        self.can_continue = false;
+        self.go(Screen::MainMenu);
+    }
+
     fn go(&mut self, screen: Screen) {
         self.screen = screen;
         self.error = None;
@@ -766,6 +778,24 @@ mod tests {
         assert_eq!(elide("short".to_owned(), MAX_ERROR_CHARS), "short");
         assert_eq!(elide("abcdef".to_owned(), 4), "ab…f");
         assert_eq!(elide("é".repeat(10), 4), "éé…é", "cuts on characters");
+    }
+
+    #[test]
+    fn an_ended_match_returns_to_the_menu_without_continue() {
+        let mut m = menu();
+        m.close();
+        assert_eq!(m.screen(), Screen::Game);
+        assert!(!m.can_continue(), "closing the menus starts nothing");
+        m.started();
+        m.back();
+        m.close();
+        assert_eq!(m.screen(), Screen::Game);
+        assert!(m.can_continue(), "closing keeps the match");
+        m.ended();
+        assert_eq!(m.screen(), Screen::MainMenu);
+        assert!(!m.can_continue());
+        m.back();
+        assert_eq!(m.screen(), Screen::MainMenu, "nothing to resume");
     }
 
     #[test]

@@ -82,6 +82,12 @@ impl Camera {
         Vec3::new(0.0, 0.0, self.distance)
     }
 
+    /// The camera's orientation in the scene: none. It sits on `+z`, looks at the origin down `-z`
+    /// with `+y` up — three.js's default camera frame — and only the planet turns.
+    pub fn orientation(&self) -> Quat {
+        Quat::IDENTITY
+    }
+
     /// World to camera.
     pub fn view(&self) -> Mat4 {
         look_at_mat4(self.eye(), Vec3::ZERO, Vec3::Y)
@@ -177,6 +183,12 @@ impl Trackball {
     /// The model matrix of anything on the planet.
     pub fn model(&self) -> [f32; 16] {
         Mat4::from_quat(self.orientation).to_cols_array()
+    }
+
+    /// A world-space rotation in the planet's own frame: the star mount, from the camera's
+    /// orientation (`cameraQuaternion` expressed where the star mesh is drawn).
+    pub fn rotation_to_planet(&self, rotation: Quat) -> Quat {
+        (self.orientation.inverse() * rotation).normalize()
     }
 
     /// A world-space ray in the planet's own frame, where its meshes are built.
@@ -354,5 +366,20 @@ mod tests {
     #[test]
     fn spread_measures_the_pinch() {
         assert_eq!(spread((0.0, 0.0), (3.0, 4.0)), 5.0);
+    }
+
+    #[test]
+    fn a_rotation_brought_into_the_planet_frame_turns_back_with_the_planet() {
+        let mut t = Trackball::default();
+        t.drag(120.0, -45.0);
+        let camera = Camera::default().orientation();
+        let mount = t.rotation_to_planet(camera);
+        // Drawn on the planet, the mount's axes are the camera's again: a star posed on it faces
+        // the eye whatever the planet has been turned to.
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let seen = t.orientation * (mount * axis);
+            assert!((seen - camera * axis).length() < 1e-5, "{axis}: {seen}");
+        }
+        assert!((mount.length() - 1.0).abs() < 1e-6);
     }
 }

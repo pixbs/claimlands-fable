@@ -11,8 +11,11 @@ use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
 use cl_noise::Mulberry32;
 use cl_render::{Gpu, Renderer, SceneUniform};
 use cl_rules::Event;
-use cl_session::Session;
-use cl_ui::{Hud, HudAction, HudInfo, LevelChoice, Menu, MenuAction, Screen, Settings};
+use cl_session::{Recording, Session};
+use cl_ui::{
+    Hud, HudAction, HudInfo, LevelChoice, Menu, MenuAction, Screen, Settings, VictoryAction,
+    VictoryInfo,
+};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
@@ -23,7 +26,7 @@ use crate::camera::{Camera, TAP_SLOP, Trackball, ndc, spread};
 use crate::dirty::Dirty;
 use crate::follow::Follow;
 use crate::lifecycle::{Pacer, Transition};
-use crate::planet::{Layers, Planet, Shared};
+use crate::planet::{Layers, Planet, Shared, StarPose};
 use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
 use crate::save::{Autosave, Storage};
 use crate::space::Backdrop;
@@ -143,6 +146,10 @@ pub struct App {
     menu_paste: ClipboardSlot,
     /// Where a read for the paste shortcut lands, to be typed into the focused field.
     shortcut_paste: ClipboardSlot,
+    /// The victory screen of the match that just ended, with that match's recording, on show until
+    /// the player leaves it. It opens by itself when the match reports its winner; the game HUD
+    /// (#33) must keep it reachable once the player can close it.
+    victory: Option<Finished>,
     /// The replay viewer: the loaded recording, its autoplay and its clipboard traffic.
     viewer: Viewer,
     /// The worlds a replay on screen replaced, put back when the viewer closes; `None` while no
@@ -156,6 +163,14 @@ struct Live {
     active: u8,
     /// Each size the replay drew on, with the world it had then; `None` for a size not built yet.
     worlds: BTreeMap<u8, Option<cl_model::WorldSnapshot>>,
+}
+
+/// A decided match as the victory screen shows it.
+struct Finished {
+    /// What the screen draws.
+    info: VictoryInfo,
+    /// The whole match, for `REPLAY`.
+    recording: Recording,
 }
 
 /// A tap waiting for the next frame.
@@ -274,6 +289,54 @@ impl App {
             shortcut_paste: ClipboardSlot::default(),
             viewer: Viewer::default(),
             live: None,
+            victory: None,
+        }
+    }
+
+    /// Takes the events of a command `session` applied. The command that decides the match
+    /// (R-VIC-01/02) opens the victory screen on the session's statistics and recording.
+    pub fn observe(&mut self, session: &Session, events: &[Event]) {
+        if crate::victory::decides(events) {
+            self.victory = crate::victory::victory_info(session.state()).map(|info| Finished {
+                info,
+                recording: session.recording(),
+            });
+            if self.victory.is_some() {
+                // The screen is drawn over the match, like the HUD, so a menu in front gives way.
+                self.menu.close();
+            }
+        }
+    }
+
+    /// Plays [`crate::victory::scripted_victory`] and shows its victory screen: the web build's
+    /// `?victory` opens the panel this way while the game has no match loop of its own. The planet
+    /// on screen stays the one the app opened on.
+    pub fn show_scripted_victory(&mut self) {
+        let (session, events) = crate::victory::scripted_victory();
+        self.observe(&session, &events);
+    }
+
+    /// Carries out what the victory screen asked for. Both buttons leave the screen.
+    fn apply_victory_action(&mut self, action: VictoryAction) {
+        let Some(finished) = self.victory.take() else {
+            return;
+        };
+        match action {
+            // The replay viewer lives behind the debug panels; it loads the match through its own
+            // text form, as a pasted recording would, and opens on its first command.
+            VictoryAction::Replay => {
+                self.hud.debug = true;
+                self.hud.replay.open = true;
+                self.viewer.act(
+                    cl_ui::ReplayAction::Load(finished.recording.to_string()),
+                    &mut self.hud.replay,
+                );
+            }
+            // The decided match is over: the main menu sets up the next, without CONTINUE.
+            VictoryAction::NewMatch => {
+                self.session = None;
+                self.menu.ended();
+            }
         }
     }
 
@@ -494,6 +557,7 @@ impl App {
             Ok(session) => {
                 // A new match replaces the saved one, which can no longer be continued.
                 self.resumable = None;
+                self.victory = None;
                 self.close_replay(gpu);
                 self.install(gpu, session);
                 self.menu.started();
@@ -860,6 +924,20 @@ impl App {
             planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());
             planet.set_camera_distance(&gpu.queue, self.camera.distance());
+            // The stars face the camera from the planet's frame and turn on the star clock.
+            let mount = self
+                .trackball
+                .rotation_to_planet(self.camera.orientation())
+                .to_array()
+                .map(f64::from);
+            planet.set_stars(
+                renderer,
+                &gpu.queue,
+                StarPose {
+                    mount,
+                    seconds: tick.spin,
+                },
+            );
         }
         if let Some(halo) = &mut self.halo {
             // No model matrix from the trackball: the halo belongs to the scene, not the planet.
@@ -929,15 +1007,22 @@ impl App {
         self.deliver_pasted(&mut raw_input);
         let egui = self.egui.as_mut().expect("created above");
         let (hud, menu) = (&mut self.hud, &mut self.menu);
+        let victory = self.victory.as_ref();
         let mut actions = Vec::new();
         let mut menu_action = MenuAction::None;
         let mut replay_action = None;
+        let mut victory_action = None;
         let output = egui.ctx.run_ui(raw_input, |ctx| {
             if menu.screen() == Screen::Game {
                 actions = hud.ui(ctx, &info);
                 replay_action = hud.replay_ui(ctx, replay_info.as_ref());
+                victory_action = victory.and_then(|v| cl_ui::victory_ui(ctx, &v.info));
             }
-            menu_action = menu.ui(ctx, info.settings.pixel_scale);
+            // The victory screen is left only by its own buttons: its scrim covers the MENU
+            // button, and Escape must not hide it either.
+            if victory.is_none() {
+                menu_action = menu.ui(ctx, info.settings.pixel_scale);
+            }
         });
         self.hud_input = false;
         for command in &output.platform_output.commands {
@@ -998,6 +1083,9 @@ impl App {
         self.apply_actions(gpu, actions);
         if let Some(action) = replay_action {
             self.replay_action(action);
+        }
+        if let Some(action) = victory_action {
+            self.apply_victory_action(action);
         }
         self.apply_menu(gpu, menu_action);
         // CONTINUE (or Escape) on the title screen opened the game: the saved match goes on
@@ -1465,6 +1553,72 @@ mod tests {
         app.menu.back();
         app.queue_tap(Some((2.0, 2.0)));
         assert_eq!(app.taps.len(), 1, "the paused menu takes no taps either");
+    }
+
+    #[test]
+    fn r_stat_01_the_victory_screen_opens_when_the_match_is_decided() {
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
+        let shown = |app: &App| app.victory.as_ref().map(|f| f.info.clone());
+        assert_eq!(shown(&app), None, "no match has ended");
+        let level = Level::parse(crate::victory::SCRIPTED_LEVEL).unwrap();
+        let mut session = Session::start(level).unwrap();
+        // An ordinary turn leaves the screen closed.
+        let events = session.apply(cl_rules::Command::EndTurn).unwrap();
+        app.observe(&session, &events);
+        assert_eq!(shown(&app), None);
+        // The deciding `EndTurn` opens it on the final state, with the match's recording.
+        let (won, events) = crate::victory::scripted_victory();
+        app.observe(&won, &events);
+        assert_eq!(shown(&app), crate::victory::victory_info(won.state()));
+        assert!(shown(&app).is_some());
+        assert_eq!(app.victory.as_ref().unwrap().recording, won.recording());
+        assert_eq!(
+            app.menu.screen(),
+            Screen::Game,
+            "the screen shows over the match, not behind a menu"
+        );
+        // A new match leaves the screen for the main menu, where the ended match cannot be
+        // continued.
+        app.apply_victory_action(VictoryAction::NewMatch);
+        assert_eq!(shown(&app), None);
+        assert!(!app.hud.debug, "a new match opens no panel");
+        assert_eq!(app.menu.screen(), Screen::MainMenu);
+        assert!(!app.menu.can_continue());
+        assert!(app.session.is_none());
+        app.show_scripted_victory();
+        assert_eq!(shown(&app), crate::victory::victory_info(won.state()));
+    }
+
+    #[test]
+    fn r_stat_02_replay_on_the_victory_screen_opens_the_viewer_on_the_match() {
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
+        app.show_scripted_victory();
+        let (won, _) = crate::victory::scripted_victory();
+        app.apply_victory_action(VictoryAction::Replay);
+        assert!(app.victory.is_none(), "the viewer replaces the screen");
+        assert!(app.hud.replay_open(), "the viewer window is on screen");
+        let replay = app.viewer.replay().expect("the match is loaded");
+        assert_eq!(replay.recording(), &won.recording());
+        assert_eq!(replay.len(), won.recording().commands.len());
+        assert_eq!(
+            replay.position(),
+            0,
+            "the viewer starts at the first command"
+        );
+        assert_eq!(
+            app.menu.screen(),
+            Screen::Game,
+            "the viewer is drawn in play"
+        );
+        // Without a screen on show, a stray action does nothing.
+        app.apply_victory_action(VictoryAction::Replay);
+        assert_eq!(app.viewer.replay().unwrap().position(), 0);
     }
 
     #[test]
