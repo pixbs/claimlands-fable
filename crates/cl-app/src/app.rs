@@ -470,14 +470,27 @@ impl App {
 
     /// The one way a match starts: builds the session for `choice` through `cl-level` and
     /// `cl-session`, puts its world on screen and closes the menu, or shows on the menu why the
-    /// level was refused.
-    fn start_level(&mut self, gpu: &Gpu, choice: &LevelChoice) {
+    /// level was refused. A replay on screen is closed first and its worlds put back, so neither
+    /// its playback nor its later restore can overwrite the new match's world.
+    pub(crate) fn start_level(&mut self, gpu: &Gpu, choice: &LevelChoice) {
         match start_match(&self.campaign, choice) {
             Ok(session) => {
+                self.close_replay(gpu);
                 self.install(gpu, session);
                 self.menu.started();
             }
             Err(message) => self.menu.reject(message),
+        }
+    }
+
+    /// Closes the replay window, as its toggle does, and hands the scene back to the live world
+    /// now rather than on the next frame.
+    fn close_replay(&mut self, gpu: &Gpu) {
+        self.hud.replay.open = false;
+        self.viewer.pause();
+        if self.live.is_some() {
+            self.leave_replay(gpu);
+            self.viewer.reshow();
         }
     }
 
@@ -769,7 +782,9 @@ impl App {
         self.ensure_egui(&window, gpu);
         self.ensure_scene(gpu);
         self.viewer.poll_clipboard(&mut self.hud.replay);
-        if self.hud.replay_open() {
+        // A menu hides the replay window, and a hidden viewer counts as closed: the live world is
+        // what the menu is drawn over, and what a level started from it replaces.
+        if self.hud.replay_open() && self.menu.screen() == Screen::Game {
             // Autoplay runs on the clock that stands still while the app is paused, as the follow
             // does, so a replay left playing in a hidden tab resumes where it stood.
             self.viewer.tick(paced.shown_ms);
