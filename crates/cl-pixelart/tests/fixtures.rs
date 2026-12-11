@@ -11,11 +11,11 @@ use cl_pixelart::palette::{
     AIR_COLOR, CLIFF_ROWS, FIELD_CROPS, FOAM_ROWS, GRASS_BANDS, MUD_BANDS, SEA_BANDS,
 };
 use cl_pixelart::{
-    Atlas, BAYER4, CLOUD_DECKS, CLOUD_F0, CLOUD_OCT, CLOUD_TEX_W, COAST_DARKEN, COAST_TIGHT,
-    DITHER_FLOOR, DITHER_RANKS, Filter, GLOW_BACK, GLOW_MAX, GLOW_OUT, GRASS_DITHER, GRASS_F0,
-    GRASS_OCT, MUD_DITHER, MUD_EDGE, MUD_F0, MUD_OCT, MUD_SALT, MUD_SCATTER, SEA_F0, SEA_FADE,
-    SEA_OCT, SEA_SHALLOW, SPECKLE, Wrap, build_terrain_atlas, make_cliff_texture, make_cloud_sky,
-    make_field_texture, make_foam_texture, make_glow, sky_seed,
+    Atlas, BAYER4, CLOUD_DECKS, CLOUD_DRIFT, CLOUD_F0, CLOUD_OCT, CLOUD_TEX_W, COAST_DARKEN,
+    COAST_TIGHT, DITHER_FLOOR, DITHER_RANKS, Filter, GLOW_BACK, GLOW_MAX, GLOW_OUT, GRASS_DITHER,
+    GRASS_F0, GRASS_OCT, MUD_DITHER, MUD_EDGE, MUD_F0, MUD_OCT, MUD_SALT, MUD_SCATTER, SEA_F0,
+    SEA_FADE, SEA_OCT, SEA_SHALLOW, SPECKLE, Wrap, build_terrain_atlas, make_cliff_texture,
+    make_cloud_sky, make_field_texture, make_foam_texture, make_glow, sky_seed,
 };
 use serde_json::Value;
 
@@ -153,6 +153,7 @@ fn cloud_constants_match_prototype() {
         ("CLOUD_TEX_W", f64::from(CLOUD_TEX_W), &c["CLOUD_TEX_W"]),
         ("CLOUD_OCT", f64::from(CLOUD_OCT), &c["CLOUD_OCT"]),
         ("CLOUD_F0", CLOUD_F0, &c["CLOUD_F0"]),
+        ("CLOUD_DRIFT", CLOUD_DRIFT, &c["CLOUD_DRIFT"]),
         ("DITHER_RANKS", f64::from(DITHER_RANKS), &c["DITHER_RANKS"]),
         ("DITHER_FLOOR", DITHER_FLOOR, &c["DITHER_FLOOR"]),
     ] {

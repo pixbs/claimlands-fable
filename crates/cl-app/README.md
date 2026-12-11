@@ -2,7 +2,7 @@
 
 ## Purpose
 The application shell that every platform boots into: a winit event loop, the `cl-render` GPU
-context, the egui layer, and (from M1) the planet scene, camera, input and animation clocks. It is a
+context, the egui layer, the planet scene, camera, input and animation clocks. It is a
 library with three entry points (`start` for the web, `android_main`, `claimlands_main` for iOS) and
 no desktop binary. Local runs use the web build.
 
@@ -17,10 +17,11 @@ no desktop binary. Local runs use the web build.
 | `android_main` | `GameActivity` entry via `android-activity` | compiled by `mobile.yml` |
 | `claimlands_main` | iOS entry called from the Xcode project's `main.m` | compiled by `mobile.yml` |
 | Tap picking and the hover ring | prototype section 6 | issue M1 |
-| Surf clock | section 8 | ported |
+| `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion | ported |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
-| Scene sync from `cl-session` events; star and cloud-drift clocks | sections 5, 8 | issues M1, M3 |
+| `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
+| Scene sync from `cl-session` events | section 5 | issue M3 |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -30,8 +31,13 @@ no desktop binary. Local runs use the web build.
   `performance.now()` on the web, where `std::time::Instant` panics.
 - Dragging spins the planet, never the camera, which stays on `+z` looking at the origin. That is
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
-- The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the surf steps and a
-  flick decays on a clock.
+- The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the clocks step and
+  a flick decays with time.
+- The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
+  `now_ms`, once per frame, so their output is a function of the frame times alone. Stepped clocks
+  fire on the first frame strictly past their period and count the next period from that frame,
+  as the prototype's do. Reduced motion is read once at start-up (`prefers-reduced-motion` on the
+  web; Android and iOS always animate) and holds drift, flicker and surf still.
 - The cloud decks share one uploaded shell; their scale rides the model matrix, which the shader
   already takes to be a rotation and a uniform scale. They draw last, being the outermost shells,
   and the depth buffer is what separates them — the order only settles ties between decks.
@@ -46,7 +52,9 @@ no desktop binary. Local runs use the web build.
   two distances, which keeps it the same multiple of the atmosphere at every zoom.
 
 ## Testing
-The camera and trackball are unit tested: the zoom range and its wheel and pinch ratios, the basis
+The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
+the strict gate, the first-frame step, the drift rate, whole-texel offsets, the stall cap, the wrap,
+and reduced motion. The camera and trackball are unit tested: the zoom range and its wheel and pinch ratios, the basis
 `spinBy` reads out of the camera, that the planet stays inside the depth range across the whole zoom
 range, and that a flick decays to a stop without the orientation drifting off unit length. The rest
 is reviewed on the preview against `/reference/`. Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI; behaviour is

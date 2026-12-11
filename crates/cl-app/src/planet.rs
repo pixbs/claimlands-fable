@@ -19,8 +19,6 @@ use cl_scenery::{
     build_houses, build_terrain, hole_at, hole_rest,
 };
 
-/// The surf steps one frame every this many milliseconds.
-pub const FOAM_MS: f64 = 140.0;
 /// `alphaTest` of the surf: its sheet is either a foam texel or nothing.
 pub const FOAM_ALPHA_TEST: f32 = 0.5;
 
@@ -106,8 +104,6 @@ pub struct Planet {
     /// Field tops and sides, the fence posts, the crowns, then the villages — the prototype's
     /// cover order. Empty where the world grew no cover at all.
     cover: Vec<Part>,
-    foam_frame: u32,
-    foam_at: f64,
 }
 
 /// A palette colour as the shader wants it: raw, with no colour-space conversion, exactly as
@@ -304,22 +300,24 @@ impl Planet {
             air,
             clouds,
             cover,
-            foam_frame: 0,
-            foam_at: 0.0,
         }
     }
 
-    /// Advances the surf. `now` is milliseconds from any fixed origin; returns `true` when the
-    /// frame changed.
-    pub fn animate(&mut self, queue: &wgpu::Queue, now: f64) -> bool {
-        if now - self.foam_at <= FOAM_MS {
-            return false;
-        }
-        self.foam_at = now;
-        self.foam_frame = (self.foam_frame + 1) % FOAM_FRAMES;
-        self.foam.uniform.uv_transform = foam_uv(self.foam_frame);
+    /// Shows frame `frame` of the surf sheet. [`crate::clocks::Surf`] says which and when.
+    pub fn set_surf_frame(&mut self, queue: &wgpu::Queue, frame: u32) {
+        self.foam.uniform.uv_transform = foam_uv(frame);
         self.foam.flush(queue);
-        true
+    }
+
+    /// Turns the sky to the texture offset `offset` (turns, whole texels; see
+    /// [`crate::clocks::Drift`]). Every deck shares the offset, so the stack drifts as one, as the
+    /// prototype's decks share one phase and one texture offset. The sky's `repeat` is one, so the
+    /// offset is the whole of the transform.
+    pub fn set_sky_offset(&mut self, queue: &wgpu::Queue, offset: f64) {
+        for deck in &mut self.clouds.decks {
+            deck.uniform.uv_transform = [1.0, 1.0, offset as f32, 0.0];
+            deck.material.set(queue, &deck.uniform);
+        }
     }
 
     /// Points every layer at the planet's current orientation.
