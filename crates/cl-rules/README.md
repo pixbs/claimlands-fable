@@ -30,7 +30,8 @@ the same identifiers.
 - `apply` accepts `MoveUnit { from, to }` exactly when `to` is in `reachable(&state, board, from)` (property test against an exhaustive path search).
 - `legal_commands` lists exactly the commands `apply` accepts, each once (property tests on random positions: every listed command is accepted; every accepted command of a random probe, and of the exhaustive command set, is listed). It reuses `apply`'s purchase checks and `reachable`, so it follows new rules without changes of its own.
 - `price` is the gold `apply` takes for an accepted purchase and the `needed` of its `CannotAfford` refusal (property test on random positions and probes).
-- `legal_commands` is linear in tiles per movable unit: one territory pass, constant-time purchase checks per tile, one bounded search per unit; a test bounds size and time on a board as large as the largest sphere.
+- `legal_commands` is linear in tiles per movable unit: one pass over the current faction's territories, constant-time purchase checks per tile, one bounded search per unit; a test bounds size and time on a board as large as the largest sphere.
+- `apply` costs the territories a command touches, not the board: a purchase counts its own territory, a move searches its unit's range, and a claim walks the territories around the claimed tile only as far as it takes to see that no capital changes; split and merge run in full only where they have work to do. `src/reference.rs` keeps the implementation before #149 as a test oracle, and property tests require identical results (below).
 - Every owned tile belongs to exactly one territory, and every territory has exactly one capital after every command, given it had one before (property test over random command sequences). A claim that splits a territory founds a capital in each part that lost it and shares the treasury by tile count (R-CAP-02, R-CAP-03); one that joins territories keeps the capital closest to the claimed tile and pools the treasuries (R-CAP-04, R-CAP-05); a territory that cannot host a capital dissolves.
 - A claim never creates gold or wheat, and destroys them only when a captured capital leaves no part of its territory able to inherit its treasury (R-CAP-01); a claim that captures no capital conserves both (property test).
 - Treasuries are keyed by capital tile: a capital that moves takes its treasury with it (`Event::CapitalMoved`).
@@ -54,7 +55,8 @@ unowned land as dissolutions leave them) from `legal_commands`,
 ids (victory included: who wins by which rule, streaks, nothing accepted after the match):
 listed commands are accepted and accepted ones listed, refusals leave the state unchanged,
 the events fold to the new state, and replaying the log reproduces every state and event
-(R-STAT-02). Each run draws new games; failing cases are saved in
+(R-STAT-02). The generators of starting positions and command streams live in
+`tests/support/mod.rs`, shared with the crate's own unit tests. Each run draws new games; failing cases are saved in
 `proptest-regressions/invariants.txt` and replayed first. One capital per territory is checked after every
 command, splits and merges included, and a move must conserve the gold and wheat of all
 treasuries except what a captured treasury without an heir loses. A second test plays 64 games
@@ -62,6 +64,15 @@ from a fixed seed and asserts floors on what they reach (captures, capital captu
 capitals, moves of stray units, dissolutions, starvation, fed and unfed towns, forest growth, both victories), so a
 generator that stops reaching a rule fails. `insta` snapshots of scripted games once the move
 rules land.
+
+`src/reference.rs` holds the code of `apply`, `legal_commands`, `price`, `reachable`,
+`territories` and `territory_of` as they were before #149 made them cheaper. Its property tests
+play random games from the same generators and compare, before every step, the current and the
+old results of all six for every legal command, every purchase on every tile and every move of
+the current faction's units, events and resulting states alike; a second set does the same on
+arbitrary positions (several capitals or none in a territory, units anywhere), checks the
+purchase summaries against the old index, and checks that every split or merge `settle_claim`
+skips would have changed nothing.
 
 ## Non-goals
 Turn orchestration, undo, replays (`cl-session`), AI (`cl-ai`), level parsing (`cl-level`).

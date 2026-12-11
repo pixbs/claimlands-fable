@@ -1,6 +1,7 @@
 //! The game state: tiles, treasuries, settings, statistics.
 
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
 use cl_model::{
     Board, Cover, Faction, Terrain, TileId, TileState, UnitKind, UnitView, WorldSnapshot,
@@ -275,6 +276,9 @@ impl GameState {
 
 /// Connected same-owner components over `board`, each with its capital if it has one. Tiles
 /// are visited in id order and neighbours in board order, so the result is deterministic.
+///
+/// One pass labels every owned tile with its territory, a second lists each territory's tiles
+/// by walking the ids in order, so the lists come out ascending without sorting.
 pub fn territories(state: &GameState, board: &dyn Board) -> Vec<Territory> {
     let n = state.tiles.len();
     debug_assert_eq!(
@@ -283,9 +287,87 @@ pub fn territories(state: &GameState, board: &dyn Board) -> Vec<Territory> {
         "state and board disagree on tile count"
     );
     let mut seen = vec![false; n];
-    (0..n)
-        .filter_map(|start| component(state, board, TileId(start as u32), &mut seen))
-        .collect()
+    // Per tile id: the territory's position in `sizes`; `u32::MAX` for unowned tiles.
+    let mut label = vec![u32::MAX; n];
+    let mut sizes: Vec<usize> = Vec::new();
+    for start in state.ids() {
+        if seen[start.index()] || state.tile(start).owner.is_none() {
+            continue;
+        }
+        let i = u32::try_from(sizes.len()).expect("territories fit a u32");
+        let mut size = 0;
+        flood(state, board, start, &mut seen, |id| {
+            label[id.index()] = i;
+            size += 1;
+        });
+        sizes.push(size);
+    }
+    let mut out: Vec<Territory> = sizes
+        .iter()
+        .map(|&size| Territory {
+            // Overwritten below by the owner of the territory's first tile.
+            owner: Faction::Red,
+            capital: None,
+            tiles: Vec::with_capacity(size),
+        })
+        .collect();
+    for id in state.ids() {
+        let Some(territory) = out.get_mut(label[id.index()] as usize) else {
+            continue;
+        };
+        let tile = state.tile(id);
+        if territory.tiles.is_empty() {
+            territory.owner = tile.owner.expect("labelled tiles are owned");
+        }
+        if territory.capital.is_none() && tile.cover == Cover::Capital {
+            territory.capital = Some(id);
+        }
+        territory.tiles.push(id);
+    }
+    out
+}
+
+/// Visits the territory holding `start`, an owned tile not yet marked in `seen`: marks each of
+/// its tiles in `seen` and hands it to `visit`. The order is a depth-first walk in board
+/// neighbour order; callers that need ascending ids sort or scan.
+pub(crate) fn flood(
+    state: &GameState,
+    board: &dyn Board,
+    start: TileId,
+    seen: &mut [bool],
+    mut visit: impl FnMut(TileId),
+) {
+    let finished = flood_until(state, board, start, seen, |id| {
+        visit(id);
+        ControlFlow::Continue(())
+    });
+    debug_assert!(finished.is_continue(), "nothing stops the walk");
+}
+
+/// [`flood`] with a `visit` that may stop the walk: `Break` once it does, leaving the rest of
+/// the territory unvisited and unmarked except for tiles already queued.
+pub(crate) fn flood_until(
+    state: &GameState,
+    board: &dyn Board,
+    start: TileId,
+    seen: &mut [bool],
+    mut visit: impl FnMut(TileId) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let owner = state.tile(start).owner;
+    debug_assert!(owner.is_some(), "{start} is unowned");
+    debug_assert!(!seen[start.index()], "{start} was visited before");
+    let mut stack = vec![start];
+    seen[start.index()] = true;
+    while let Some(id) = stack.pop() {
+        visit(id)?;
+        for &next in board.neighbors(id) {
+            if !seen[next.index()] && state.tile(next).owner == owner {
+                seen[next.index()] = true;
+                stack.push(next);
+            }
+        }
+    }
+    ControlFlow::Continue(())
 }
 
 /// The territory holding `start`, unless the tile is unowned or already `seen`; marks its tiles
@@ -301,17 +383,7 @@ pub(crate) fn component(
         return None;
     }
     let mut tiles = Vec::new();
-    let mut queue = vec![start];
-    seen[start.index()] = true;
-    while let Some(id) = queue.pop() {
-        tiles.push(id);
-        for &j in board.neighbors(id) {
-            if !seen[j.index()] && state.tiles[j.index()].owner == Some(owner) {
-                seen[j.index()] = true;
-                queue.push(j);
-            }
-        }
-    }
+    flood(state, board, start, seen, |id| tiles.push(id));
     tiles.sort_unstable();
     let capital = tiles
         .iter()
