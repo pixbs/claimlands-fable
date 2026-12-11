@@ -5,20 +5,26 @@
 //! it is one more mesh and one more material, not a change to how the scene is put together. The
 //! backdrop behind all of it is [`crate::space::Backdrop`], drawn in the pass before this one.
 
-use cl_hexsphere::HexSphere;
-use cl_model::{Texture, WorldSnapshot, hex_rgb};
+use std::rc::Rc;
+
+use cl_model::{Texture, TileId, WorldSnapshot, hex_rgb};
 use cl_pixelart::{
     DITHER_FLOOR, FOAM_FRAMES, make_cliff_texture, make_cloud_sky, make_field_texture,
     make_foam_texture, palette, sky_seed,
 };
 use cl_render::{
     DrawUniform, FLAG_CLOUD_HOLE, FLAG_TEXTURED, FLAG_VERTEX_COLOR, GpuTexture, Material,
-    MaterialDesc, Mesh, Renderer,
+    MaterialDesc, Mesh, Renderer, Topology,
 };
-use cl_scenery::{TERRITORY_COLOR, build_atmosphere, build_clouds, hole_at, hole_rest};
+use cl_scenery::{
+    HOVER_COLOR, TERRITORY_COLOR, build_atmosphere, build_clouds, hole_at, hole_rest,
+};
 
 use crate::dirty::Dirty;
 use crate::world::World;
+
+/// Colour of the debug edge ribbons (`MeshBasicMaterial({color: 0x1b2c22})`).
+pub const EDGE_COLOR: &str = "#1b2c22";
 
 /// `alphaTest` of the surf: its sheet is either a foam texel or nothing.
 pub const FOAM_ALPHA_TEST: f32 = 0.5;
@@ -90,6 +96,52 @@ fn scaled(model: [f32; 16], s: f32) -> [f32; 16] {
     m
 }
 
+/// Textures every world shares: the cliff, surf and field strips, and the sky. The prototype
+/// builds each of these once — the sky from the first world that asks, which is the one the app
+/// opens on (`cloudSky`) — so a reroll or a size change reuses them rather than building them
+/// again, and eleven cached sizes do not hold eleven skies.
+pub struct Shared {
+    cliff: GpuTexture,
+    foam: GpuTexture,
+    field: GpuTexture,
+    sky: Vec<GpuTexture>,
+}
+
+impl Shared {
+    /// Uploads the strips and the sky grown from `world_seed`.
+    pub fn new(
+        renderer: &Renderer,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        world_seed: u32,
+    ) -> Self {
+        let upload = |t: &Texture| -> GpuTexture { renderer.upload_texture(device, queue, t) };
+        Self {
+            cliff: upload(&make_cliff_texture()),
+            foam: upload(&make_foam_texture()),
+            field: upload(&make_field_texture()),
+            // The sky runs on its own stream: the prototype folds the world seed at the call site
+            // so the weather does not correlate with the terrain grown from the same number.
+            sky: make_cloud_sky(sky_seed(world_seed))
+                .decks
+                .iter()
+                .map(upload)
+                .collect(),
+        }
+    }
+}
+
+/// Which optional layers are drawn: the debug panel's `Air`, `Clouds` and `Edges`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layers {
+    /// The atmosphere shell (the app hides the halo with it).
+    pub air: bool,
+    /// The cloud decks.
+    pub clouds: bool,
+    /// The debug edge ribbons.
+    pub edges: bool,
+}
+
 /// The world, its meshes, and the GPU resources they are drawn from.
 pub struct Planet {
     /// The snapshot and everything built from it. Private: a change that bypassed
@@ -97,17 +149,20 @@ pub struct Planet {
     world: World,
     /// Radius of the atmosphere shell. The halo is sized and parked against it.
     pub air_radius: f64,
-    /// The maps a rebuilt part is bound to again; the atlas is the only one that ever changes.
+    /// The maps a rebuilt part is bound to again; the atlas is the only one that ever changes, and
+    /// the rest are shared with every other world.
     atlas_map: GpuTexture,
-    cliff_map: GpuTexture,
-    foam_map: GpuTexture,
-    field_map: GpuTexture,
+    shared: Rc<Shared>,
     ground: Part,
     walls: Part,
     foam: Part,
+    /// The debug edge ribbons, drawn only when the panel's `Edges` is on.
+    edges: Part,
     air: Part,
     /// The territory outline, drawn unlit over whatever it lies on.
     border: Part,
+    /// The hover ring and the tile it is drawn around, while one is hovered.
+    ring: Option<(TileId, Part)>,
     clouds: CloudStack,
     /// Field tops and sides, the fence posts, the crowns, then the villages — the prototype's
     /// cover order — and last the castles, which the prototype does not have. Empty where the
@@ -155,33 +210,21 @@ fn foam_uv(frame: u32) -> [f32; 4] {
 }
 
 impl Planet {
-    /// Builds every ported layer for `snapshot` and uploads it.
+    /// Uploads every ported layer of `world`, binding the strips and the sky from `shared`.
     pub fn new(
         renderer: &mut Renderer,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        sphere: HexSphere,
-        snapshot: WorldSnapshot,
+        shared: Rc<Shared>,
+        world: World,
     ) -> Self {
-        let world = World::build(sphere, snapshot);
         let frames = &world.frames;
         // The shells sit at fixed heights above the land shell, so no change of the world moves
         // them: they are built here once and never again.
         let shell = build_atmosphere(&world.sphere, frames.px);
         let sky = build_clouds(&world.sphere, frames, frames.px);
 
-        let upload = |t: &Texture| -> GpuTexture { renderer.upload_texture(device, queue, t) };
-        let atlas_map = upload(&world.atlas.texture);
-        let cliff_map = upload(&make_cliff_texture());
-        let foam_map = upload(&make_foam_texture());
-        let field_map = upload(&make_field_texture());
-        // The sky runs on its own stream: the prototype folds the world seed at the call site so
-        // the weather does not correlate with the terrain grown from the same number.
-        let sky_maps: Vec<GpuTexture> = make_cloud_sky(sky_seed(world.snapshot.seed))
-            .decks
-            .iter()
-            .map(upload)
-            .collect();
+        let atlas_map = renderer.upload_texture(device, queue, &world.atlas.texture);
 
         let textured = DrawUniform {
             flags: FLAG_TEXTURED | FLAG_VERTEX_COLOR,
@@ -201,7 +244,7 @@ impl Planet {
             &world.terrain.walls,
             MaterialDesc::lambert(),
             textured,
-            Some(&cliff_map),
+            Some(&shared.cliff),
         );
         let foam = Part::upload(
             renderer,
@@ -214,7 +257,18 @@ impl Planet {
                 flags: FLAG_TEXTURED,
                 ..DrawUniform::default()
             },
-            Some(&foam_map),
+            Some(&shared.foam),
+        );
+        let edges = Part::upload(
+            renderer,
+            device,
+            &world.terrain.edges,
+            MaterialDesc::unlit_double_sided(),
+            DrawUniform {
+                color: color(EDGE_COLOR),
+                ..DrawUniform::default()
+            },
+            None,
         );
         let air = Part::upload(
             renderer,
@@ -244,7 +298,7 @@ impl Planet {
         let decks = sky
             .decks
             .iter()
-            .zip(&sky_maps)
+            .zip(&shared.sky)
             .map(|(deck, map)| {
                 let [out, inner, open] = hole_rest();
                 let uniform = DrawUniform {
@@ -269,7 +323,7 @@ impl Planet {
             renderer,
             device,
             &world,
-            &field_map,
+            &shared.field,
             DrawUniform::default().model,
         );
 
@@ -277,14 +331,14 @@ impl Planet {
             world,
             air_radius: shell.radius,
             atlas_map,
-            cliff_map,
-            foam_map,
-            field_map,
+            shared,
             ground,
             walls,
             foam,
+            edges,
             air,
             border,
+            ring: None,
             clouds,
             cover,
         }
@@ -331,19 +385,26 @@ impl Planet {
                 device,
                 &terrain.walls,
                 MaterialDesc::lambert(),
-                Some(&self.cliff_map),
+                Some(&self.shared.cliff),
             );
             self.foam.replace(
                 renderer,
                 device,
                 &terrain.foam,
                 MaterialDesc::lambert_double_sided(),
-                Some(&self.foam_map),
+                Some(&self.shared.foam),
+            );
+            self.edges.replace(
+                renderer,
+                device,
+                &terrain.edges,
+                MaterialDesc::unlit_double_sided(),
+                None,
             );
         }
         if rebuilt.cover || rebuilt.capitals {
             let model = self.ground.uniform.model;
-            self.cover = cover_parts(renderer, device, &self.world, &self.field_map, model);
+            self.cover = cover_parts(renderer, device, &self.world, &self.shared.field, model);
         }
         if rebuilt.border {
             self.border.replace(
@@ -354,6 +415,44 @@ impl Planet {
                 None,
             );
         }
+        // The ring rides above the hovered tile's cover and level, which the update may have moved.
+        if let Some((tile, _)) = self.ring.take() {
+            self.set_hover(renderer, device, Some(tile));
+        }
+    }
+
+    /// Draws the hover ring around `tile`, or hides it: the prototype's `setRing(hoverRing, …)`.
+    /// Rebuilds only when the tile changes, so the redraw can call it every frame.
+    pub fn set_hover(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        tile: Option<TileId>,
+    ) {
+        if self.ring.as_ref().map(|(t, _)| *t) == tile {
+            return;
+        }
+        let model = self.ground.uniform.model;
+        self.ring = tile.and_then(|t| {
+            let mesh = self.world.ring(t)?;
+            let part = Part::upload(
+                renderer,
+                device,
+                &mesh,
+                // `LineBasicMaterial`: flat colour, no lighting, a one-pixel line.
+                MaterialDesc {
+                    topology: Topology::LineStrip,
+                    ..MaterialDesc::unlit_double_sided()
+                },
+                DrawUniform {
+                    color: color_rgb(HOVER_COLOR),
+                    model,
+                    ..DrawUniform::default()
+                },
+                None,
+            );
+            Some((t, part))
+        });
     }
 
     /// Shows frame `frame` of the surf sheet. [`crate::clocks::Surf`] says which and when.
@@ -385,10 +484,12 @@ impl Planet {
             &mut self.ground,
             &mut self.walls,
             &mut self.foam,
+            &mut self.edges,
             &mut self.air,
             &mut self.border,
         ];
-        for part in fixed.into_iter().chain(self.cover.iter_mut()) {
+        let ring = self.ring.as_mut().map(|(_, p)| p);
+        for part in fixed.into_iter().chain(self.cover.iter_mut()).chain(ring) {
             part.uniform.model = model;
             part.flush(queue);
         }
@@ -418,16 +519,26 @@ impl Planet {
     /// `renderOrder` asks. The decks are the outermost shells and each writes
     /// depth, so what separates them is the depth buffer; the order only settles ties between
     /// decks.
-    pub fn draw(&self, renderer: &Renderer, pass: &mut wgpu::RenderPass<'_>) {
+    ///
+    /// `layers` hides what the debug panel switched off, as the prototype's `visible = false` does.
+    pub fn draw(&self, renderer: &Renderer, pass: &mut wgpu::RenderPass<'_>, layers: Layers) {
+        let edges = layers.edges.then_some(&self.edges);
+        let air = layers.air.then_some(&self.air);
         for part in [&self.ground, &self.walls]
             .into_iter()
+            .chain(edges)
             .chain(self.cover.iter())
-            .chain([&self.air, &self.border, &self.foam])
+            .chain(air)
+            .chain([&self.border, &self.foam])
+            // The ring last of the solids: its `renderOrder` is 2.
+            .chain(self.ring.as_ref().map(|(_, p)| p))
         {
             renderer.draw(pass, &part.material, &part.mesh);
         }
-        for deck in &self.clouds.decks {
-            renderer.draw(pass, &deck.material, &self.clouds.mesh);
+        if layers.clouds {
+            for deck in &self.clouds.decks {
+                renderer.draw(pass, &deck.material, &self.clouds.mesh);
+            }
         }
     }
 }

@@ -1,14 +1,15 @@
 //! The planet's CPU side: the snapshot, and every texture and mesh built from it, kept up to date by
 //! running only the routines a [`Dirty`] plan names.
 
-use cl_hexsphere::{Frames, HexSphere, compute_tile_frames};
-use cl_model::{MeshData, WorldSnapshot};
+use cl_hexsphere::{Frames, HexSphere, compute_tile_frames, tiles_around};
+use cl_model::{MeshData, TileId, WorldSnapshot};
 use cl_pixelart::{Atlas, build_terrain_atlas};
 use cl_scenery::{
-    CapitalRefresh, Capitals, Fields, Forest, Houses, Terrain, build_border, build_capitals,
-    build_fields, build_forest, build_houses, build_terrain, capital_refresh, paint_territory,
-    paint_tile,
+    CapitalRefresh, Capitals, Fields, Forest, Houses, Ray, Terrain, build_border, build_capitals,
+    build_fields, build_forest, build_houses, build_terrain, capital_refresh, hover_ring,
+    paint_territory, paint_tile, pick,
 };
+use cl_ui::{FieldCount, Readout, TileLine, TownCount, WoodCount};
 
 use crate::dirty::{Build, Dirty};
 
@@ -35,6 +36,9 @@ pub struct World {
     pub capitals: Option<Capitals>,
     /// The territory outline; empty when nothing is claimed.
     pub border: MeshData,
+    /// Tiles a pawn crosses to circle the planet: the readout's `Around`. A property of the tiling,
+    /// so no update changes it.
+    pub around: u32,
 }
 
 /// Which built parts an update replaced, so the caller uploads those and nothing else.
@@ -75,6 +79,7 @@ impl World {
         let (fields, forest, houses) = cover(&sphere, &frames, &snapshot);
         let border = build_border(&sphere, &frames, &snapshot);
         let capitals = build_capitals(&sphere, &frames, &snapshot, frames.px);
+        let around = tiles_around(&sphere);
         Self {
             sphere,
             snapshot,
@@ -86,7 +91,72 @@ impl World {
             houses,
             capitals,
             border,
+            around,
         }
+    }
+
+    /// The prototype's `makeWorld(n, seed)`: continents and cover for `(n, seed)`, then everything
+    /// built from them.
+    pub fn generate(n: u8, seed: u32) -> Self {
+        Self::build(HexSphere::build(n), cl_worldgen::generate_world(n, seed))
+    }
+
+    /// The readout's statistics: the prototype's `updateStats`.
+    pub fn readout(&self) -> Readout {
+        let tiles = &self.snapshot.tiles;
+        Readout {
+            tiles: tiles.len(),
+            pentagons: self.sphere.pentagons().len(),
+            around: self.around,
+            land: tiles.iter().filter(|t| t.terrain.is_land()).count(),
+            fields: self.fields.as_ref().map(|f| FieldCount {
+                tiles: f.tiles,
+                parcels: f.parcels,
+                fences: f.fences,
+            }),
+            wood: self.forest.as_ref().map(|w| WoodCount {
+                tiles: w.tiles,
+                crowns: w.crowns,
+            }),
+            town: self.houses.as_ref().map(|h| TownCount {
+                tiles: h.tiles,
+                houses: h.houses,
+            }),
+            territory: tiles.iter().filter(|t| t.owner.is_some()).count(),
+        }
+    }
+
+    /// What the readout says about `tile`, or `None` for an id outside this world.
+    pub fn tile_line(&self, tile: TileId) -> Option<TileLine> {
+        let t = self.snapshot.tiles.get(tile.index())?;
+        Some(TileLine {
+            id: tile,
+            land: t.terrain.is_land(),
+            pentagon: self.sphere.tile(tile).is_pentagon(),
+            cover: t.cover,
+            claimed: t.owner.is_some(),
+        })
+    }
+
+    /// The hover ring around `tile` (`setRing`) as a closed line strip: its corners in order and
+    /// the first again at the end, since the prototype's `LineLoop` closes itself and a strip does
+    /// not. `None` for an id outside this world.
+    pub fn ring(&self, tile: TileId) -> Option<MeshData> {
+        if tile.index() >= self.snapshot.tiles.len() {
+            return None;
+        }
+        let corners = hover_ring(&self.sphere, &self.frames, &self.snapshot, tile);
+        let mut mesh = MeshData::default();
+        for p in corners.iter().chain(corners.first()) {
+            mesh.positions.extend(p);
+        }
+        Some(mesh)
+    }
+
+    /// The tile a ray in planet space meets first, ground or cliff: the prototype's `pickTile`.
+    pub fn pick(&self, origin: glam::Vec3, direction: glam::Vec3) -> Option<TileId> {
+        let wide = |v: glam::Vec3| [f64::from(v.x), f64::from(v.y), f64::from(v.z)];
+        pick(&Ray::new(wide(origin), wide(direction)), &self.terrain)
     }
 
     /// Moves to `snapshot`, running only the routines `dirty` plans. The result equals
