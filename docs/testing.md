@@ -10,7 +10,7 @@
 | Snapshot tests | `insta` | scripted matches, level parses | regressions in behaviour that has no oracle |
 | Compile targets | CI: host, `wasm32`, Android, iOS | `.github/workflows` | platform breakage |
 | Visual regression | `cargo xtask screenshot --check`: headless render vs `fixtures/baseline/*.png` | CI `screenshot regression` | accidental look changes |
-| Coverage floor | `cargo llvm-cov` on `cl-rules`, 80 % lines now, raised as rules land | CI | untested rules |
+| Coverage floor | `cargo llvm-cov` on `cl-rules`, 90 % lines, never lowered | CI | untested rules |
 
 `cargo xtask check` runs the local layers; CI runs the same commands. The screenshot needs a browser
 and the web bundle, so it is its own command rather than part of `check`.
