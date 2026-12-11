@@ -80,6 +80,10 @@ colours after two flicker steps. The territory outline is pinned against `n4-s31
 against that world's land: the prototype keeps one world per frequency, so a harness that builds
 another n = 4 world last would otherwise take them in the wrong world unnoticed. The polygon kit and the zone machinery carry unit tests on hand-made
 shapes, where the expected answer can be read off by hand.
+`src/shells.rs` also checks the cloud shell against the sky it carries: every tile's deck texel,
+read through the shell's `v` and the texture's upload order, must be the image row generated at
+that tile's latitude. The shell and the sky each match their fixtures alone; this is the check that
+they meet the right way up.
 
 ## Non-goals
 GPU resources, materials and shaders (`cl-render`), gameplay.

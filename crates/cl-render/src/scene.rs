@@ -496,7 +496,9 @@ impl Renderer {
         queue.write_buffer(&mesh.buffer, 0, bytemuck::cast_slice(&verts));
     }
 
-    /// Uploads a texture with the prototype's wrap and filter settings and no mipmaps.
+    /// Uploads a texture with the prototype's wrap and filter settings and no mipmaps, its rows in
+    /// [`Texture::upload_rows`] order so `v` reads the image as three.js would with the texture's
+    /// own `flipY`.
     pub fn upload_texture(
         &self,
         device: &wgpu::Device,
@@ -520,7 +522,7 @@ impl Renderer {
         });
         queue.write_texture(
             gpu.as_image_copy(),
-            &flip_y(&texture.image),
+            &texture.upload_rows(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(texture.image.width * 4),
@@ -686,19 +688,6 @@ impl Renderer {
             cache: None,
         })
     }
-}
-
-/// Rows reversed, which is what three.js' `texture.flipY` does on upload — on by default, so every
-/// texture the prototype builds is sampled that way and every `v` the port computes assumes it. The
-/// atlas' `rows - 1 - cellRow` and the surf sheet's frame order are both written for a flipped
-/// sheet; upload it unflipped and the planet wears its ground upside down.
-fn flip_y(image: &RgbaImage) -> Vec<u8> {
-    let stride = (image.width * 4) as usize;
-    let mut out = Vec::with_capacity(image.data.len());
-    for y in (0..image.height as usize).rev() {
-        out.extend_from_slice(&image.data[y * stride..(y + 1) * stride]);
-    }
-    out
 }
 
 /// One opaque white texel, bound wherever a material has no map so that the layout stays uniform.

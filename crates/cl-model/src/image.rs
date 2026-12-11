@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 /// A CPU-side RGBA8 texture, row-major, top row first (canvas order).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RgbaImage {
@@ -94,6 +96,28 @@ pub struct Texture {
     pub filter: Filter,
     /// UV repeat factors (`texture.repeat` in three.js).
     pub repeat: [f64; 2],
+    /// Whether the rows are reversed on upload, three.js' `texture.flipY`. Every texture the
+    /// prototype draws on a canvas has it on (the `CanvasTexture` default), so its top canvas row
+    /// is sampled at `v = 1`; the one it builds from raw bytes, the cloud sky's `DataTexture`, has
+    /// it off, so its first row is sampled at `v = 0`. Each `v` the port computes assumes the
+    /// prototype's setting for that texture, so it travels with the image.
+    pub flip_y: bool,
+}
+
+impl Texture {
+    /// The texels in upload order: the row sampled at `v = 0` first, as both WebGL and wgpu read
+    /// an upload. That is the image as stored, or its rows reversed when [`Texture::flip_y`] is on.
+    pub fn upload_rows(&self) -> Cow<'_, [u8]> {
+        if !self.flip_y {
+            return Cow::Borrowed(&self.image.data);
+        }
+        let stride = (self.image.width as usize) * 4;
+        let mut out = Vec::with_capacity(self.image.data.len());
+        for row in self.image.data.chunks_exact(stride.max(1)).rev() {
+            out.extend_from_slice(row);
+        }
+        Cow::Owned(out)
+    }
 }
 
 #[cfg(test)]
@@ -108,6 +132,39 @@ mod tests {
         assert_eq!(img.get(2, 1), [1, 2, 3, 4]);
         assert_eq!(img.get(0, 0), [0, 0, 0, 0]);
         assert_eq!(img.data.len(), 24);
+    }
+
+    fn two_rows(flip_y: bool) -> Texture {
+        let mut image = RgbaImage::new(2, 2);
+        image.put(0, 0, [1, 1, 1, 1]);
+        image.put(1, 1, [2, 2, 2, 2]);
+        Texture {
+            image,
+            wrap_s: Wrap::Clamp,
+            wrap_t: Wrap::Clamp,
+            filter: Filter::Nearest,
+            repeat: [1.0, 1.0],
+            flip_y,
+        }
+    }
+
+    #[test]
+    fn upload_rows_follow_flip_y() {
+        // A canvas texture: the top canvas row is uploaded last, so it is sampled at v = 1.
+        let canvas = two_rows(true);
+        assert_eq!(&canvas.upload_rows()[..8], &canvas.image.data[8..]);
+        assert_eq!(&canvas.upload_rows()[8..], &canvas.image.data[..8]);
+        // A data texture: uploaded as stored, its first row sampled at v = 0.
+        let data = two_rows(false);
+        assert_eq!(&*data.upload_rows(), &data.image.data[..]);
+        assert!(matches!(data.upload_rows(), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn upload_rows_of_an_empty_image() {
+        let mut t = two_rows(true);
+        t.image = RgbaImage::new(0, 0);
+        assert!(t.upload_rows().is_empty());
     }
 
     #[test]
