@@ -16,14 +16,16 @@ fn can_seed(state: &GameState, id: TileId) -> bool {
 /// picks among them in the board's neighbour order). Tiles are visited in id order and a tile
 /// seeded this round does not seed until the next one, so the result depends only on the state.
 pub(crate) fn grow_forests(state: &mut GameState, board: &dyn Board) -> Vec<Event> {
-    let chance = f64::from(state.settings.forest_percent) / 100.0; // percent → probability
+    // `next_f64` is `k / 2^32` for an integer `k`, so `k * 100 / 2^32` is exact in an f64 and the
+    // comparison with the integer percent has no rounding: the chance is exactly `percent / 100`.
+    let percent = f64::from(state.settings.forest_percent);
     let forests: Vec<TileId> = state
         .ids()
         .filter(|&id| state.tile(id).cover == Cover::Forest)
         .collect();
     let mut events = Vec::new();
     for forest in forests {
-        if state.rng.next_f64() >= chance {
+        if state.rng.next_f64() * 100.0 >= percent {
             continue;
         }
         let targets: Vec<TileId> = board
@@ -99,6 +101,25 @@ mod tests {
             assert!(grow_forests(&mut state, &board).is_empty());
         }
         assert_eq!(forest_count(&state), 1);
+    }
+
+    #[test]
+    fn r_for_03_default_chance_is_ten_percent_under_a_fixed_seed() {
+        let (board, mut state) = forest_flower(Settings::default().forest_percent, 2024);
+        assert_eq!(state.settings.forest_percent, 10);
+        let trials = 10_000;
+        let mut grown = 0;
+        for _ in 0..trials {
+            grown += grow_forests(&mut state, &board).len();
+            for id in 1..7 {
+                state.tile_mut(TileId(id)).cover = Cover::None;
+            }
+        }
+        // Binomial(10 000, 0.1) has a standard deviation of 30; the window is about ±4σ.
+        assert!(
+            (880..=1120).contains(&grown),
+            "{grown} seeds in {trials} rounds"
+        );
     }
 
     #[test]
