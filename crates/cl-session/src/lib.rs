@@ -14,6 +14,11 @@ mod text;
 pub use replay::{KEYFRAME_GAP, Replay, STALL_MICROS, Speed};
 pub use text::{MAX_COMMANDS, RECORDING_TAG, RecordingError, RecordingErrorKind, command_line};
 
+/// Most commands an AI faction issues in one turn before the session ends the turn for it, so an
+/// AI turn ends whatever the policy does. Every command but `EndTurn` spends gold or a unit's
+/// action, so a turn is finite anyway; the cap keeps a very rich faction from stalling the app.
+pub const MAX_AI_COMMANDS_PER_TURN: usize = 1000;
+
 /// Who controls a faction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayerKind {
@@ -223,8 +228,18 @@ impl Session {
         Some(undone)
     }
 
-    /// Lets the current AI faction play its whole turn. Returns `None` when a human is up or the
-    /// match is over (R-VIC-01/02), since then no command is accepted.
+    /// Whether [`Session::undo`] has a command of the current turn to take back (R-TURN-03).
+    pub fn can_undo(&self) -> bool {
+        !self.since_turn_start.is_empty()
+    }
+
+    /// Lets the current AI faction play its whole turn and returns the events. Returns `None`,
+    /// changing nothing, when no AI faction is up: a human's turn, or the match is over.
+    ///
+    /// The turn always ends: the policy is asked for at most [`MAX_AI_COMMANDS_PER_TURN`]
+    /// commands, and if it has not ended the turn by then, or proposes a command the rules
+    /// refuse, the session ends the turn for it. Only a command that ends the match leaves the
+    /// turn unended, because the rules then accept nothing more.
     pub fn play_ai(&mut self) -> Option<Vec<Event>> {
         if self.state.winner.is_some() {
             return None;
@@ -232,23 +247,20 @@ impl Session {
         let faction = self.state.current;
         let idx = self.policies.iter().position(|(f, _)| *f == faction)?;
         let mut events = Vec::new();
-        for _ in 0..1000 {
+        for _ in 0..MAX_AI_COMMANDS_PER_TURN {
             let cmd = self.policies[idx].1.choose(&self.state, &self.sphere);
-            let ended = cmd == Command::EndTurn;
             match self.apply(cmd) {
                 Ok(e) => events.extend(e),
-                Err(_) => {
-                    events.extend(
-                        self.apply(Command::EndTurn)
-                            .expect("ending a turn is legal while the match runs"),
-                    );
-                    break;
-                }
+                Err(_) => break,
             }
-            if ended {
-                break;
+            if cmd == Command::EndTurn || self.state.winner.is_some() {
+                return Some(events);
             }
         }
+        events.extend(
+            self.apply(Command::EndTurn)
+                .expect("ending a turn is legal while the match goes on"),
+        );
         Some(events)
     }
 
@@ -296,10 +308,24 @@ mod tests {
     fn undo_restores_the_previous_state() {
         let mut s = tiny();
         let before = s.state().clone();
+        assert!(!s.can_undo());
         s.apply(Command::BuildField { at: TileId(1) }).unwrap();
+        assert!(s.can_undo());
         assert_ne!(s.state(), &before);
         assert_eq!(s.undo(), Some(Command::BuildField { at: TileId(1) }));
         assert_eq!(s.state(), &before);
+        assert!(!s.can_undo());
+        assert_eq!(s.undo(), None);
+    }
+
+    #[test]
+    fn r_turn_03_nothing_to_undo_once_the_turn_has_ended() {
+        let mut s = tiny();
+        s.apply(Command::BuildField { at: TileId(1) }).unwrap();
+        s.apply(Command::EndTurn).unwrap();
+        assert!(!s.can_undo(), "EndTurn closes the turn");
+        s.play_ai().unwrap();
+        assert!(!s.can_undo(), "the AI's turn is not the human's to undo");
         assert_eq!(s.undo(), None);
     }
 
@@ -323,6 +349,58 @@ mod tests {
         let replayed = Session::replay(&back).unwrap();
         assert_eq!(replayed.state(), s.state());
         assert_eq!(replayed.snapshot(), s.snapshot());
+    }
+
+    /// Proposes a command the rules always refuse: building on a sea tile.
+    struct Broken;
+
+    impl Policy for Broken {
+        fn choose(&mut self, _: &GameState, _: &dyn cl_model::Board) -> Command {
+            Command::BuildField { at: TileId(41) }
+        }
+    }
+
+    #[test]
+    fn play_ai_returns_none_while_a_human_is_up() {
+        let mut s = tiny();
+        let before = s.state().clone();
+        assert_eq!(s.play_ai(), None);
+        assert_eq!(s.state(), &before);
+        assert!(s.recording().commands.is_empty());
+    }
+
+    #[test]
+    fn play_ai_ends_the_turn_when_the_policy_proposes_a_refused_command() {
+        let mut s = tiny();
+        s.apply(Command::EndTurn).unwrap();
+        s.policies[0].1 = Box::new(Broken);
+        let events = s.play_ai().unwrap();
+        assert!(events.contains(&Event::TurnStarted {
+            faction: Faction::Red,
+            turn: 1
+        }));
+        assert_eq!(
+            s.recording().commands,
+            vec![
+                (Faction::Red, Command::EndTurn),
+                (Faction::Yellow, Command::EndTurn)
+            ]
+        );
+    }
+
+    #[test]
+    fn play_ai_runs_a_tier_1_turn_to_its_end() {
+        let level = Level::parse(
+            "CL1;n=2;seed=0;players=2;human=R;ai=Y:h50,i1;tiles=0-6L,0-3N,0CR,1-3ER,5CY,4EY,6EY,4p",
+        )
+        .unwrap();
+        let mut s = Session::start(level).unwrap();
+        s.apply(Command::EndTurn).unwrap();
+        s.play_ai().unwrap();
+        assert_eq!(s.state().current, Faction::Red);
+        let log = s.recording().commands;
+        assert_eq!(log.last(), Some(&(Faction::Yellow, Command::EndTurn)));
+        assert!(log[1..].iter().all(|&(f, _)| f == Faction::Yellow));
     }
 
     #[test]

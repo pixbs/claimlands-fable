@@ -14,6 +14,7 @@ no desktop binary. Local runs use the web build.
 | Units and availability stars: `World::units`, `World::stars` (`cl_scenery::StarPlaces`), `Planet::set_stars`, `StarPose`, `Camera::orientation`, `Trackball::rotation_to_planet` | The unit figures in the decided look (`UnitLook::default()`: pawn A, the four faction tints), and one star over each unit that can act and each capital that can build (R-UI-01, R-UI-02), turned for the camera every frame | ported |
 | `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover, the capital castles, the territory outline, the units and the star placement. `World::update` runs only the planned builders and reports which parts it replaced | ported |
 | `Dirty`, `Build` | Tiles whose level, cover or owner changed, and whether the units or the availability flags did, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
+| `game::Game`, `game::command`, `game::derive` | One match: the `cl_session::Session`, the selected tile and the game HUD's `GameView`, whose buttons are on exactly when their command is in `cl_rules::legal_commands` (undo: `Session::can_undo`) and whose prices are `cl_rules::price`. `command` maps a `GameAction` to that same command; `Game::act` refuses a button that is off; `Game::advance` lets the computer play one turn. `App::start_level` hands each started session to `Game::new` | new |
 | `edits` | The debug panel's edits as snapshot changes (`tap` per `ClickMode`, `clear_territory`, `clear_cover`); the app applies them through `Dirty::between` and `Planet::update` | ported |
 | `Shared`, `Layers` | The strips and the sky every world shares, built once; the `Air` / `Clouds` / `Edges` switches | ported |
 | World cache and prewarm | `rebuild(n)`, `warmWorlds`, `regenTerrain`: every size kept once built, the rest built one a frame in the background | ported |
@@ -57,7 +58,7 @@ no desktop binary. Local runs use the web build.
   way.
 - The session in play is saved after every frame and when the app is paused or suspended, by
   `Autosave::track`, which writes only when the session's revision moved: any code that applies a
-  command, undoes or plays an AI turn on `App::session` is saved without calling the autosave
+  command, undoes or plays an AI turn on the session of `App::game` is saved without calling the autosave
   itself. A replay on screen is never saved. Menu actions, like HUD actions, are
   applied after the frame is submitted. While a menu is open the planet behind it still spins and
   zooms, but a tap on it edits nothing.
@@ -69,6 +70,17 @@ no desktop binary. Local runs use the web build.
   position against the HUD's last layout (`cl_ui::covers`), not taken from egui-winit, whose answer
   uses egui's pointer from the last pass: a touch on a button has no hover before it and would
   otherwise also tap the tile under the button.
+- In a match a tap selects a tile and never paints it, the hover ring rests on the selected tile
+  when the pointer is elsewhere, and the debug panel's world tools are off (and ignored if they
+  arrive): the planet of the match's size is the match's world, brought up to date after every
+  command, undo and computer turn through `Dirty::between`. The computer plays one whole turn a
+  frame. While a menu is open, or the replay viewer (or its world still on screen), the match
+  stands still: the computer does not play, a tap selects nothing, the ring leaves the selected
+  tile and the game HUD is hidden; CONTINUE, or closing the viewer, puts the match back.
+- A finished match keeps its victory screen up whenever it is on screen: the screen opens on the
+  frame after the deciding command, the human's or the computer's, and comes back when the replay
+  its `REPLAY` opened is closed or the match is continued from the menu. `NEW MATCH` leaves the
+  match for the main menu, without CONTINUE.
 - The background prewarm builds one size a frame only while no pointer is held, as the
   prototype's `requestIdleCallback` does; a build at the largest sizes takes a few hundred
   milliseconds.

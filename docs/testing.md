@@ -6,7 +6,7 @@
 |---|---|---|---|
 | Unit tests per rule or function | `#[test]`, names carry rule ids (`r_eco_03_*`) | `crates/*/src` | logic errors |
 | Fixture tests | JSON/PNG under `fixtures/`, extracted from the prototype | `crates/*/tests/fixtures.rs` | any deviation from the prototype |
-| Property tests | `proptest` | `cl-level`, `cl-rules` | invariants under random input (round trips, transactional `apply`) |
+| Property tests | `proptest` | `cl-level`, `cl-rules`, `cl-session` | invariants under random input (round trips, transactional `apply`, whole AI matches) |
 | Snapshot tests | `insta` | scripted matches, level parses | regressions in behaviour that has no oracle |
 | Compile targets | CI: host, `wasm32`, Android, iOS | `.github/workflows` | platform breakage |
 | Visual regression | `cargo xtask screenshot --check`: headless render vs `fixtures/baseline/*.png` | CI `screenshot regression` | accidental look changes |

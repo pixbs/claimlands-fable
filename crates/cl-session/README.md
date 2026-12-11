@@ -14,7 +14,9 @@ at a chosen speed, and written to or read from text for the clipboard.
 | `Session::start(level)` | New match from a `Level`; capitals from the level get the starting treasury |
 | `Session::apply(cmd)` | Applies for the current faction, logs on success, snapshots the turn on `EndTurn` |
 | `Session::undo()` | Removes the last command of the current turn by replaying from the turn start |
-| `Session::play_ai()` | Lets an AI faction take its whole turn; returns the events, or `None` when a human is up or the match is over |
+| `Session::can_undo()` | Whether the current turn has a command to undo, so a HUD can enable its button |
+| `Session::play_ai()` | Lets an AI faction take its whole turn and returns the events; `None` on a human's turn or once the match is over |
+| `MAX_AI_COMMANDS_PER_TURN` | Commands an AI turn may issue before the session ends the turn for it |
 | `Session::snapshot()` | `WorldSnapshot` for the view |
 | `Session::recording()` / `Session::replay(&Recording)` | Save and reproduce a match |
 | `Session::revision()` | A counter of accepted commands, undos and rewinds: while it stands still the recording is unchanged, so the autosave writes only when it moved |
@@ -31,6 +33,9 @@ at a chosen speed, and written to or read from text for the clipboard.
 - `undo()` restores exactly the state before the undone command (tested by comparison).
 - `replay(recording())` reproduces the current state (tested by comparison).
 - The log only contains accepted commands.
+- An AI turn always ends: after the policy's `EndTurn`, or after `MAX_AI_COMMANDS_PER_TURN`
+  commands or a refused proposal, when the session ends it; only a command that wins the match
+  leaves it open.
 - A `Replay` at position `p` holds exactly the state of replaying the first `p` commands, after any
   sequence of steps, seeks and ticks (property test against a fresh replay).
 - Stepping back is `Session::undo`; across an `EndTurn` the previous turn is rebuilt the same way,
@@ -47,8 +52,13 @@ Unit tests on tiny levels (`seed=0` plus explicit tiles) for undo, replay and AI
 position of a three-turn recording reached by stepping both ways and by every seek pair; the empty
 recording; malformed text cases. Property tests for the text round trip, parsing arbitrary text,
 random walks of steps and seeks, and autoplay under random frame times.
+`tests/ai_match.rs` plays whole tier-1 matches on random generated levels (property test): every
+command is accepted, every AI turn ends, `play_ai` logs exactly what the policies chose, the same
+level gives the same recording, and replay reproduces the state; a session rebuilt from a recording
+plays on like the original.
 `tests/campaign.rs` starts every campaign level: one capital and starting treasury per faction, the
-human and AI players, one full round, and its replay.
+human and AI players, one full round, and its replay; then twelve rounds of tier-1 play on each
+level, every command accepted and every AI turn ended, and their replay.
 
 ## Non-goals
 Rendering, input, networking (multiplayer arrives later as another command source).
