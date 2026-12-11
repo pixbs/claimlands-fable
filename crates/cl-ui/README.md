@@ -17,12 +17,29 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 | `tile_line`, `tiles_label`, `cover_label`, `slider_value`, `slider_x` | The strings and slider mapping, pure and tested | ported |
 | `covers(ctx, pos)` | Whether a point is on a HUD panel or button as last laid out, so the app can route a press before egui's next pass | ported |
 | `icons` | The prototype's 12 × 12 pixel icons as rectangles | ported |
-| Game HUD (treasury, turn, build/recruit buttons, end turn, undo), menus, victory | game screens | issues M3, M6 |
+| `Hud::replay_ui(ctx, Option<&ReplayInfo>) -> Option<ReplayAction>`, `Hud::replay_open`, `ReplayPanel` | The replay viewer behind the `REPLAY` toggle, open only while the debug panels are, shown beside `≡` while the debug panels are open (the prototype has no such button, so the default screen keeps its look): start, step back, play/pause, step forward, end, scrubber, speed, the recording text box with COPY (through `egui::Context::copy_text`), PASTE, LOAD and SAMPLE. Apart from `HudAction`, which stays `Copy` while a replay action can carry a recording's text | done |
+| `Screen` | What the app shows: `MainMenu`, `LevelSelect`, `CustomLevel`, `Settings`, `Game`; new screens join as variants | done |
+| `Menu` | Menu view-model and drawing: `Menu::new(levels)`, transitions (`choose`, `back`, `pick`, `set_custom_text`, `paste`, `submit_custom`), the app's answers (`started`, `reject`, `close` for a screen shown over the match, `ended` when the match is over), `Menu::ui(ctx, pixel_scale) -> MenuAction` | done |
+| `MenuAction`, `LevelChoice` | What the app does next: start a campaign index or a pasted string, read the clipboard, change the pixel scale | done |
+| `LevelEntry`, `MainItem`, `menu::level_rows`, `menu::panel_rect`, `menu::pixel_scale_action`, `menu::elide` | Rows of the campaign list, main-menu entries, and the pure layout, settings and message helpers | done |
+| `menu::MAX_LEVEL_CHARS`, `menu::MAX_ERROR_CHARS` | The field holds at most 65 536 characters (a paste over it is refused with a message); an error over 160 characters loses its middle, keeping the field it names and the reason | done |
+| `victory_ui(ctx, &VictoryInfo) -> Option<VictoryAction>` | The victory screen (R-STAT-01): winner, the rule that won, turns, killed / lost / all-time gold per faction, `REPLAY` and `NEW MATCH` (`docs/design/visuals.md`) | new |
+| `VictoryInfo`, `VictoryCondition`, `FactionTally`, `VictoryAction` | What the app fills from the decided state, and what the screen asks for; `describe`, `headline`, `cells` give its strings | new |
+| `panel_width`, `TOUCH`, `COLUMNS` | The screen's width on a given screen, the 40 px touch height, the table's headings | new |
+| Game HUD (treasury, turn, build/recruit buttons, end turn, undo) | game screens | issues M3, M6 |
 
 ## Invariants
 - Pure presentation: no game logic, no rendering resources; the app supplies data and applies actions.
-- Every interactive control returns its effect through `HudAction`; nothing mutates shared state.
-  The one piece of state the HUD keeps is whether the debug panels are open, and they start closed.
+- Every interactive control returns its effect through `HudAction`, `ReplayAction` for the
+  replay window, or `MenuAction` for the menus; nothing mutates shared state. The HUD keeps whether the debug panels and the
+  replay window are open (both start closed) and the replay window's text box and last message.
+  COPY is the one control that acts directly, since it only hands egui the box's text.
+- The menu names a level but never parses one: the app validates it through `cl-level` and
+  answers with `Menu::started` or `Menu::reject` (`docs/design/menus.md`).
+- One `Screen` value decides what is drawn; the HUD, the replay window and the victory screen are
+  drawn only on `Screen::Game`.
+- Every menu control is at least 40 px on each side (the rail's tool size), and the menu panel
+  stays inside `panel_rect(ctx.content_rect())`. Its areas, like the HUD's, never fade in.
 - A segment reports a pick only when it differs from the current value, so a click on the pressed
   button does no work.
 - Every HUD area shows in full on the frame it appears, as the prototype's panels do (no CSS
@@ -30,6 +47,9 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
   freezes `performance.now()`, and a fade keyed on it would hold the HUD faint for good (#127).
 - The painting rail is always on screen and the `Click` segment shows the same `ClickMode`: both
   read `HudInfo::settings`, so they never disagree.
+- The victory screen never leaves the screen's 12 px gutters: it is at most 340 px wide and scrolls
+  when the screen is shorter than it. Its buttons are 40 px tall and at least as wide. While it is
+  up, its scrim covers the whole screen above the HUD, so only its own buttons act.
 
 ## Testing
 The strings (stats rows, tile line, slider label), the slider mapping, the defaults and
@@ -37,8 +57,15 @@ The strings (stats rows, tile line, slider label), the slider mapping, the defau
 synthetic pointer events: the panels start hidden, the toggle opens and closes them, the rail emits
 its modes, an open panel draws without acting on its own, `covers` reports the panels and
 buttons and nothing else, and with egui's clock held still every fill, line and text is painted at
-the theme's own strength. Visual review happens on the web
-preview.
+the theme's own strength. The menu's transitions, the campaign row text, the empty-field,
+too-long and rejection errors (and the cut of a long one), the pixel-size choices and the panel's fit on desktop, phone and safe-area
+rectangles are unit tested in `src/menu.rs`; the menu is driven by synthetic key events alone (Tab,
+Enter, Escape, typing), and every screen paints at full strength on a held clock.
+The victory screen's strings are unit tested, and it is laid out headless
+on desktop and phone screens in both orientations: it stays inside the gutters, each button takes a
+tap along its whole 40 px height and returns its action, the table and the space around the panel
+return none, the HUD under the scrim takes no tap, and a screen too short for it scrolls it. Visual
+review happens on the web preview (`?victory`).
 
 ## Non-goals
 World visuals, input on the planet, wgpu integration (`cl-app` owns `egui-wgpu`/`egui-winit`).

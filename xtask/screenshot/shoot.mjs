@@ -8,7 +8,8 @@
 // - a fixed viewport, device pixel ratio and `prefers-reduced-motion`;
 // - `performance.now()` frozen, which is the only clock the game reads (cl-app `time::now_ms`),
 //   so the surf, the star flicker and anything else on a clock stand still;
-// - the default world and camera, and a fixed number of wheel notches for the close view.
+// - the default world and camera behind the main menu, and a fixed number of wheel notches for
+//   the close view.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -35,6 +36,8 @@ const VIEWS = [
   { name: 'planet', notches: 0 },
   { name: 'close', notches: 20 },
 ];
+/** Where the pointer stands for the wheel: an eighth of the way in, clear of the menu panel. */
+const WHEEL_AT = { x: VIEWPORT.width / 8, y: VIEWPORT.height / 2 };
 /** The log line cl-render writes once the surface is configured: the GPU is up from here on. */
 const SURFACE_READY = /^surface \d+x\d+ /;
 const CHROMIUM_ARGS = [
@@ -148,7 +151,9 @@ async function shoot(browser, url, view) {
   if (problems.length > 0) throw new Error(problems.join('\n'));
 
   if (view.notches > 0) {
-    await page.mouse.move(VIEWPORT.width / 2, VIEWPORT.height / 2);
+    // Left of the main menu's panel, which is centred and would take the wheel over itself; the
+    // game reads only the wheel's sign, not where the pointer is.
+    await page.mouse.move(WHEEL_AT.x, WHEEL_AT.y);
     for (let i = 0; i < view.notches; i++) {
       // Negative DOM deltaY scrolls toward the user, which the game reads as zooming in.
       await page.mouse.wheel(0, -100);

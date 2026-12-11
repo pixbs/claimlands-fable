@@ -46,7 +46,7 @@ level.
 | `human` | letters | `R` | factions controlled by people; all others in play are AI |
 | `ai` | `F:h0-100,i0-3` | h50, i1 | hostility and intelligence of one AI faction; repeatable; unlisted AI factions use defaults |
 | `land` | 0–100 | 42 | land share in percent for generation (prototype `LAND_FRACTION`) |
-| `forest` | 0–100 | 10 | forest growth chance in percent per forest tile per turn (R-FOR-03) |
+| `forest` | 0–100 | 10 | forest growth chance in percent per forest tile per full round (R-FOR-03) |
 | `victory` | `majority:<percent>,<turns>` | 60,3 | majority rule parameters (R-VIC-02) |
 | `tiles` | entries | none | diffs applied in order after generation |
 | `name` | text | none | label shown in menus |
@@ -74,6 +74,49 @@ tile id; an empty field, entry or property is named by its position, counted fro
 `CL1`, entries within `tiles`). Nothing is silently ignored, and no input makes the parser panic
 (fuzzed by a proptest). `Level::validate` checks the same rules on a `Level` built in code, so every
 `Level` it accepts round-trips through the string, and none it rejects does (proptest).
+
+## Recording text
+
+A match (R-STAT-02) travels as text: what the replay viewer's COPY puts on the clipboard and PASTE
+reads back. `crates/cl-session/src/text.rs` writes and parses it; `Recording::parse` of the written
+text gives back the same recording for every recording (proptest). Status: decided (#44).
+
+```
+CLR1
+CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER,5CY,4EY,6EY
+R field 1
+R end
+Y move 4 9
+Y end
+```
+
+```
+recording = "CLR1" NL level NL { command NL } ;
+command   = faction " " ( "end" | verb " " tile | "move " tile " " tile ) ;
+verb      = "field" | "town" | "recruit" | "upgrade" ;
+faction   = "R" | "Y" | "G" | "B" ;
+tile      = 1*DIGIT ;   (fits a u32)
+```
+
+| Word | Command |
+|---|---|
+| `end` | `EndTurn` |
+| `field t`, `town t` | `BuildField`, `BuildTown` on tile `t` |
+| `recruit t`, `upgrade t` | `RecruitPawn`, `Upgrade` on tile `t` |
+| `move a b` | `MoveUnit` from `a` to `b` |
+
+The faction is the one that issued the command. Lines are written newline-terminated, one space
+between words. Reading accepts what clipboards do to text: `\r\n` line ends, blank lines, and
+extra whitespace around lines and between words. `CLR1` versions the command lines on their own;
+the level line keeps its own `CL1`.
+
+A recording holds at most 20 000 commands (`MAX_COMMANDS`), far above a real match, so a paste
+of noise cannot make the viewer replay and keep millions of commands.
+
+Parsing checks the syntax and that the level line parses; an error names the line (counting blank
+lines, as an editor does) and the problem, quoting at most 24 characters of the offending text.
+Whether the commands are legal is checked when the replay viewer loads the recording, which
+replays it to the end first and names the first command that is out of turn or refused.
 
 ## Editor
 
