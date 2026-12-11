@@ -25,6 +25,7 @@ the same identifiers.
 - Every owned tile belongs to exactly one territory; a territory with tiles has exactly one capital once R-CAP-02 lands.
 - Sea tiles never carry cover, owner or unit.
 - Determinism: same state + same command → same events and state on every platform (`cl_noise::Mulberry32` is the only randomness).
+- Forest growth (R-FOR-03) runs in the `EndTurn` that completes a round, draws from `state.rng` in tile-id order, and only ever turns bare land without a unit into forest.
 
 ## Testing
 Unit tests per rule id on `GraphBoard::flower()` and small graphs; a proptest that random legal

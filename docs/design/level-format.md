@@ -35,7 +35,7 @@ terrain, cover, owner, unit.
 | `human` | letters | `R` | factions controlled by people; all others in play are AI |
 | `ai` | `F:h0-100,i0-3` | h50, i1 | hostility and intelligence of one AI faction; repeatable; unlisted AI factions use defaults |
 | `land` | 0–100 | 42 | land share in percent for generation (prototype `LAND_FRACTION`) |
-| `forest` | 0–100 | 10 | forest growth chance in percent per forest tile per turn (R-FOR-03) |
+| `forest` | 0–100 | 10 | forest growth chance in percent per forest tile per full round (R-FOR-03) |
 | `victory` | `majority:<percent>,<turns>` | 60,3 | majority rule parameters (R-VIC-02) |
 | `tiles` | entries | none | diffs applied in order after generation |
 | `name` | text | none | label shown in menus |

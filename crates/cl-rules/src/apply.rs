@@ -9,6 +9,7 @@ use crate::constants::{
     KNIGHT_UPGRADE_BASE_COST, KNIGHT_UPGRADE_STEP, PAWN_BASE_COST, TOWN_BASE_COST,
     WARRIOR_UPGRADE_BASE_COST,
 };
+use crate::forest::grow_forests;
 use crate::state::{GameState, Territory, Treasury, Unit, territories, territory_of};
 
 /// Applies `cmd` for the current faction. On `Err` the state is unchanged.
@@ -186,8 +187,9 @@ fn upgrade(state: &mut GameState, board: &dyn Board, at: TileId) -> Result<Vec<E
 }
 
 /// R-TURN-02: income for the faction that ends its turn (R-ECO-01..03), then the next living
-/// faction moves; a full round increments `turn`. Town feeding, upkeep, forest growth and the
-/// victory check are backlog rules (R-ECO-04, R-UNIT-02/03, R-FOR-03, R-VIC-*).
+/// faction moves; the `EndTurn` that completes a full round grows forests (R-FOR-03) and
+/// increments `turn`. Town feeding, upkeep and the victory check are backlog rules (R-ECO-04,
+/// R-UNIT-02/03, R-VIC-*).
 fn end_turn(state: &mut GameState, board: &dyn Board) -> Vec<Event> {
     let mut events = Vec::new();
     let ending = state.current;
@@ -230,6 +232,7 @@ fn end_turn(state: &mut GameState, board: &dyn Board) -> Vec<Event> {
     let pos = order.iter().position(|f| *f == ending).unwrap_or(0);
     let next = order[(pos + 1) % order.len()];
     if (pos + 1) % order.len() == 0 {
+        events.extend(grow_forests(state, board));
         state.turn += 1;
         state.stats.turns = state.turn;
     }
