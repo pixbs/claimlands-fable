@@ -68,6 +68,11 @@ pub const STAR_CLEARANCE_WP: f64 = 2.0;
 /// the bottom of its circle.
 pub const STAR_RADIUS_WP: f64 = 3.0;
 
+/// Highest point any castle reaches, the pole top, in world pixels above its facet: the tallest
+/// keep is 8 WP in every family, the pole stands 1 WP above it and is at most 5 WP long. A star or
+/// unit that cannot see the plan (#34) may anchor to this bound.
+pub const CASTLE_TOP_MAX_WP: f64 = 14.0;
+
 /// Seed strings a capital tile tries, in order, for a plan that fits its own outline.
 pub const TILE_FIT_TRIES: u32 = 64;
 
@@ -948,6 +953,48 @@ mod tests {
             assert!(h - STAR_RADIUS_WP >= top + STAR_CLEARANCE_WP - 1e-3);
             // On the tile's axis.
             assert!(len(sub(star, mul(c.up, dot(star, c.up)))) < 1e-9);
+        }
+    }
+
+    #[test]
+    fn no_castle_rises_above_the_published_bound() {
+        let mut highest = 0.0f64;
+        for sel in [
+            Selection::Only(Family::A),
+            Selection::Only(Family::B),
+            Selection::Only(Family::C),
+            Selection::Mixed,
+        ] {
+            for seed in 0..2000 {
+                let plan = generate(&seed.to_string(), sel).unwrap();
+                highest = highest.max(plan.flag.top());
+                for p in castle_parts(&plan) {
+                    if let Part::Box { at, size, .. } = p {
+                        assert!(at[1] + size[1] / 2.0 <= plan.flag.top(), "{seed}: {at:?}");
+                    }
+                }
+            }
+        }
+        // The bound is reached, so it is tight as well as safe.
+        assert_eq!(highest, CASTLE_TOP_MAX_WP);
+    }
+
+    #[test]
+    fn the_territory_outline_clears_every_castle() {
+        // On small tiles a texel is shorter than the global world pixel the castle is built in, so
+        // the village's 14 + 1.5 texels would sink the outline below a tall pole.
+        for n in cl_model::world::MIN_FREQUENCY..=cl_model::world::MAX_FREQUENCY {
+            let (sphere, frames, snap) = world(n, 63352, &all(n));
+            let caps = build_capitals(&sphere, &frames, &snap, frames.px).unwrap();
+            for c in &caps.castles {
+                let lift = crate::cover_lift(&frames, &snap, c.tile) / frames.px;
+                assert!(
+                    lift >= c.plan.flag.top() + 1.0,
+                    "n{n} tile {}: outline at {lift} WP, pole top {}",
+                    c.tile.0,
+                    c.plan.flag.top()
+                );
+            }
         }
     }
 

@@ -20,7 +20,7 @@ territory outline and the space pass, plus the capital castle of the approved su
 | `poly`: `clip_half`, `clip_to_hull`, `trim_convex`, `dedupe`, `mitre_offset`, `parcel_split`, `poly_area`, `poly_thickness`, `hull_at` | the 2D convex polygon kit | ported |
 | `build_houses(&sphere, &frames, &snapshot, px, seed)` -> `Option<Houses>` (every house and wing in one mesh, plus zone, tile, house and wing counts) | `buildHouses` | ported |
 | `build_capitals(&sphere, &frames, &snapshot, px)` -> `Option<Capitals>` (one mesh, and per castle its tile, plan, seed variant, banner vertex range, base, up and star anchor); `Capitals::retint(&snapshot)`, `Capitals::star_anchors(&snapshot)`, `capital_refresh(&before, &after)` -> `CapitalRefresh` | `capital.js` (design pack) | ported |
-| `generate(seed, Selection)` -> `Option<Plan>`, `validate`, `inside`, `overlap`, `castle_hash`; `castle_parts(&plan)` -> `Vec<Part>`; `capital_plan`, `capital_seed`, `banner_tone` | `capital-layout.js`, the part list of `capital.js` | ported |
+| `generate(seed, Selection)` -> `Option<Plan>`, `validate`, `inside`, `overlap`, `castle_hash`; `castle_parts(&plan)` -> `Vec<Part>`; `capital_plan`, `capital_seed`, `banner_tone`, `CASTLE_TOP_MAX_WP` (14 WP, the highest pole top) | `capital-layout.js`, the part list of `capital.js` | ported |
 | `build_border(&sphere, &frames, &snapshot)` (outline ribbons, positions only), `cover_lift(&frames, &snapshot, tile)`, `hover_ring(&sphere, &frames, &snapshot, tile)` -> one `[f32; 3]` per corner for a line loop, `paint_tile(&mut terrain, &snapshot, tile)` (one tile whose owner changed) / `paint_territory(&mut terrain, &snapshot)` (every tile, after a terrain rebuild) / `territory_tint(owned)`, `TERRITORY_COLOR`, `HOVER_COLOR` | `rebuildBorder`, `coverLift`, `setRing`, `paintTile` | ported |
 | `build_space(w, h)` -> `Space` (vignette, star quads, `Star` list), `step_stars(&mut colors, &list, t)` | `buildSpace`, `stepStars` | ported |
 | `pick(&Ray, &terrain)` -> `Option<TileId>`, `Ray::new(origin, direction)` (planet space) | `pickTile`: `Raycaster.intersectObjects([mesh, walls])`, then `faceTile` / `wallTile` | ported |
@@ -57,7 +57,8 @@ territory outline and the space pass, plus the capital castle of the approved su
 - A claimed tile is outlined only where its neighbour has a different owner (or none), so one
   faction's connected land reads as one shape; where two factions meet, both draw their side. The
   outline rides `cover_lift` above the facet, the hover ring 15 % higher still (at least 0.4 % of
-  the radius). A capital lifts like a village until its castle mesh exists (#72).
+  the radius). A capital lifts over its castle: `CASTLE_TOP_MAX_WP` world pixels (in the global `px`,
+  which outgrows a small tile's texel) plus the usual 1.5 texels of headroom.
 - Territory never rebuilds the terrain: `paint_tile` rewrites one tile's ground vertex colours in
   place through `vertex_start` / `vertex_count`, and only the border mesh is rebuilt. A rebuilt
   terrain comes out white, so `paint_territory` repaints every tile after it.
@@ -85,6 +86,8 @@ territory outline and the space pass, plus the capital castle of the approved su
   hex's corners land on the tile's corners.
 - Every castle face is wound outward and the pennant is emitted once per side, so the castles draw
   with the back-face-culled Lambert material; the reference's `DoubleSide` is not needed.
+- Stray forest bushes never root on a capital tile, where they would grow through a castle wall;
+  crowns rooted in the wood still spill over the border as in the prototype.
 - The availability star (#34) of a capital stands on the tile's axis, its centre
   `ceil(pole top) + 2 + 3` WP above the facet: two pixels of air over the pole, plus its radius.
 
