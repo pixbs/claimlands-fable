@@ -111,7 +111,10 @@ struct Setup {
     /// R-VIC-02 majority: percent of the land and consecutive own turns. Varied so that both
     /// victory rules end some games, and most games run long enough to reach the other rules.
     victory: (u8, u8),
-    /// Match RNG seed (R-CAP-02 ties).
+    /// R-FOR-03 chance in percent: the level default half the time, else 20–100 so that forests
+    /// often grow within a game of a few rounds.
+    forest_percent: u8,
+    /// Match RNG seed (R-CAP-02 ties, R-FOR-03).
     seed: u32,
 }
 
@@ -189,6 +192,7 @@ impl Setup {
         let settings = Settings {
             factions: placed,
             victory: VictoryRule::Majority { percent, turns },
+            forest_percent: self.forest_percent,
             ..Settings::default()
         };
         let mut state = GameState::new(&world, settings, self.seed);
@@ -226,10 +230,21 @@ fn arb_setup() -> impl Strategy<Value = Setup> {
                     prop_oneof![prop::sample::select(vec![50u8, 60, 75, 80]), 50..=100u8,],
                     1..=4u8,
                 ),
-                any::<u32>(),
+                (
+                    prop_oneof![Just(Settings::default().forest_percent), 20..=100u8],
+                    any::<u32>(),
+                ),
             )
                 .prop_map(
-                    move |(sea, factions, covers, units, treasuries, victory, seed)| Setup {
+                    move |(
+                        sea,
+                        factions,
+                        covers,
+                        units,
+                        treasuries,
+                        victory,
+                        (forest_percent, seed),
+                    )| Setup {
                         width,
                         height,
                         wrap,
@@ -239,6 +254,7 @@ fn arb_setup() -> impl Strategy<Value = Setup> {
                         units,
                         treasuries,
                         victory,
+                        forest_percent,
                         seed,
                     },
                 )
@@ -460,6 +476,7 @@ struct Replayed {
 fn check_step(
     before: &GameState,
     after: &GameState,
+    board: &dyn Board,
     cmd: Command,
     events: &[Event],
 ) -> Vec<String> {
@@ -594,6 +611,47 @@ fn check_step(
         if after.winner.is_some() || after.majority_streak != before.majority_streak {
             out.push(format!(
                 "[R-VIC-02] {cmd:?} changed the winner or a streak; only EndTurn decides them"
+            ));
+        }
+    }
+
+    // R-FOR-03: at an EndTurn that completes a round, covers change only where a forest seeds:
+    // bare land without a unit, owned or not, next to a tile that was forest before the turn
+    // (a unit that starved in the same EndTurn leaves its tile free, since growth runs last),
+    // at most one new forest per old one. No other EndTurn changes a cover.
+    if cmd == Command::EndTurn {
+        let completes_round = after.turn == before.turn + 1;
+        let old_forests = before
+            .tiles
+            .iter()
+            .filter(|t| t.cover == Cover::Forest)
+            .count();
+        let mut grown = 0;
+        for id in before.ids() {
+            let (was, is) = (before.tile(id), after.tile(id));
+            if was.cover == is.cover {
+                continue;
+            }
+            grown += 1;
+            let seeded = completes_round
+                && was.cover == Cover::None
+                && is.cover == Cover::Forest
+                && was.terrain.is_land()
+                && is.unit.is_none()
+                && board
+                    .neighbors(id)
+                    .iter()
+                    .any(|n| before.tile(*n).cover == Cover::Forest);
+            if !seeded {
+                out.push(format!(
+                    "[R-FOR-03] EndTurn turned {id} from {:?} into {:?} (round completed: {completes_round})",
+                    was.cover, is.cover
+                ));
+            }
+        }
+        if grown > old_forests {
+            out.push(format!(
+                "[R-FOR-03] {grown} forests grew from {old_forests} forests"
             ));
         }
     }
@@ -921,6 +979,8 @@ struct Tally {
     towns_fed: u32,
     /// Towns left unfed at an `EndTurn` (R-ECO-04).
     towns_unfed: u32,
+    /// Forests grown at the end of a round (R-FOR-03).
+    forests_grown: u32,
     /// Games won by the last capital (R-VIC-01).
     won_by_capitals: u32,
     /// Games won by the land majority (R-VIC-02).
@@ -940,6 +1000,7 @@ impl Tally {
         self.starved += o.starved;
         self.towns_fed += o.towns_fed;
         self.towns_unfed += o.towns_unfed;
+        self.forests_grown += o.forests_grown;
         self.won_by_capitals += o.won_by_capitals;
         self.won_by_majority += o.won_by_majority;
         self.after_the_end += o.after_the_end;
@@ -983,8 +1044,20 @@ impl Tally {
                 }
             }
             Command::EndTurn => {
-                // Every town of a territory with a capital is fed or reported unfed; covers do
-                // not change at `EndTurn`.
+                // Every town of a territory with a capital is fed or reported unfed; towns do
+                // not change at `EndTurn` (forests grow only on bare land).
+                self.forests_grown += events
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            Event::CoverChanged {
+                                to: Cover::Forest,
+                                ..
+                            }
+                        )
+                    })
+                    .count() as u32;
                 let towns: u32 = territories(before, board)
                     .iter()
                     .filter(|t| t.owner == before.current && t.capital.is_some())
@@ -1082,7 +1155,7 @@ fn play(setup: &Setup, steps: &[Step]) -> Result<Tally, TestCaseError> {
                 if unsettles_capitals(&before, &board, cmd) {
                     settled = false;
                 }
-                let mut broken = check_step(&before, &state, cmd, &events);
+                let mut broken = check_step(&before, &state, &board, cmd, &events);
                 broken.extend(check_state(&state, &board, settled));
                 prop_assert!(
                     broken.is_empty(),
@@ -1186,6 +1259,7 @@ fn r_stat_02_fixed_games_reach_every_rule() {
         ("starved", total.starved, 40),
         ("towns_fed", total.towns_fed, 300),
         ("towns_unfed", total.towns_unfed, 300),
+        ("forests_grown", total.forests_grown, 15),
         ("won_by_capitals", total.won_by_capitals, 1),
         ("won_by_majority", total.won_by_majority, 4),
         ("after_the_end", total.after_the_end, 300),
@@ -1310,7 +1384,7 @@ fn check_step_reports_each_broken_invariant_under_its_rule() {
     let mut after = start.clone();
     let events = apply(&mut after, &board, recruit).unwrap();
     assert_eq!(
-        check_step(&start, &after, recruit, &events),
+        check_step(&start, &after, &board, recruit, &events),
         Vec::<String>::new()
     );
 
@@ -1319,7 +1393,8 @@ fn check_step_reports_each_broken_invariant_under_its_rule() {
     };
     let unreported_unit = without(|e| matches!(e, Event::UnitCreated { .. }));
     let unreported_cost = without(|e| matches!(e, Event::TreasuryChanged { .. }));
-    let report = |after: &GameState, events: &[Event]| check_step(&start, after, recruit, events);
+    let report =
+        |after: &GameState, events: &[Event]| check_step(&start, after, &board, recruit, events);
     let has = |report: Vec<String>, expected: &str| {
         assert!(
             report.iter().any(|m| m.starts_with(expected)),
@@ -1369,7 +1444,7 @@ fn check_step_reports_each_broken_invariant_under_its_rule() {
     let mut ended = start.clone();
     let events = apply(&mut ended, &board, Command::EndTurn).unwrap();
     assert_eq!(
-        check_step(&start, &ended, Command::EndTurn, &events),
+        check_step(&start, &ended, &board, Command::EndTurn, &events),
         Vec::<String>::new()
     );
     let silent: Vec<Event> = events
@@ -1378,26 +1453,50 @@ fn check_step_reports_each_broken_invariant_under_its_rule() {
         .filter(|e| !matches!(e, Event::TurnStarted { .. }))
         .collect();
     has(
-        check_step(&start, &ended, Command::EndTurn, &silent),
+        check_step(&start, &ended, &board, Command::EndTurn, &silent),
         "[R-TURN-02] EndTurn must end with exactly one TurnStarted",
     );
     let mut won = ended.clone();
     won.winner = Some(Faction::Red);
     has(
-        check_step(&start, &won, Command::EndTurn, &events),
+        check_step(&start, &won, &board, Command::EndTurn, &events),
         "[R-VIC] a won EndTurn must end with exactly one Victory",
     );
     // Red owns 4 of the 7 tiles, under the default 60 %.
     let mut streak = ended.clone();
     streak.majority_streak.insert(Faction::Red, 1);
     has(
-        check_step(&start, &streak, Command::EndTurn, &events),
+        check_step(&start, &streak, &board, Command::EndTurn, &events),
         "[R-VIC-02] Red's EndTurn moved the streak of Red from None to Some(1) (mover holds the majority: false)",
+    );
+    // R-FOR-03: Red's EndTurn does not complete the round, so no cover may change; and when a
+    // round does complete, a forest grows only next to an old one, never on a field.
+    let mut grew = ended.clone();
+    grew.tiles[1].cover = Cover::Forest;
+    has(
+        check_step(&start, &grew, &board, Command::EndTurn, &events),
+        "[R-FOR-03] EndTurn turned #1 from None into Forest (round completed: false)",
+    );
+    let mut round = start.clone();
+    round.current = Faction::Yellow;
+    round.tiles[3].cover = Cover::Forest;
+    round.tiles[2].cover = Cover::Field;
+    let mut rounded = round.clone();
+    let round_events = apply(&mut rounded, &board, Command::EndTurn).unwrap();
+    assert_eq!(
+        check_step(&round, &rounded, &board, Command::EndTurn, &round_events),
+        Vec::<String>::new()
+    );
+    let mut on_field = rounded.clone();
+    on_field.tiles[2].cover = Cover::Forest;
+    has(
+        check_step(&round, &on_field, &board, Command::EndTurn, &round_events),
+        "[R-FOR-03] EndTurn turned #2 from Field into Forest (round completed: true)",
     );
     let mut stuck = ended.clone();
     stuck.current = Faction::Red;
     has(
-        check_step(&start, &stuck, Command::EndTurn, &events),
+        check_step(&start, &stuck, &board, Command::EndTurn, &events),
         "[R-TURN-01] after Red ends its turn Red moves, not Yellow",
     );
 }
