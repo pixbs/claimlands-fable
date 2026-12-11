@@ -4,6 +4,14 @@
 //! the command it stands for is in [`legal_commands`] (undo: [`Session::can_undo`]), and the price
 //! it shows is [`price`]. A press comes back as a [`GameAction`], which [`command`] maps to the
 //! same command, so what a button promised is what it does.
+//!
+//! The planet's half of the input is here too. [`Game::tap`] selects a tile; on a unit of the
+//! human's that can still move it also yields the unit's range, [`Game::reach`], which is exactly
+//! the destinations of its legal `MoveUnit`s, and a tap on one of those moves it there. Keys go
+//! through [`Game::act`] like the buttons. Nothing the human does reaches the session by another
+//! path, so no command outside `legal_commands` is ever applied for the human.
+
+use std::collections::BTreeSet;
 
 use cl_level::Level;
 use cl_model::{Faction, TileId, hex_rgb};
@@ -38,6 +46,9 @@ pub enum Played {
 pub struct Game {
     session: Session,
     selected: Option<TileId>,
+    /// Where the unit on the selected tile can move now: the destinations of its legal
+    /// `MoveUnit`s, empty when no unit of the human's on turn stands there or it has acted.
+    reach: BTreeSet<TileId>,
     /// `legal_commands` of the current state, empty while the computer plays: worked out once per
     /// change of the match, not once per selection.
     legal: Vec<Command>,
@@ -58,6 +69,7 @@ impl Game {
         Self {
             session,
             selected: None,
+            reach: BTreeSet::new(),
             legal,
             view,
         }
@@ -73,11 +85,48 @@ impl Game {
         self.selected
     }
 
+    /// The range of the unit on the selected tile: where a tap moves it. The range preview draws
+    /// these.
+    pub fn reach(&self) -> &BTreeSet<TileId> {
+        &self.reach
+    }
+
     /// Selects `tile`, or nothing; an id beyond the board selects nothing.
     pub fn select(&mut self, tile: Option<TileId>) {
         let tiles = self.session.state().tiles.len();
         self.selected = tile.filter(|t| t.index() < tiles);
+        self.reach = reach_of(&self.legal, self.selected);
         self.view = derive(&self.session, self.selected, &self.legal);
+    }
+
+    /// A tap on the planet: on `tile`, or on space for `None`.
+    ///
+    /// A tap on a tile of [`Game::reach`] moves the selected unit there (R-UNIT-04) and selects
+    /// the tile it lands on. A tap on the selected tile, or on space, clears the selection. Any
+    /// other tap selects the tile tapped. Returns what was played, if anything.
+    pub fn tap(&mut self, tile: Option<TileId>) -> Option<Played> {
+        match (self.selected, tile) {
+            (Some(from), Some(to)) if self.reach.contains(&to) => {
+                let cmd = Command::MoveUnit { from, to };
+                // The range is drawn from `legal`, so this holds; it is checked again because
+                // nothing reaches the session for the human without passing this gate.
+                if !self.legal.contains(&cmd) {
+                    return None;
+                }
+                let events = self.session.apply(cmd).ok()?;
+                self.selected = Some(to);
+                self.refresh();
+                Some(Played::Command(cmd, events))
+            }
+            (Some(selected), Some(t)) if selected == t => {
+                self.select(None);
+                None
+            }
+            _ => {
+                self.select(tile);
+                None
+            }
+        }
     }
 
     /// What the game HUD shows.
@@ -92,7 +141,16 @@ impl Game {
             return None;
         }
         let played = match action {
-            GameAction::Undo => self.session.undo().map(Played::Undo),
+            GameAction::Undo => {
+                let undone = self.session.undo();
+                // A unit whose move is taken back stays selected, where it went back to.
+                if let Some(Command::MoveUnit { from, to }) = undone
+                    && self.selected == Some(to)
+                {
+                    self.selected = Some(from);
+                }
+                undone.map(Played::Undo)
+            }
             _ => {
                 let cmd = command(action, self.selected)?;
                 self.session
@@ -115,8 +173,20 @@ impl Game {
 
     fn refresh(&mut self) {
         self.legal = legal_for(&self.session);
+        self.reach = reach_of(&self.legal, self.selected);
         self.view = derive(&self.session, self.selected, &self.legal);
     }
+}
+
+/// The destinations of the legal moves of the unit on `selected`.
+fn reach_of(legal: &[Command], selected: Option<TileId>) -> BTreeSet<TileId> {
+    legal
+        .iter()
+        .filter_map(|c| match *c {
+            Command::MoveUnit { from, to } if Some(from) == selected => Some(to),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether the faction on turn is played at this screen.
@@ -461,7 +531,7 @@ mod tests {
                     check(&game, Some(TileId(t as u32)));
                 }
                 // Play on: a random legal command through a button when one stands for it,
-                // otherwise straight into the session (moves are not the HUD's).
+                // otherwise (a move) by tapping the unit and then its destination.
                 let legal = legal_for(game.session());
                 let pick = legal[(rng.next_f64() * legal.len() as f64) as usize];
                 let button = GameAction::ALL.into_iter().find(|&a| {
@@ -473,8 +543,12 @@ mod tests {
                         assert!(game.act(a).is_some(), "{a:?} for {pick:?}");
                     }
                     None => {
-                        game.session.apply(pick).unwrap();
-                        game.refresh();
+                        let Command::MoveUnit { from, to } = pick else {
+                            unreachable!("every other command has a button")
+                        };
+                        game.select(Some(from));
+                        assert!(game.reach().contains(&to), "{pick:?} is in the range");
+                        assert!(game.tap(Some(to)).is_some(), "{pick:?}");
                     }
                 }
             }

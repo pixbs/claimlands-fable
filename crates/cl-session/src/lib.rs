@@ -319,6 +319,8 @@ mod tests {
         let mut s = tiny();
         s.apply(Command::BuildField { at: TileId(1) }).unwrap();
         s.apply(Command::EndTurn).unwrap();
+        // The turn is over: its commands can no longer be taken back.
+        assert!(!s.can_undo());
         assert_eq!(
             s.current_player(),
             PlayerKind::Ai(Profile {
