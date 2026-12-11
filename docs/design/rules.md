@@ -9,7 +9,7 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 | Id | Rule | Status |
 |---|---|---|
 | R-TURN-01 | Turn order is Red, Yellow, Green, Blue among factions that still own a capital. | done |
-| R-TURN-02 | `EndTurn` pays the ending faction's income (R-ECO), then applies upkeep (R-UNIT-02/03), town feeding (R-ECO-04), forest growth (R-FOR-03) and the victory check (R-VIC), then passes the turn; a full round increments the turn counter. | income and town feeding done, rest open |
+| R-TURN-02 | `EndTurn` pays the ending faction's income (R-ECO), then applies upkeep (R-UNIT-02/03), town feeding (R-ECO-04), forest growth (R-FOR-03) and the victory check (R-VIC), then passes the turn; a full round increments the turn counter. The economy stages run per territory of the ending faction; a territory without a capital has no treasury and skips them. | income, upkeep and town feeding done, rest open; decided (capital-less territories skip) |
 | R-TURN-03 | Any command of the current turn can be undone until `EndTurn`; undo replays from the turn start (`cl-session`). | done |
 | R-TURN-04 | The camera of a watching human follows the acting faction's moves. | open (app) |
 
@@ -21,7 +21,7 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 | R-ECO-02 | Capital: +1 wheat, +1 gold per turn. | done |
 | R-ECO-03 | Field: +2 wheat per turn. | done |
 | R-ECO-04 | Town: +2 gold, −3 wheat per turn. Towns are fed whole, in tile-id order, after units, until the wheat runs out; an unfed town yields no gold. Example: 3 towns and 7 wheat → 2 towns fed, 4 gold, 6 wheat eaten. Town gold counts towards all-time gold (R-STAT-01); each unfed town is reported as `Event::TownUnfed`. | done |
-| R-ECO-05 | Wheat feeds units before towns. | open |
+| R-ECO-05 | Wheat feeds units before towns. | done (upkeep runs before town feeding) |
 | R-ECO-06 | Forest: nothing. | done (no income branch) |
 
 ## Building (within the acting faction's territory, paid by that territory)
@@ -45,8 +45,8 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 | Id | Rule | Status |
 |---|---|---|
 | R-UNIT-01 | Recruit a pawn on an owned land tile without a unit: 1 gold + 1 per unit already in the territory (any kind). | done |
-| R-UNIT-02 | Upkeep per turn: pawn 1 wheat; warrior 2 wheat; knight 2 wheat + 1 gold. | open |
-| R-UNIT-03 | When a territory cannot pay upkeep, units die until it can: knights first, then warriors, then pawns; oldest first within a kind. | open, decided (order) |
+| R-UNIT-02 | Upkeep per turn, paid by the ending faction's territories after income: pawn 1 wheat; warrior 2 wheat; knight 2 wheat + 1 gold. | done |
+| R-UNIT-03 | When a territory cannot pay upkeep, units die until it can: knights first, then warriors, then pawns; oldest first within a kind, lower tile id first among units born on the same turn. Each death counts as a loss (R-STAT-01). Example: knight, two warriors and a pawn eat 7 wheat and 1 gold; with 4 wheat the knight and the older warrior die and 3 wheat is paid. | done, decided (order, tie by tile id) |
 | R-UNIT-04 | One move per turn: up to 4 steps through the unit's own territory plus 1 step into any other tile, which becomes owned. A unit cannot end on a tile with another unit. Every tile between start and destination belongs to the unit's faction; units on the way do not block. An own destination is at most 4 steps away, a claimed one at most 5. An upgrade uses the move (R-UNIT-08). `reachable(state, board, from)` lists the legal destinations with their step counts. | done, decided (pass through own units) |
 | R-UNIT-05 | A pawn may enter empty, forest and field tiles only. The restriction applies outside the unit's territory; inside it, any unit may end on any land tile without a unit (towns and the capital included), as a recruit may (R-UNIT-01). | done, decided (own tiles unrestricted) |
 | R-UNIT-06 | A warrior may also enter enemy towns and capitals and take enemy pawns; never a warrior or knight, never a tile with an allied unit. There are no alliances: "allied" means the mover's own faction, and an enemy town is any town outside the mover's territory, owned by another faction or by nobody (as in R-BLD-03). A taken unit dies (`Event::UnitDied { cause: Captured }`, reported before the `UnitMoved` of the taker) and counts for R-STAT-01; the taker then claims the tile as any mover does (R-UNIT-10, R-BLD-03). A unit on a town is taken and the town razed in the same move. | done (capitals: R-CAP-01 open), decided (allies, event order) |
@@ -71,7 +71,7 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 |---|---|---|
 | R-VIC-01 | A faction wins when no rival owns a capital. | open |
 | R-VIC-02 | A faction wins when it has owned at least `percent` of the land for `turns` consecutive own turns (level default 60 %, 3 turns). | open, decided (defaults) |
-| R-STAT-01 | Track turns, units killed and lost per faction, all-time gold per faction; the victory screen shows them. A taken unit counts once as killed for the taker's faction and once as lost for its own. | partially done (gold, turns, captures; starvation losses open) |
+| R-STAT-01 | Track turns, units killed and lost per faction, all-time gold per faction; the victory screen shows them. A taken unit counts once as killed for the taker's faction and once as lost for its own. | partially done (gold, turns, captures, starvation losses) |
 | R-STAT-02 | A match is a level string plus its command log; replaying it reproduces the final state without AI. | done |
 
 ## Availability indicators
