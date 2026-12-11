@@ -68,7 +68,7 @@ pub struct Rebuilt {
 }
 
 /// The decided unit look (docs/design/visuals.md, #34): pawn A and the four faction tints.
-fn look() -> UnitLook {
+pub(crate) fn look() -> UnitLook {
     UnitLook::default()
 }
 

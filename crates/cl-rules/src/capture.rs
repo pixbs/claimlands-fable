@@ -13,7 +13,7 @@ use crate::state::{GameState, Unit};
 
 /// R-UNIT-06 and R-UNIT-07: whether a unit of kind `attacker` may take an enemy unit of kind
 /// `defender`. A pawn takes nothing, a warrior takes pawns, a knight takes any unit.
-pub(crate) const fn takes_unit(attacker: UnitKind, defender: UnitKind) -> bool {
+pub const fn takes_unit(attacker: UnitKind, defender: UnitKind) -> bool {
     match attacker {
         UnitKind::Pawn => false,
         UnitKind::Warrior => matches!(defender, UnitKind::Pawn),
@@ -23,7 +23,7 @@ pub(crate) const fn takes_unit(attacker: UnitKind, defender: UnitKind) -> bool {
 
 /// R-UNIT-05 and R-UNIT-06: whether a unit of kind `kind` may enter a town or capital outside its
 /// own territory. A pawn may not; a warrior may, and a knight may whatever a warrior may.
-pub(crate) const fn enters_buildings(kind: UnitKind) -> bool {
+pub const fn enters_buildings(kind: UnitKind) -> bool {
     !matches!(kind, UnitKind::Pawn)
 }
 

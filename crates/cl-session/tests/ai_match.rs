@@ -1,5 +1,5 @@
-//! Whole matches between tier-1 AI players on random levels: every command is legal, every AI turn
-//! ends, and a match is a pure function of its level.
+//! Whole matches between AI players of tiers 1 to 3 on random levels: every command is legal, every
+//! AI turn ends, and a match is a pure function of its level.
 #![allow(clippy::pedantic)]
 
 use cl_ai::{Policy, Profile, policy_for};
@@ -20,8 +20,8 @@ const RED: Profile = Profile {
 };
 
 /// A generated planet with one capital per faction on a land tile, its free land neighbours as
-/// territory and a pawn on the first of them. Red is human; the others are tier-1 or higher AIs
-/// with the given hostilities. `None` when the planet has too little land.
+/// territory and a pawn on the first of them. Red is human; the others are AIs with the given
+/// hostilities, of tier `1 + hostility % 3`. `None` when the planet has too little land.
 fn level(
     frequency: u8,
     seed: u32,
@@ -178,6 +178,28 @@ proptest! {
             live.apply(cmd).unwrap();
         }
         prop_assert_eq!(replayed.state(), live.state());
+    }
+
+    #[test]
+    fn tier_2_matches_are_legal_end_every_turn_and_replay(
+        frequency in 2u8..=4,
+        seed in 1u32..,
+        players in 2u8..=4,
+        picks in prop::collection::vec(any::<usize>(), 4),
+        hostility in prop::collection::vec(0u8..=100, 4),
+    ) {
+        let level = level(frequency, seed, players, &picks, &hostility);
+        prop_assume!(level.is_some());
+        let mut level = level.unwrap();
+        for ai in &mut level.ai {
+            ai.intelligence = 2;
+        }
+
+        let by_hand = play_by_hand(&level);
+        prop_assert_eq!(&play_with_play_ai(&level), &by_hand);
+        // R-STAT-02: the recording alone, without any AI, reproduces the match.
+        let replayed = Session::replay(&by_hand).unwrap();
+        prop_assert_eq!(replayed.recording(), by_hand);
     }
 }
 

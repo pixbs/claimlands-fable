@@ -33,11 +33,13 @@ no desktop binary. Local runs use the web build.
 | `victory` | `victory_info(&GameState)`, the screen's pure view model (every `Stats` field destructured, so a new one fails to compile until shown); `decides(&events)`; `scripted_victory()`, a real R-VIC-01 win on `SCRIPTED_LEVEL`; `asks_for_scripted_victory(query)` | new |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
-| `Viewer` | Replay viewer glue (opened from the debug panels' `REPLAY` toggle): `ReplayAction`s to `cl_session::Replay`, the `ReplayInfo` readout, autoplay on the frame clock, and each move of the replay handed to the scene once. A loaded or pasted text goes into the panel's buffer with its command count when it parses and its turn count (`Replay::turns`) when it replays, for the summary of a recording too long to edit (#146) | done |
-| Replay scene update | A move of the replay goes through `Dirty::between` and `Planet::update` on the world built for its size, so a step either way rebuilds only what it touched; a recording on another seed replaces that size's world and is shown, as "New continents" does | done |
-| `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
+| `Viewer` | Replay viewer glue (opened from the debug panels' `REPLAY` toggle): `ReplayAction`s to `cl_session::Replay`, the `ReplayInfo` readout, autoplay on the frame clock, and each move of the replay handed to the scene once; `Viewer::take_played` gives the events of a change autoplay played. A loaded or pasted text goes into the panel's buffer with its command count when it parses and its turn count (`Replay::turns`) when it replays, for the summary of a recording too long to edit (#146) | done |
+| Replay scene update | A move of the replay goes through `Dirty::between` and `Planet::update` on the world built for its size, so a step either way rebuilds only what it touched; what autoplay plays is animated (`Planet::animate`), every control jumps; a recording on another seed replaces that size's world and is shown, as "New continents" does | done |
+| `sample::recording()` | The SAMPLE match: Red and Yellow building, recruiting and walking a unit out each turn on the opening planet, scripted while the AI tiers are passive | done |
 | Clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
-| `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
+| `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc, Window}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point; `Follow::watch` returns, per event, the `Window` in which the camera shows it | ported |
+| Match animation | Every command played in a match and every computer turn reaches the scene through `Planet::animate`: the world moves to the session's snapshot at once and the units the events touched are animated on the way there, in step with the camera follow; an undo jumps | new |
+| `motion::{Motion, Player, Frame, Shown, Spot, stand}`, `Planet::animate`, `Planet::set_motion`, `Planet::finish_motion`, `Planet::animating` | Units in motion (`docs/design/visuals.md`, *Units in motion*): a timeline planned from rule events (walk along `cl_rules::move_path`, recruit drop, upgrade hop, death sink, a taken unit going down under its taker), posed every frame into one reused mesh beside the static units, which leave the actors' tiles out; stars ride with their unit | new |
 | `World::rings`, `Planet::set_marks` | The selection ring and the range preview, one line list each | game |
 | `camera::planet_ray` | The tap's ray: from the camera's eye through the tapped point, carried into the planet's frame by the inverse of its orientation | ported |
 | Menu wiring | `cl_ui::Menu` drawn every frame, the HUD and the replay window only on `Screen::Game`; `App::start_level`, the one way a match starts, parses and starts a `LevelChoice` through `cl-level`/`cl-session` (`start.rs`), and the session's world replaces the cached world of its size; a replay on screen is closed first. While a menu is open the replay viewer counts as closed | done |
@@ -181,15 +183,28 @@ the replay viewer or its world on screen), then brings the planet up to date and
   does and owns the orientation only while it plays: the human's own moves never feed it, a press
   on the planet interrupts it, and its last frame lands exactly on the last stop. Its total time
   per faction's turn is bounded by `TURN_BUDGET_MS`. It plans on the board of the planet on screen.
-  The match drives `App::watch`: every order and every opponent turn hands it their events, and the
-  human's next turn is held while `App::following` is true, so a turn that ends mid-glide does not
-  hand the planet over mid-glide.
+  The match drives it through `App::play_game`, which also animates the units: every order and
+  every opponent turn hands it their events, and the human's next turn is held while
+  `App::following` is true, so a turn that ends mid-glide does not hand the planet over mid-glide.
 - Every human command goes through `Game::tap` or `Game::act`, which apply a command only when it
   is in `cl_rules::legal_commands` for the state at hand; the range preview is exactly the selected
   unit's legal `MoveUnit` destinations. An input that plays nothing changes nothing.
 - An opponent's turn is played only while the camera is not following, and the human's orders are
   held while it is, so a turn never starts mid-glide. A press on the planet still stops the follow
   at once (R-TURN-04), so a tap is never held.
+- Units in motion (`motion.rs`) are presentation only. The snapshot, the cover, the territory and
+  the stars move to the new state the moment a change is shown; a `Motion` only redraws the figures
+  of the units its events touched, from where they stood, while the static unit mesh
+  (`cl_scenery::build_units_except`) leaves their resting tiles out. The plan is a pure function of
+  the snapshot before, the snapshot after, the board, the events and the follow's windows; the
+  timeline starts on the first frame that poses it, on the shown clock, and never reaches the game
+  state. Any other change of the world (an edit, an undo, a replay seek, closing the replay, a new
+  world, a size switch) shows the end at once; so does a new animated change, which finishes the
+  running one first, and reduced motion, at once or the moment it is switched on. A turn the camera follows plays each act
+  inside the window the camera shows its tile in, so the turn's animation ends with the follow's
+  budget. Posing allocates nothing once the meshes have grown: the actor mesh is rewritten in place
+  while its vertex count holds and uploaded anew only when a figure appears, goes or changes rank;
+  the star mesh likewise when a star is left out or comes back.
 - A frame is two passes into one target: the backdrop clears the colour and writes no depth, then
   the depth clear starts the planet, so nothing behind the planet can ever occlude it.
 - The halo belongs to the planet's pass rather than to the backdrop's: the trackball never reaches
@@ -203,12 +218,24 @@ the campaign is refused, a valid pasted string starts, and an invalid one yields
 message without the session's prefix. The paste shortcut is unit tested for Ctrl, Cmd, the Paste
 key, a non-Latin layout and the combinations that must not paste.
 The replay glue (`viewer.rs`) is unit tested without a GPU: loading and its errors, every control,
-autoplay on frame times, that each move is handed to the scene once, the clipboard round trip
-through the paste slot, and the summary each load leaves in the panel. The sample match is tested
-to replay and to build for both sides. `tests/replay_text.rs` pastes the longest recording at the
-cap through the viewer and times the replay panel's frames against a 4 ms budget, and re-measures
-the editable box at its limit; it runs only in release
+autoplay on frame times, that each move is handed to the scene once, that autoplay hands the scene
+the rules' own events and every control jumps, the clipboard round trip through the paste slot, and
+the summary each load leaves in the panel. The sample match is tested to replay and to build,
+recruit and move for both sides. `tests/replay_text.rs` pastes the longest recording at the cap
+through the viewer and times the replay panel's frames against a 4 ms budget, and re-measures the
+editable box at its limit; it runs only in release
 (`cargo test --release -p cl-app --test replay_text -- --nocapture`).
+The animation timeline (`motion.rs`) is unit tested on real rule events without a GPU: a move walks
+the rules' path tile by tile and never between tiles off it, every height is whole pixels and never
+below the floor of the tile under the figure, the posed mesh equals `build_units` of the snapshot
+before at the start and after at the end and is the same figure moved a whole number of pixels
+mid-step, a taken unit stands until the taker arrives and then sinks (in a batch of several
+commands, the taker waits for its victim to arrive first), the recruit drop and the
+upgrade hop with its change of rank at the top, a move and a starvation chained, followed acts
+inside their windows and shrunk to fit (`r_turn_04_*`), a path the territory does not allow jumping
+instead of cutting across, stars riding with their unit and hidden before a recruit drops in, a new
+command finishing the running animation, reduced motion, and that the same events give the same
+motion.
 The camera follow is unit tested (`r_turn_04_*`): which events are followed and which are not, that
 `aim` lands every tile of a sphere on the sub-camera point along the shortest arc, the antipodal
 and zero-length cases, that a glide stays on one great circle, the pause, reduced motion, the turn
