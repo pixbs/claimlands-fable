@@ -35,7 +35,15 @@ no desktop binary. Local runs use the web build.
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
 - Edits, taps and HUD actions are applied inside a redraw, where the GPU is at hand, so a frame
   never shows a world half rebuilt. The slider's size change therefore lands at most once a frame,
-  as the prototype's `requestAnimationFrame` throttle has it.
+  as the prototype's `requestAnimationFrame` throttle has it. A tap that follows a click on the HUD
+  is applied after that frame's HUD actions, so `Claim` then a tile claims the tile.
+- Whether a press or release belongs to the HUD or the planet is hit-tested at the event's own
+  position against the HUD's last layout (`cl_ui::covers`), not taken from egui-winit, whose answer
+  uses egui's pointer from the last pass: a touch on a button has no hover before it and would
+  otherwise also tap the tile under the button.
+- The background prewarm builds one size a frame only while no pointer is held, as the
+  prototype's `requestIdleCallback` does; a build at the largest sizes takes a few hundred
+  milliseconds.
 - "New continents" draws its seeds from a `Mulberry32` stream seeded with the opening world's seed
   rather than from `Math.random()`, so the rerolls of a session replay.
 - The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the surf steps and a
@@ -57,7 +65,9 @@ no desktop binary. Local runs use the web build.
 The world's edits are unit tested against the prototype's rules (sea is never claimed or covered,
 sinking releases claim and cover, laying the same cover lifts it, the clears), and an edited world
 is compared field by field with one built from scratch from the same snapshot. Picking is tested by
-rays through every tile centre, misses, back faces and a cliff face. The camera and trackball are unit tested: the zoom range and its wheel and pinch ratios, the basis
+a ray through every tile, misses, back faces and a cliff face; tap detection, the order of taps
+against HUD input, the prewarm order and the reroll seeds are unit tested too. The camera and
+trackball are unit tested: the zoom range and its wheel and pinch ratios, the basis
 `spinBy` reads out of the camera, that the planet stays inside the depth range across the whole zoom
 range, and that a flick decays to a stop without the orientation drifting off unit length. The rest
 is reviewed on the preview against `/reference/`. Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI; behaviour is
