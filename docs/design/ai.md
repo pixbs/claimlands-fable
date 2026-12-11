@@ -43,7 +43,7 @@ terms at weight `hostility`, all integers (`cl_ai::weights`, ten points to a gol
 
 | Term | Points | Why |
 |---|---|---|
-| Treasury gold | 10 per gold up to a reserve of 10 per territory, 2 per gold beyond | Gold has to be spent to matter; with gold at full price beyond the reserve, tier 2 hoarded hundreds and won 28 of 50 instead of 46 |
+| Treasury gold | 10 per gold up to a reserve of 10 per territory, 2 per gold beyond | Gold has to be spent to matter; with gold at full price beyond the reserve tier 2 hoards it (won 45 of 50 instead of 48) |
 | Projected gold income | 80 per gold a turn (8 turns of it) | Capital, fed towns, less knight upkeep, forecast as `EndTurn` would pay it (R-ECO, R-UNIT-02) |
 | Projected wheat surplus | 20 per wheat a turn | Wheat becomes gold only through towns that also cost gold; the forecast already counts the towns it feeds |
 | Projected wheat shortfall | 80 per wheat a turn | The store drains and units or towns go hungry later: no town or unit the land cannot feed for good |
@@ -51,9 +51,9 @@ terms at weight `hostility`, all integers (`cl_ai::weights`, ten points to a gol
 | Upkeep the next turn end would lack | 100 per wheat or gold | R-UNIT-03 starves units then: above any unit's value for a turn |
 | Land owned | 20 per tile | Each tile counts towards the land majority (R-VIC-02), on top of its wheat |
 | Units | pawn 80, warrior 160, knight 280 | A pawn is two turns of the claims it makes; each rank adds what it newly takes (R-UNIT-06, R-UNIT-07); tuned on the strength test |
-| Unit a rival can take next turn | minus half its value | The rival may or may not take it; without this term tier 2 won 38 of 50 |
+| Unit a rival can take next turn | minus half its value | The rival may or may not take it; without this term tier 2 won 43 of 50 |
 | Capital a rival warrior or knight can enter next turn | minus 150 plus the gold share R-CAP-01 hands over | A warrior or knight on the capital keeps a warrior out |
-| Idle unit | minus 10 per step beyond the 4 that reach a tile it could claim next turn | Walks units from the interior to the border; without it tier 2 won 36 of 50 |
+| Idle unit | minus 10 per step beyond the 4 that reach a tile it could claim next turn | Walks units from the interior to the border; without it tier 2 won 45 of 50 |
 | Rivals: land, units, treasury gold | as the own terms | What a capture takes from a rival is worth what it adds to the attacker |
 | Rivals: capitals | 300 per capital a rival owns | Eliminating a rival (its last territory dissolves, R-CAP-02) leads to R-VIC-01; a capture that only moves a capital changes nothing here |
 
@@ -75,28 +75,32 @@ of equal value, so one per class is applied. Property tests compare both shortcu
 command from scratch.
 
 Strength: against tier 1 on Salt Marsh (both at hostility 50, each tier on each seat in half the
-matches, 80 rounds at most) tier 2 wins 46 of 50 matches and loses none; the other four were
-undecided after 80 rounds (`cl-session/tests/ai_strength.rs`, which requires 40). The capital and wheat-shortfall terms
-make no difference against tier 1, which seldom threatens a capital; constructed positions test them.
+matches, 80 rounds at most) tier 2 wins 48 of 50 matches and loses one; the other was undecided
+after 80 rounds (`cl-session/tests/ai_strength.rs`, which requires 40). The win counts in the table
+come from the same test with one term removed. Without the wheat shortfall it wins 45; without the
+capital term it wins 49, as tier 1 seldom threatens a capital. Constructed positions test both.
 
 ### Budget
 
-A whole tier-2 turn on Last Stand (frequency 8, 642 tiles, four factions) takes at most 50 ms in the
-web build, so playing it on the main thread stalls the view for at most three frames. Release builds
-with forest growth (R-FOR-03), `wasm32` measured under Node over repeated runs:
+A whole tier-2 turn on Last Stand (frequency 8, 642 tiles, four factions) should take at most 50 ms
+in the web build, so playing it on the main thread stalls the view for at most three frames. Release
+builds with forest growth (R-FOR-03) and territory split and merge (R-CAP-02..05), `wasm32` measured
+under Node, over repeated runs:
 
 | Match on Last Stand | Slowest turn, native | Slowest turn, `wasm32` |
 |---|---|---|
-| Tier 2 on every seat at the level's hostility (136 turns) | 9 ms (mean 2 ms) | 10–16 ms |
-| Tier 2 against three tier-1 players, hostility 0, four seeds | 20 ms | 19–25 ms |
-| The same at hostility 50 and 100 | 12 ms | 13 ms |
+| Tier 2 on every seat at the level's hostility (40 rounds) | 16–18 ms | 20–24 ms |
+| Tier 2 against three tier-1 players, hostility 0, four seeds | 31–37 ms | 39–41 ms |
+| The same at hostility 50 | 46–50 ms | 58–60 ms |
+| The same at hostility 100 | 12–14 ms | 17–18 ms |
 
-Hostility 0 is the slowest case: it never attacks, so rival units survive while tier 2 claims along a
-long border. Most of a turn is spent in `cl_rules::apply` and `cl_rules::legal_commands` on copies of
-the state and in rebuilding the model per destination; before the model was shared per destination
-that case took up to 44 ms in `wasm32`. The most commands any measured turn issued was 26, below the
-cap of 64. Re-measure the first row with `cargo test --release -p cl-session --test ai_strength --
---ignored --nocapture`.
+The campaign plays Last Stand at tier 3 and hostility 90, inside the budget. Tier 2 at hostility 50
+against tier-1 players exceeds it by about a fifth: it claims along a long border while rival units
+survive, and every claim it considers runs R-CAP-02..05 in `cl_rules::apply`, which with
+`cl_rules::legal_commands` takes two thirds of the turn (#149 makes them cheaper). Sharing the model
+per destination halved the slowest turn before territory split and merge landed. The most commands
+any measured turn issued was 29, below the cap of 64. Re-measure the first row with `cargo test
+--release -p cl-session --test ai_strength -- --ignored --nocapture`.
 
 ## Hostility
 
