@@ -1,4 +1,5 @@
-//! Unit movement and claiming: R-UNIT-04, R-UNIT-05, R-UNIT-10, R-FOR-02, R-BLD-03.
+//! Unit movement and claiming: R-UNIT-04, R-UNIT-05, R-UNIT-10, R-FOR-02, R-BLD-03; entering an
+//! enemy capital hands over to R-CAP-01 (`crate::capital`).
 //!
 //! One search serves both the UI and `apply`: [`reachable`] lists exactly the destinations for
 //! which `apply` accepts `Command::MoveUnit`, so highlighting, legal-command enumeration and the
@@ -9,6 +10,7 @@ use std::collections::VecDeque;
 use cl_model::{Board, Cover, TileId, UnitKind};
 
 use crate::apply::check_tile;
+use crate::capital::capture_capital;
 use crate::command::{Event, RuleError};
 use crate::constants::{MOVE_RANGE_CLAIM, MOVE_RANGE_OWN};
 use crate::state::{GameState, Unit};
@@ -40,8 +42,8 @@ pub fn reachable(state: &GameState, board: &dyn Board, from: TileId) -> Vec<(Til
 }
 
 /// R-UNIT-04 and R-UNIT-10: moves the unit on `from` to `to`, claims `to`, clears a forest
-/// (R-FOR-02) and destroys a foreign field or town (R-BLD-03). Every check runs before the
-/// first write.
+/// (R-FOR-02), destroys a foreign field or town (R-BLD-03) and captures a foreign capital
+/// (R-CAP-01, R-CAP-02). Every check runs before the first write.
 pub(crate) fn move_unit(
     state: &mut GameState,
     board: &dyn Board,
@@ -63,7 +65,8 @@ pub(crate) fn move_unit(
         acted: true,
         ..unit
     });
-    let foreign = tile.owner != Some(unit.owner);
+    let previous_owner = tile.owner;
+    let foreign = previous_owner != Some(unit.owner);
     if foreign {
         events.push(Event::OwnerChanged {
             tile: to,
@@ -84,6 +87,9 @@ pub(crate) fn move_unit(
             to: Cover::None,
         });
         tile.cover = Cover::None;
+    }
+    if foreign && tile.cover == Cover::Capital {
+        events.extend(capture_capital(state, board, to, previous_owner));
     }
     Ok(events)
 }

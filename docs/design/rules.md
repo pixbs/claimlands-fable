@@ -53,14 +53,14 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 | R-UNIT-07 | A knight may take any enemy unit. | open |
 | R-UNIT-08 | Upgrade pawn → warrior: 1 gold + 1 per warrior or knight in the territory; needs and consumes the unit's move. | done |
 | R-UNIT-09 | Upgrade warrior → knight: 2 gold + 2 per knight in the territory; needs and consumes the move. | done |
-| R-UNIT-10 | Entering a tile claims it for the unit's owner (R-BLD-03, R-FOR-02, R-CAP-01 apply). | done (R-CAP-01 open) |
+| R-UNIT-10 | Entering a tile claims it for the unit's owner (R-BLD-03, R-FOR-02, R-CAP-01 apply). | done (capitals reachable once R-UNIT-06 lands) |
 
 ## Capitals and territories
 
 | Id | Rule | Status |
 |---|---|---|
-| R-CAP-01 | An enemy unit entering a capital turns it into an empty tile; the attacker's territory receives 25 % of its gold (floor). | open |
-| R-CAP-02 | Every territory has exactly one capital. When one is lost, a new capital appears on the empty tile closest to the territory's centre (least maximal graph distance, ties by seeded RNG); with no empty tile, a town; with none, a field; with none, the territory is dissolved and its tiles become unowned. | open, decided (centre metric) |
+| R-CAP-01 | An enemy unit entering a capital turns it into an empty tile; the attacker's territory receives 25 % of its gold (floor). A treasury in debt yields nothing; an attacker territory without a capital receives nothing. The captured gold does not count as earned (R-STAT-01). The rest of the treasury, wheat included, stays with the territory at its new capital (R-CAP-02). If the capture splits the territory, its parts are resolved largest first (ties: the lowest tile id) and the first that keeps a capital inherits the rest; R-CAP-03 shares it among the parts. | done, decided (debt, no capital, all-time gold, split heir); split share open |
+| R-CAP-02 | Every territory has exactly one capital. When one is lost, a new capital appears on the empty tile closest to the territory's centre (least maximal graph distance, ties by seeded RNG); with no empty tile, a town; with none, a field; with none, the territory is dissolved and its tiles become unowned. Distances walk through the territory's own tiles. A tie takes one draw from the match RNG (`GameState::rng`, index `floor(r × ties)` over the tied tiles in id order); a unique site takes none. The new capital's founding turn is the current turn. A dissolved territory loses its treasury; its units stay where they stand. | done, decided (centre metric, distance through the territory, draw, dissolution) |
 | R-CAP-03 | When a territory is split, the part without a capital gets one by R-CAP-02, and gold and wheat are divided in proportion to tile counts: the new part gets `floor(amount × newTiles / totalTiles)`, the old part keeps the rest. Example: 16 tiles, 15 gold, 15 wheat, split 10/5 → new part 5/5, old part 10/10. | open, decided (rounding) |
 | R-CAP-04 | When two territories of one faction merge, the capital closest to the captured tile stays; the other becomes empty. Tie: the capital founded earlier stays; if founded the same turn, the larger territory's; if equal, the lower tile id. | open, decided (tie-break) |
 | R-CAP-05 | Merged territories pool their treasuries. | open |
