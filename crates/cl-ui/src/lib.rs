@@ -77,6 +77,14 @@ pub fn slider_x(value: u8, min: u8, max: u8) -> f32 {
     THUMB_W / 2.0 + f * (SLIDER_W - THUMB_W)
 }
 
+/// One of the HUD's areas. It shows in full on the frame it appears, as the prototype's DOM panels
+/// do: egui's fade-in would run on egui's clock, the page's `performance.now()`, and a clock that
+/// stands still (the screenshot harness freezes it) would hold the HUD at a fraction of its
+/// opacity for good (#127).
+fn hud_area(name: &'static str) -> egui::Area {
+    egui::Area::new(Id::unique(name)).fade_in(false)
+}
+
 /// The panels' look: translucent fill, one-pixel line, square corners.
 fn panel() -> Frame {
     Frame::new()
@@ -308,7 +316,7 @@ impl Hud {
     }
 
     fn toggle_ui(&mut self, ctx: &egui::Context) {
-        egui::Area::new(Id::unique("debug-toggle"))
+        hud_area("debug-toggle")
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_TOP, vec2(-EDGE, EDGE))
             .show(ctx, |ui| {
@@ -323,7 +331,7 @@ impl Hud {
 
 /// The painting rail: always on screen, beside both panels rather than under them.
 fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
-    egui::Area::new(Id::unique("tools"))
+    hud_area("tools")
         .order(Order::Foreground)
         .anchor(Align2::LEFT_CENTER, vec2(EDGE, 0.0))
         .show(ctx, |ui| {
@@ -347,7 +355,7 @@ fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
 
 /// The readout: title, stats grid and tile line.
 fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
-    egui::Area::new(Id::unique("readout"))
+    hud_area("readout")
         .anchor(Align2::LEFT_TOP, vec2(EDGE, EDGE))
         .show(ctx, |ui| {
             let frame = panel()
@@ -429,7 +437,7 @@ fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
 fn controls_ui(ctx: &egui::Context, info: &HudInfo, actions: &mut Vec<HudAction>) {
     let screen = ctx.content_rect();
     let s = info.settings;
-    egui::Area::new(Id::unique("controls"))
+    hud_area("controls")
         .anchor(Align2::LEFT_BOTTOM, vec2(EDGE, -EDGE))
         .show(ctx, |ui| {
             panel()
@@ -509,7 +517,7 @@ fn controls_ui(ctx: &egui::Context, info: &HudInfo, actions: &mut Vec<HudAction>
 #[allow(clippy::pedantic)]
 mod tests {
     use super::*;
-    use egui::{Event, PointerButton, Pos2, RawInput};
+    use egui::{Event, PointerButton, Pos2, RawInput, Shape};
 
     const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1000.0, 700.0));
 
@@ -558,6 +566,105 @@ mod tests {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         ctx
+    }
+
+    /// One frame at `time` seconds on egui's clock, returning every shape the HUD painted.
+    fn painted(ctx: &egui::Context, hud: &mut Hud, info: &HudInfo, time: f64) -> Vec<Shape> {
+        let input = RawInput {
+            screen_rect: Some(SCREEN),
+            time: Some(time),
+            ..RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ctx| {
+            hud.ui(ctx, info);
+        });
+        output.textures_delta.clear();
+        fn flatten(shape: Shape, out: &mut Vec<Shape>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(s, out)),
+                other => out.push(other),
+            }
+        }
+        let mut shapes = Vec::new();
+        for clipped in output.shapes {
+            flatten(clipped.shape, &mut shapes);
+        }
+        shapes
+    }
+
+    /// Asserts that every shape is painted at the theme's own strength: no fill, line or text
+    /// scaled down by an area's opacity.
+    fn assert_full_strength(shapes: &[Shape], when: &str) {
+        let inks = [theme::MUTED, theme::INK, theme::TEXT];
+        let icon_alphas = [1.0, icons::FIELD_BACK, icons::SECOND];
+        let mut palette = vec![
+            Color32::TRANSPARENT,
+            theme::PANEL,
+            theme::LINE,
+            theme::MUTED,
+            theme::TEXT,
+            theme::GOLD,
+            theme::INK,
+        ];
+        for ink in inks {
+            palette.extend(icon_alphas.map(|a| ink.gamma_multiply(a)));
+        }
+        for shape in shapes {
+            match shape {
+                Shape::Rect(r) => {
+                    assert!(
+                        palette.contains(&r.fill),
+                        "{when}: fill {:?} in {r:?}",
+                        r.fill
+                    );
+                    assert!(
+                        palette.contains(&r.stroke.color),
+                        "{when}: line {:?} in {r:?}",
+                        r.stroke.color
+                    );
+                }
+                Shape::Text(t) => {
+                    assert_eq!(t.opacity_factor, 1.0, "{when}: text {:?}", t.galley.text());
+                }
+                Shape::LineSegment { stroke, .. } => {
+                    assert!(palette.contains(&stroke.color), "{when}: line {stroke:?}");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// How many rectangles are filled with the panel colour.
+    fn panels(shapes: &[Shape]) -> usize {
+        shapes
+            .iter()
+            .filter(|s| matches!(s, Shape::Rect(r) if r.fill == theme::PANEL))
+            .count()
+    }
+
+    #[test]
+    fn the_hud_is_drawn_at_full_strength_from_its_first_frame() {
+        // The prototype's panels are DOM boxes that show at once. egui's clock is the page's
+        // `performance.now()`, which the screenshot harness freezes, so a fade-in keyed on it
+        // would never finish there; every frame here is at the same instant. An area's first
+        // frame is egui's invisible sizing pass; from the next one on it must be at full strength.
+        let ctx = context();
+        let mut hud = Hud::default();
+        let info = HudInfo::default();
+        let mut shapes = Vec::new();
+        for n in 0..3 {
+            shapes = painted(&ctx, &mut hud, &info, 0.0);
+            assert_full_strength(&shapes, &format!("closed, frame {n}"));
+        }
+        // The toggle and two of the rail's buttons; the third is pressed, in gold.
+        assert_eq!(panels(&shapes), 3, "{shapes:?}");
+        hud.debug = true;
+        for n in 0..3 {
+            shapes = painted(&ctx, &mut hud, &info, 0.0);
+            assert_full_strength(&shapes, &format!("open, frame {n}"));
+        }
+        // The readout and the controls join the rail; the open toggle turns gold.
+        assert_eq!(panels(&shapes), 4, "{shapes:?}");
     }
 
     #[test]
