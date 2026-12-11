@@ -10,13 +10,16 @@ no desktop binary. Local runs use the web build.
 | Item | Role | Status |
 |---|---|---|
 | `App` (`winit::application::ApplicationHandler`) | Window, GPU init (async on the web), resize, redraw, input, egui events | ported |
-| `Planet` | The ported builders assembled once and drawn every frame, the cloud decks included | ported |
+| `World` | One world on the CPU: tiling, snapshot, frames, atlas, every mesh; the debug edits (`tap`, `clear_territory`, `clear_cover`) and the tap pick, each edit returning a `Rebuild` | ported |
+| `Planet`, `Shared`, `Layers` | A `World` on the GPU, re-uploaded in part by `Planet::apply(Rebuild)`; the strips and the sky every world shares; the `Air` / `Clouds` / `Edges` switches | ported |
+| World cache and prewarm | `rebuild(n)`, `warmWorlds`, `regenTerrain`: every size kept once built, the rest built one a frame in the background | ported |
 | `Backdrop` | The space pass: vignette and stars, rebuilt when the target size changes, drawn before the depth clear | ported |
 | `Camera`, `Trackball` | fov 38°, distance 1.35–6 from 3.3; trackball spin, flick inertia, wheel and pinch | ported |
 | `start()` (wasm) | Installs panic and log hooks, appends the canvas, spawns the event loop | ported |
 | `android_main` | `GameActivity` entry via `android-activity` | compiled by `mobile.yml` |
 | `claimlands_main` | iOS entry called from the Xcode project's `main.m` | compiled by `mobile.yml` |
-| Tap picking and the hover ring | prototype section 6 | issue M1 |
+| Tap picking | prototype section 6: a ray through the tap against the ground fans and walls, front faces only | ported (brute force until #17) |
+| Hover ring and territory outline | `setRing`, `rebuildBorder` | #16 |
 | Surf clock | section 8 | ported |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
@@ -30,6 +33,11 @@ no desktop binary. Local runs use the web build.
   `performance.now()` on the web, where `std::time::Instant` panics.
 - Dragging spins the planet, never the camera, which stays on `+z` looking at the origin. That is
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
+- Edits, taps and HUD actions are applied inside a redraw, where the GPU is at hand, so a frame
+  never shows a world half rebuilt. The slider's size change therefore lands at most once a frame,
+  as the prototype's `requestAnimationFrame` throttle has it.
+- "New continents" draws its seeds from a `Mulberry32` stream seeded with the opening world's seed
+  rather than from `Math.random()`, so the rerolls of a session replay.
 - The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the surf steps and a
   flick decays on a clock.
 - The cloud decks share one uploaded shell; their scale rides the model matrix, which the shader
@@ -46,7 +54,10 @@ no desktop binary. Local runs use the web build.
   two distances, which keeps it the same multiple of the atmosphere at every zoom.
 
 ## Testing
-The camera and trackball are unit tested: the zoom range and its wheel and pinch ratios, the basis
+The world's edits are unit tested against the prototype's rules (sea is never claimed or covered,
+sinking releases claim and cover, laying the same cover lifts it, the clears), and an edited world
+is compared field by field with one built from scratch from the same snapshot. Picking is tested by
+rays through every tile centre, misses, back faces and a cliff face. The camera and trackball are unit tested: the zoom range and its wheel and pinch ratios, the basis
 `spinBy` reads out of the camera, that the planet stays inside the depth range across the whole zoom
 range, and that a flick decays to a stop without the orientation drifting off unit length. The rest
 is reviewed on the preview against `/reference/`. Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI; behaviour is

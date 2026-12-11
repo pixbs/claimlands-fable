@@ -393,6 +393,7 @@ dependencies = [
  "android_logger",
  "cl-hexsphere",
  "cl-model",
+ "cl-noise",
  "cl-pixelart",
  "cl-render",
  "cl-scenery",

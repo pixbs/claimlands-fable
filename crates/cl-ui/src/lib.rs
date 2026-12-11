@@ -1,121 +1,632 @@
 //! egui HUD, menus and debug panel in the prototype's theme.
 #![forbid(unsafe_code)]
 
+pub mod icons;
+mod info;
 pub mod theme;
 
-/// Facts the HUD displays; the app fills it each frame.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct HudInfo {
-    /// Number of tiles on the planet.
-    pub tiles: usize,
-    /// Land tiles.
-    pub land: usize,
-    /// Pentagon tiles.
-    pub pentagons: usize,
-    /// Hex-sphere frequency.
-    pub frequency: u8,
-    /// World seed.
-    pub seed: u32,
-    /// Current pixel scale.
-    pub pixel_scale: u32,
-    /// Low-resolution target size in texels.
-    pub target: (u32, u32),
-    /// Build identifier shown in the readout.
-    pub build: &'static str,
+use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
+use egui::{
+    Align, Align2, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect, RichText,
+    Sense, Stroke, Ui, pos2, vec2,
+};
+
+pub use info::{
+    ClickMode, FieldCount, HudAction, HudInfo, PIXEL_SCALES, Readout, Settings, Span, TileLine,
+    TownCount, WoodCount, cover_label, tile_line, tiles_label,
+};
+
+/// Gap between every panel and the edge of the screen (`top:12px; left:12px` …).
+const EDGE: f32 = 12.0;
+/// Side of the debug toggle and of its icon.
+const TOGGLE: f32 = 28.0;
+const TOGGLE_ICON: f32 = 12.0;
+/// Side of a painting-rail button, of its icon, and the gap between buttons.
+const TOOL: f32 = 40.0;
+const TOOL_ICON: f32 = 22.0;
+const TOOL_GAP: f32 = 8.0;
+/// Type sizes: labels, values and buttons, the hint.
+const LABEL_PX: f32 = 9.0;
+const BODY_PX: f32 = 11.0;
+const HINT_PX: f32 = 10.0;
+/// `.lbl { letter-spacing: .18em }` and the title's `.2em`, in points.
+const LABEL_SPACING: f32 = LABEL_PX * 0.18;
+const TITLE_SPACING: f32 = BODY_PX * 0.2;
+/// `#readout { padding: … 12px }`, left and right.
+const READOUT_PAD_X: i8 = 12;
+/// `#readout { min-width: 150px }`.
+const READOUT_MIN_W: f32 = 150.0;
+/// The stats grid's `gap: 2px 14px`.
+const STATS_GAP: [f32; 2] = [14.0, 2.0];
+/// `margin-top: 7px` of the stats and of the tile line.
+const BLOCK_GAP: f32 = 7.0;
+/// `#controls { gap: 14px 22px }` and `.ctrl { gap: 8px }`.
+const CONTROLS_GAP: [f32; 2] = [22.0, 14.0];
+const CTRL_GAP: f32 = 8.0;
+/// `padding: 4px 9px` of segment and plain buttons.
+const BUTTON_PAD: [f32; 2] = [9.0, 4.0];
+/// The size slider: `width: 150px; height: 16px`, a 2 px track and an 8 × 14 thumb.
+const SLIDER_W: f32 = 150.0;
+const SLIDER_H: f32 = 16.0;
+const TRACK_H: f32 = 2.0;
+const THUMB_W: f32 = 8.0;
+const THUMB_H: f32 = 14.0;
+/// `#freq-out { min-width: 62px }`, so the panel does not jump as the count grows a digit.
+const FREQ_OUT_W: f32 = 62.0;
+/// At or below this width the hint is dropped (`@media (max-width: 640px)`).
+const NARROW: f32 = 640.0;
+/// The hint at the end of the controls.
+const HINT: &str = "drag to rotate · scroll to zoom · click a tile";
+/// `#hint { letter-spacing: .06em }`.
+const HINT_SPACING: f32 = 0.06;
+
+/// The slider value under a pointer `x` points from the track's left edge. The thumb's centre
+/// travels between half a thumb from either end, as a range input's does.
+pub fn slider_value(x: f32, min: u8, max: u8) -> u8 {
+    let travel = SLIDER_W - THUMB_W;
+    let f = ((x - THUMB_W / 2.0) / travel).clamp(0.0, 1.0);
+    let span = f32::from(max.saturating_sub(min));
+    // `f * span` lies in `0..=span`, so the rounded step fits the range it came from.
+    min.saturating_add((f * span).round() as u8)
 }
 
-/// What the app should do after a HUD interaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HudAction {
-    /// Nothing.
-    None,
-    /// Change the pixel scale.
-    SetPixelScale(u32),
+/// Where the thumb's centre sits for `value`, in points from the track's left edge.
+pub fn slider_x(value: u8, min: u8, max: u8) -> f32 {
+    let f =
+        f32::from(value.clamp(min, max.max(min)) - min) / f32::from(max.saturating_sub(min).max(1));
+    THUMB_W / 2.0 + f * (SLIDER_W - THUMB_W)
 }
 
-/// The top-left readout plus the debug toggle, mirroring the prototype's `#readout` panel.
+/// The panels' look: translucent fill, one-pixel line, square corners.
+fn panel() -> Frame {
+    Frame::new()
+        .fill(theme::PANEL)
+        .stroke(Stroke::new(1.0, theme::LINE))
+        .corner_radius(CornerRadius::ZERO)
+}
+
+/// A `.lbl`: small, spaced, upper case, muted.
+fn label(text: &str) -> RichText {
+    RichText::new(text.to_uppercase())
+        .size(LABEL_PX)
+        .extra_letter_spacing(LABEL_SPACING)
+        .color(theme::MUTED)
+}
+
+/// The prototype's `segment`: a row of buttons inside one border, the current one gold. Returns
+/// the value picked this frame, if it differs from `current`.
+fn segment<T: Copy + PartialEq>(ui: &mut Ui, items: &[(&str, T)], current: T) -> Option<T> {
+    let mut picked = None;
+    panel().fill(Color32::TRANSPARENT).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.spacing_mut().button_padding = BUTTON_PAD.into();
+        ui.horizontal(|ui| {
+            for (i, (text, value)) in items.iter().enumerate() {
+                let on = *value == current;
+                let (fill, ink) = if on {
+                    (theme::GOLD, theme::INK)
+                } else {
+                    (Color32::TRANSPARENT, theme::MUTED)
+                };
+                let mut rich = RichText::new(*text).size(BODY_PX);
+                // Pressed text is fixed; the rest takes the theme's hover colour.
+                if on {
+                    rich = rich.color(ink);
+                }
+                let r = ui.add(
+                    egui::Button::new(rich)
+                        .fill(fill)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::ZERO),
+                );
+                if i + 1 < items.len() {
+                    // `border-right: 1px solid var(--line)` between buttons.
+                    let x = r.rect.right();
+                    ui.painter()
+                        .vline(x, r.rect.y_range(), Stroke::new(1.0, theme::LINE));
+                }
+                if r.clicked() && !on {
+                    picked = Some(*value);
+                }
+            }
+        });
+    });
+    picked
+}
+
+/// An `Off / On` segment.
+fn toggle(ui: &mut Ui, on: bool) -> Option<bool> {
+    segment(ui, &[("Off", false), ("On", true)], on)
+}
+
+/// A `.btn`.
+fn button(ui: &mut Ui, text: &str) -> bool {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = BUTTON_PAD.into();
+        ui.add(
+            egui::Button::new(RichText::new(text).size(BODY_PX))
+                .fill(Color32::TRANSPARENT)
+                .corner_radius(CornerRadius::ZERO),
+        )
+        .clicked()
+    })
+    .inner
+}
+
+/// Lays out one group of the controls the way the prototype's `flex-wrap: wrap` does: a group that
+/// would not fit the rest of the row starts the next one. egui learns a group's width only by
+/// laying it out, so the width from the previous frame decides; the first frame lays everything on
+/// one row and the second settles.
+fn flow<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.id().with(("flow", key));
+    let width = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+    if ui.available_size_before_wrap().x < width {
+        ui.end_row();
+    }
+    let response = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = CTRL_GAP;
+        add(ui)
+    });
+    let width = response.response.rect.width();
+    ui.data_mut(|d| d.insert_temp(id, width));
+    response.inner
+}
+
+/// One `.ctrl`: a label and its widget, eight points apart.
+fn ctrl<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    flow(ui, name, |ui| {
+        ui.label(label(name));
+        add(ui)
+    })
+}
+
+/// The hint, pushed to the end of whichever row it lands on (`margin-left: auto`).
+fn hint(ui: &mut Ui) {
+    let id = ui.id().with("hint");
+    let width = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+    if ui.available_size_before_wrap().x < width {
+        ui.end_row();
+    }
+    let room = ui.available_size_before_wrap().x.max(width);
+    let text = RichText::new(HINT)
+        .size(HINT_PX)
+        .extra_letter_spacing(HINT_PX * HINT_SPACING)
+        .color(theme::MUTED);
+    let inner = ui.allocate_ui_with_layout(
+        vec2(room, SLIDER_H),
+        Layout::right_to_left(Align::Center),
+        |ui| ui.label(text).rect.width(),
+    );
+    ui.data_mut(|d| d.insert_temp(id, inner.inner));
+}
+
+/// The size slider: a 2 px track and a gold 8 × 14 thumb. Dragging, clicking and the arrow keys
+/// move it one frequency at a time. Returns the new value when it changed.
+fn size_slider(ui: &mut Ui, value: u8) -> Option<u8> {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(SLIDER_W, SLIDER_H), Sense::click_and_drag());
+    let response = response.on_hover_text("Hex size — drag right for more, smaller tiles");
+    let mut next = value;
+    if let Some(p) = response.interact_pointer_pos() {
+        next = slider_value(p.x - rect.left(), MIN_FREQUENCY, MAX_FREQUENCY);
+    }
+    if response.has_focus() {
+        ui.input(|i| {
+            if i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::ArrowDown) {
+                next = next.saturating_sub(1).max(MIN_FREQUENCY);
+            }
+            if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::ArrowUp) {
+                next = (next + 1).min(MAX_FREQUENCY);
+            }
+        });
+    }
+    let painter = ui.painter();
+    let mid = rect.center().y;
+    painter.rect_filled(
+        Rect::from_min_max(
+            pos2(rect.left(), mid - TRACK_H / 2.0),
+            pos2(rect.right(), mid + TRACK_H / 2.0),
+        ),
+        0.0,
+        theme::LINE,
+    );
+    let cx = rect.left() + slider_x(next, MIN_FREQUENCY, MAX_FREQUENCY);
+    painter.rect_filled(
+        Rect::from_center_size(pos2(cx, mid), vec2(THUMB_W, THUMB_H)),
+        0.0,
+        theme::GOLD,
+    );
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.expand(3.0),
+            0.0,
+            Stroke::new(2.0, theme::TEAL),
+            egui::StrokeKind::Outside,
+        );
+    }
+    (next != value).then_some(next)
+}
+
+/// A square icon button: the debug toggle and the painting rail. Pressed is gold with dark ink,
+/// otherwise the panel fill with a muted icon that brightens on hover.
+fn icon_button(
+    ui: &mut Ui,
+    side: f32,
+    icon_side: f32,
+    icon: &[icons::Block],
+    on: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    let (fill, line, ink) = if on {
+        (theme::GOLD, theme::GOLD, theme::INK)
+    } else if response.hovered() {
+        (theme::PANEL, theme::MUTED, theme::TEXT)
+    } else {
+        (theme::PANEL, theme::LINE, theme::MUTED)
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        0.0,
+        fill,
+        Stroke::new(1.0, line),
+        egui::StrokeKind::Inside,
+    );
+    let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_side, icon_side));
+    icons::paint(painter, icon_rect, icon, ink);
+    response
+}
+
+/// The top-left readout, the bottom controls, the painting rail and the debug toggle, mirroring
+/// the prototype's `#readout`, `#controls`, `#tools` and `#dbg`.
 #[derive(Debug, Default)]
 pub struct Hud {
-    /// Whether the instrumentation panel is open.
+    /// Whether the instrumentation panels are open. They start hidden, as in the prototype.
     pub debug: bool,
 }
 
 impl Hud {
-    /// Draws the HUD and returns the action the app should apply.
-    pub fn ui(&mut self, ctx: &egui::Context, info: &HudInfo) -> HudAction {
-        let mut action = HudAction::None;
-        egui::Area::new(egui::Id::new("debug-toggle"))
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 12.0))
+    /// Draws the HUD and returns what the app should apply, in the order the controls were used.
+    pub fn ui(&mut self, ctx: &egui::Context, info: &HudInfo) -> Vec<HudAction> {
+        let mut actions = Vec::new();
+        self.toggle_ui(ctx);
+        rail_ui(ctx, info.settings.mode, &mut actions);
+        if self.debug {
+            readout_ui(ctx, info);
+            controls_ui(ctx, info, &mut actions);
+        }
+        actions
+    }
+
+    fn toggle_ui(&mut self, ctx: &egui::Context) {
+        egui::Area::new(Id::new("debug-toggle"))
+            .order(Order::Foreground)
+            .anchor(Align2::RIGHT_TOP, vec2(-EDGE, EDGE))
             .show(ctx, |ui| {
-                let label = if self.debug { "×" } else { "≡" };
-                if ui
-                    .add(egui::Button::new(label).min_size(egui::vec2(28.0, 28.0)))
-                    .clicked()
-                {
+                let response = icon_button(ui, TOGGLE, TOGGLE_ICON, &icons::MENU, self.debug)
+                    .on_hover_text("Debug panel");
+                if response.clicked() {
                     self.debug = !self.debug;
                 }
             });
-        if !self.debug {
-            return action;
-        }
-        egui::Window::new("readout")
-            .title_bar(false)
-            .resizable(false)
-            .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 12.0))
-            .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new("CLAIM LANDS")
-                        .size(11.0)
-                        .color(theme::TEXT),
-                );
-                ui.label(
-                    egui::RichText::new(info.build)
-                        .size(9.0)
-                        .color(theme::MUTED),
-                );
-                ui.add_space(6.0);
-                egui::Grid::new("stats")
-                    .num_columns(2)
-                    .spacing([14.0, 2.0])
-                    .show(ui, |ui| {
-                        let row = |ui: &mut egui::Ui, k: &str, v: String| {
-                            ui.label(egui::RichText::new(k).size(9.0).color(theme::MUTED));
-                            ui.label(egui::RichText::new(v).size(11.0).color(theme::GOLD));
-                            ui.end_row();
-                        };
-                        row(ui, "TILES", info.tiles.to_string());
-                        row(
-                            ui,
-                            "HEX / PENT",
-                            format!(
-                                "{} / {}",
-                                info.tiles.saturating_sub(info.pentagons),
-                                info.pentagons
-                            ),
+    }
+}
+
+/// The painting rail: always on screen, beside both panels rather than under them.
+fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
+    egui::Area::new(Id::new("tools"))
+        .order(Order::Foreground)
+        .anchor(Align2::LEFT_CENTER, vec2(EDGE, 0.0))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = TOOL_GAP;
+            for m in ClickMode::RAIL {
+                let icon: &[icons::Block] = match m {
+                    ClickMode::Fields => &icons::FIELDS,
+                    ClickMode::Forest => &icons::FOREST,
+                    _ => &icons::TOWN,
+                };
+                let response =
+                    icon_button(ui, TOOL, TOOL_ICON, icon, m == mode).on_hover_text(m.rail_title());
+                // Pressing the mode that is already on keeps it on: the rail picks, it does not
+                // toggle.
+                if response.clicked() && m != mode {
+                    actions.push(HudAction::SetMode(m));
+                }
+            }
+        });
+}
+
+/// The readout: title, stats grid and tile line.
+fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
+    egui::Area::new(Id::new("readout"))
+        .anchor(Align2::LEFT_TOP, vec2(EDGE, EDGE))
+        .show(ctx, |ui| {
+            let frame = panel()
+                .inner_margin(Margin {
+                    left: READOUT_PAD_X,
+                    right: READOUT_PAD_X,
+                    top: 9,
+                    bottom: 10,
+                })
+                .show(ui, |ui| {
+                    ui.set_min_width(READOUT_MIN_W);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(
+                            RichText::new("CLAIM LANDS")
+                                .size(BODY_PX)
+                                .extra_letter_spacing(TITLE_SPACING)
+                                .color(theme::TEXT),
                         );
-                        row(
-                            ui,
-                            "LAND / SEA",
-                            format!("{} / {}", info.land, info.tiles.saturating_sub(info.land)),
+                        ui.label(
+                            RichText::new(format!(" / {}", info.build))
+                                .size(BODY_PX)
+                                .color(theme::MUTED),
                         );
-                        row(ui, "SEED", format!("{} @ n{}", info.seed, info.frequency));
-                        row(ui, "TARGET", format!("{}x{}", info.target.0, info.target.1));
                     });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("PIXEL SIZE")
-                            .size(9.0)
-                            .color(theme::MUTED),
-                    );
-                    for s in 1..=4u32 {
-                        let selected = info.pixel_scale == s;
-                        if ui.selectable_label(selected, format!("{s}×")).clicked() && !selected {
-                            action = HudAction::SetPixelScale(s);
+                    ui.add_space(BLOCK_GAP);
+                    egui::Grid::new("stats")
+                        .num_columns(2)
+                        .spacing(STATS_GAP)
+                        .show(ui, |ui| {
+                            let row = |ui: &mut Ui, k: &str, v: String| {
+                                ui.label(label(k));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(v).size(BODY_PX).color(theme::GOLD));
+                                });
+                                ui.end_row();
+                            };
+                            for (k, v) in info.readout.rows() {
+                                row(ui, k, v);
+                            }
+                            // Not in the prototype: which world this is and how big the render
+                            // target came out, the two numbers a screenshot needs to be reproduced.
+                            row(ui, "Seed", format!("{} @ n{}", info.seed, info.frequency));
+                            row(ui, "Target", format!("{}x{}", info.target.0, info.target.1));
+                        });
+                    ui.add_space(BLOCK_GAP);
+                    let rule = ui.cursor().top();
+                    ui.add_space(BLOCK_GAP);
+                    // One line, never wrapped: the panel widens to it, as a shrink-to-fit box
+                    // does.
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for span in tile_line(info.tile.as_ref()) {
+                            let color = if span.muted {
+                                theme::MUTED
+                            } else {
+                                theme::TEAL
+                            };
+                            ui.label(RichText::new(span.text).size(BODY_PX).color(color));
                         }
-                    }
+                    });
+                    rule
                 });
-            });
-        action
+            // `border-top` of the tile line, across the panel's final width inside its padding.
+            let inside = frame
+                .response
+                .rect
+                .shrink2(vec2(f32::from(READOUT_PAD_X) + 1.0, 0.0));
+            ui.painter()
+                .hline(inside.x_range(), frame.inner, Stroke::new(1.0, theme::LINE));
+        });
+}
+
+/// The bottom controls: size, pixel size, the four toggles, the click mode and the three resets.
+fn controls_ui(ctx: &egui::Context, info: &HudInfo, actions: &mut Vec<HudAction>) {
+    let screen = ctx.content_rect();
+    let s = info.settings;
+    egui::Area::new(Id::new("controls"))
+        .anchor(Align2::LEFT_BOTTOM, vec2(EDGE, -EDGE))
+        .show(ctx, |ui| {
+            panel()
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    // `left: 12px; right: 12px`: the panel spans the screen less both gutters, its
+                    // border and its padding.
+                    let width = (screen.width() - 2.0 * EDGE - 2.0 * 12.0 - 2.0).max(0.0);
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing = CONTROLS_GAP.into();
+                    ui.horizontal_wrapped(|ui| {
+                        ctrl(ui, "Hex size", |ui| {
+                            let mut shown = info.frequency;
+                            if let Some(n) = size_slider(ui, info.frequency) {
+                                shown = n;
+                                actions.push(HudAction::SetFrequency(n));
+                            }
+                            ui.allocate_ui(vec2(FREQ_OUT_W, SLIDER_H), |ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.label(
+                                    RichText::new(tiles_label(shown))
+                                        .size(BODY_PX)
+                                        .color(theme::GOLD),
+                                );
+                                ui.label(RichText::new(" tiles").size(BODY_PX).color(theme::MUTED));
+                            });
+                        });
+                        ctrl(ui, "Pixel size", |ui| {
+                            let items: Vec<(String, u32)> =
+                                PIXEL_SCALES.iter().map(|&p| (format!("{p}×"), p)).collect();
+                            let items: Vec<(&str, u32)> =
+                                items.iter().map(|(t, p)| (t.as_str(), *p)).collect();
+                            if let Some(p) = segment(ui, &items, s.pixel_scale) {
+                                actions.push(HudAction::SetPixelScale(p));
+                            }
+                        });
+                        let toggles: [(&str, bool, fn(bool) -> HudAction); 4] = [
+                            ("Air", s.air, HudAction::SetAir),
+                            ("Clouds", s.clouds, HudAction::SetClouds),
+                            ("Edges", s.edges, HudAction::SetEdges),
+                            ("Drift", s.drift, HudAction::SetDrift),
+                        ];
+                        for (name, on, make) in toggles {
+                            ctrl(ui, name, |ui| {
+                                if let Some(v) = toggle(ui, on) {
+                                    actions.push(make(v));
+                                }
+                            });
+                        }
+                        ctrl(ui, "Click", |ui| {
+                            let items: Vec<(&str, ClickMode)> =
+                                ClickMode::ALL.iter().map(|&m| (m.label(), m)).collect();
+                            if let Some(m) = segment(ui, &items, s.mode) {
+                                actions.push(HudAction::SetMode(m));
+                            }
+                        });
+                        flow(ui, "resets", |ui| {
+                            if button(ui, "New continents") {
+                                actions.push(HudAction::NewContinents);
+                            }
+                            if button(ui, "Clear territory") {
+                                actions.push(HudAction::ClearTerritory);
+                            }
+                            if button(ui, "Clear cover") {
+                                actions.push(HudAction::ClearCover);
+                            }
+                        });
+                        if screen.width() > NARROW {
+                            hint(ui);
+                        }
+                    });
+                });
+        });
+}
+
+#[cfg(test)]
+#[allow(clippy::pedantic)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton, Pos2, RawInput};
+
+    const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1000.0, 700.0));
+
+    /// One frame with `events`, returning the HUD's actions.
+    fn frame(
+        ctx: &egui::Context,
+        hud: &mut Hud,
+        info: &HudInfo,
+        events: Vec<Event>,
+    ) -> Vec<HudAction> {
+        let input = RawInput {
+            screen_rect: Some(SCREEN),
+            events,
+            ..RawInput::default()
+        };
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(input, |ctx| actions = hud.ui(ctx, info));
+        // No renderer takes the font atlas here.
+        output.textures_delta.clear();
+        actions
+    }
+
+    /// A left click at `at`, after two quiet frames so every area has been sized and placed.
+    fn click(ctx: &egui::Context, hud: &mut Hud, info: &HudInfo, at: Pos2) -> Vec<HudAction> {
+        let mut actions = Vec::new();
+        for _ in 0..2 {
+            actions.extend(frame(ctx, hud, info, vec![]));
+        }
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        actions.extend(frame(
+            ctx,
+            hud,
+            info,
+            vec![Event::PointerMoved(at), button(true)],
+        ));
+        actions.extend(frame(ctx, hud, info, vec![button(false)]));
+        actions
+    }
+
+    fn context() -> egui::Context {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx
+    }
+
+    #[test]
+    fn the_panels_start_hidden_and_the_toggle_opens_and_closes_them() {
+        let ctx = context();
+        let mut hud = Hud::default();
+        let info = HudInfo::default();
+        assert!(!hud.debug, "instrumentation is hidden until asked for");
+        // The toggle is 28 points square, 12 in from the top right corner.
+        let toggle = pos2(SCREEN.right() - EDGE - TOGGLE / 2.0, EDGE + TOGGLE / 2.0);
+        let actions = click(&ctx, &mut hud, &info, toggle);
+        assert!(hud.debug);
+        assert!(
+            actions.is_empty(),
+            "opening the panel is the HUD's own state: {actions:?}"
+        );
+        click(&ctx, &mut hud, &info, toggle);
+        assert!(!hud.debug);
+    }
+
+    #[test]
+    fn an_open_panel_draws_without_acting() {
+        let ctx = context();
+        let mut hud = Hud { debug: true };
+        let info = HudInfo {
+            tile: Some(TileLine {
+                id: cl_model::TileId(5),
+                land: true,
+                pentagon: false,
+                cover: cl_model::Cover::Forest,
+                claimed: true,
+            }),
+            frequency: 8,
+            ..HudInfo::default()
+        };
+        for _ in 0..3 {
+            assert!(frame(&ctx, &mut hud, &info, vec![]).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_rail_picks_its_mode_and_ignores_the_current_one() {
+        let ctx = context();
+        let mut hud = Hud::default();
+        let info = HudInfo::default();
+        assert_eq!(info.settings.mode, ClickMode::Houses);
+        // Three 40-point buttons 8 apart, centred on the left edge.
+        let height = 3.0 * TOOL + 2.0 * TOOL_GAP;
+        let top = SCREEN.center().y - height / 2.0;
+        let centre = |k: f32| pos2(EDGE + TOOL / 2.0, top + k * (TOOL + TOOL_GAP) + TOOL / 2.0);
+        assert_eq!(
+            click(&ctx, &mut hud, &info, centre(0.0)),
+            [HudAction::SetMode(ClickMode::Fields)]
+        );
+        assert_eq!(
+            click(&ctx, &mut hud, &info, centre(1.0)),
+            [HudAction::SetMode(ClickMode::Forest)]
+        );
+        assert!(
+            click(&ctx, &mut hud, &info, centre(2.0)).is_empty(),
+            "houses is already the mode"
+        );
+    }
+
+    #[test]
+    fn the_slider_maps_the_track_to_every_size() {
+        let (lo, hi) = (MIN_FREQUENCY, MAX_FREQUENCY);
+        assert_eq!(slider_value(0.0, lo, hi), lo);
+        assert_eq!(slider_value(-50.0, lo, hi), lo);
+        assert_eq!(slider_value(SLIDER_W, lo, hi), hi);
+        assert_eq!(slider_value(SLIDER_W + 50.0, lo, hi), hi);
+        for n in lo..=hi {
+            let x = slider_x(n, lo, hi);
+            assert!((0.0..=SLIDER_W).contains(&x), "{n} at {x}");
+            assert_eq!(
+                slider_value(x, lo, hi),
+                n,
+                "the thumb of {n} reads back as {n}"
+            );
+        }
+        assert_eq!(slider_x(lo, lo, hi), THUMB_W / 2.0);
+        assert_eq!(slider_x(hi, lo, hi), SLIDER_W - THUMB_W / 2.0);
     }
 }

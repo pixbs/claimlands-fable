@@ -9,17 +9,30 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 ## Public API
 | Item | Role | Status |
 |---|---|---|
-| `theme::apply(&egui::Context)` | Installs the palette and monospace defaults | ported |
-| `Hud` + `HudInfo` | Top-left readout and the debug toggle; `Hud::ui(ctx, &info) -> HudAction` | skeleton |
-| `HudAction` | What the app should do in response (pixel-scale change, debug toggle) | skeleton |
+| `theme::apply(&egui::Context)`, `theme::INK` … | Installs the palette and monospace defaults | ported |
+| `Hud::ui(ctx, &HudInfo) -> Vec<HudAction>` | The `≡` toggle, the painting rail, and behind the toggle the readout and the controls (hex-planet.html 122–173, 2975–3053) | ported |
+| `HudInfo`, `Readout` (+ `FieldCount`, `WoodCount`, `TownCount`), `TileLine` | What the app fills each frame: `updateStats`' counts, the tile under the pointer, size, seed, settings | ported |
+| `Settings`, `ClickMode`, `PIXEL_SCALES` | The panel's toggles and click mode with the prototype's defaults; `Settings::apply` takes the setting actions | ported |
+| `HudAction` | Size, pixel size, air, clouds, edges, drift, click mode, new continents, clear territory, clear cover | ported |
+| `tile_line`, `tiles_label`, `cover_label`, `slider_value`, `slider_x` | The strings and slider mapping, pure and tested | ported |
+| `icons` | The prototype's 12 × 12 pixel icons as rectangles | ported |
 | Game HUD (treasury, turn, build/recruit buttons, end turn, undo), menus, victory | game screens | issues M3, M6 |
 
 ## Invariants
 - Pure presentation: no game logic, no rendering resources; the app supplies data and applies actions.
 - Every interactive control returns its effect through `HudAction`; nothing mutates shared state.
+  The one piece of state the HUD keeps is whether the debug panels are open, and they start closed.
+- A segment reports a pick only when it differs from the current value, so a click on the pressed
+  button does no work.
+- The painting rail is always on screen and the `Click` segment shows the same `ClickMode`: both
+  read `HudInfo::settings`, so they never disagree.
 
 ## Testing
-Layout logic that computes strings and actions is unit tested; visual review happens on the web preview.
+The strings (stats rows, tile line, slider label), the slider mapping, the defaults and
+`Settings::apply` are unit tested, and the HUD is driven headless through `egui::Context` with
+synthetic pointer events: the panels start hidden, the toggle opens and closes them, the rail emits
+its modes, and an open panel draws without acting on its own. Visual review happens on the web
+preview.
 
 ## Non-goals
 World visuals, input on the planet, wgpu integration (`cl-app` owns `egui-wgpu`/`egui-winit`).

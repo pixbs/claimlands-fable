@@ -1,29 +1,50 @@
 //! The winit application: window, asynchronous GPU start-up, resize, redraw and the egui layer.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use cl_hexsphere::HexSphere;
-use cl_model::WorldSnapshot;
+use cl_model::TileId;
+use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
+use cl_noise::Mulberry32;
 use cl_render::{Gpu, Renderer, SceneUniform};
-use cl_ui::{Hud, HudAction, HudInfo};
+use cl_ui::{Hud, HudAction, HudInfo, Settings};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes, WindowId};
 
-use crate::camera::{Camera, Trackball, spread};
-use crate::planet::Planet;
+use crate::camera::{Camera, TAP_SLOP, Trackball, ndc, spread};
+use crate::planet::{Layers, Planet, Shared};
 use crate::space::Backdrop;
 use crate::time::now_ms;
+use crate::world::{World, default_seed};
 
 /// The prototype's clear colour behind the space pass ([`cl_scenery::SKY_RIM`]), as raw 0–1 values.
 const CLEAR: [f64; 3] = [3.0 / 255.0, 2.0 / 255.0, 9.0 / 255.0];
 /// Pointer id of the mouse; touches carry their own.
 const MOUSE: u64 = u64::MAX;
-/// Default pixel scale (`pixelScale = 3` in the prototype).
-const PIXEL_SCALE: u32 = 3;
+/// The size the app opens on (`freq = 8`).
+const START_FREQUENCY: u8 = 8;
+/// "New continents" draws seeds below this, as the prototype's `Math.floor(Math.random() * 1e9)`.
+const REROLL_RANGE: f64 = 1e9;
+
+/// The next seed "New continents" grows a world from. The prototype draws it from
+/// `Math.random()`; here it comes from a [`Mulberry32`] stream, so a session's rerolls replay.
+fn reroll_seed(stream: &mut Mulberry32) -> u32 {
+    // `next_f64` is below 1, so the product is below `REROLL_RANGE`, which fits a `u32`.
+    (stream.next_f64() * REROLL_RANGE).floor() as u32
+}
+
+/// The sizes still to build in the background once `active` is on screen, smallest first: the
+/// prototype's `warmWorlds` queue.
+fn warm_queue(active: u8) -> Vec<u8> {
+    (MIN_FREQUENCY..=MAX_FREQUENCY)
+        .filter(|&n| n != active)
+        .rev()
+        .collect()
+}
 
 /// The size to configure the surface with once the GPU is ready, given what the window reported
 /// when it was created and what it reports now.
@@ -54,17 +75,34 @@ pub struct App {
     gpu: Rc<RefCell<Option<Gpu>>>,
     egui: Option<EguiLayer>,
     hud: Hud,
-    world: WorldSnapshot,
-    sphere: HexSphere,
+    settings: Settings,
     attributes: WindowAttributes,
     renderer: Option<Renderer>,
-    planet: Option<Planet>,
+    shared: Option<Shared>,
+    /// Every world built so far, by frequency, kept so the size slider never stalls on a size it
+    /// has shown before. A `BTreeMap` so nothing depends on hash order.
+    planets: BTreeMap<u8, Planet>,
+    /// The frequency on show.
+    active: u8,
+    /// Sizes still to build in the background, popped from the back one per frame.
+    warm: Vec<u8>,
+    /// Where "New continents" draws its seeds from.
+    reroll: Mulberry32,
     halo: Option<crate::glow::Halo>,
     backdrop: Option<Backdrop>,
     camera: Camera,
     trackball: Trackball,
     input: Input,
     cursor: (f32, f32),
+    /// Taps since the last frame, in logical pixels, applied before it is drawn.
+    taps: Vec<(f32, f32)>,
+    /// The cursor moved since the hover was last picked.
+    hover_stale: bool,
+    /// The cursor is over the window rather than outside it.
+    cursor_in: bool,
+    /// The tile under the mouse, and the last tile tapped.
+    hovered: Option<TileId>,
+    picked: Option<TileId>,
 }
 
 /// Pointers currently down, and what the gesture they are making has done so far.
@@ -104,54 +142,63 @@ impl Input {
         Some(delta)
     }
 
-    fn release(&mut self, id: u64) {
+    /// Lifts pointer `id`. Returns where it was if the gesture was a tap: the only pointer down,
+    /// having travelled less than [`TAP_SLOP`] in all.
+    fn release(&mut self, id: u64) -> Option<(f32, f32)> {
+        let at = self.pointers.iter().find(|p| p.0 == id).map(|p| p.1);
+        let tap = at.filter(|_| self.pointers.len() == 1 && self.moved < TAP_SLOP);
         self.pointers.retain(|p| p.0 != id);
         if self.pointers.is_empty() {
             self.dragging = false;
         }
         self.pinch_start = 0.0;
+        tap
     }
 }
 
 impl App {
     /// An app showing the default world (`n = 8`, the prototype's default seed for that size).
     pub fn new(attributes: WindowAttributes) -> Self {
-        let world = cl_worldgen::generate_world(8, 8 * 7919);
-        let sphere = HexSphere::build(8);
         Self {
             window: None,
             gpu: Rc::new(RefCell::new(None)),
             egui: None,
             hud: Hud::default(),
-            world,
-            sphere,
+            settings: Settings::default(),
             attributes,
             renderer: None,
-            planet: None,
+            shared: None,
+            planets: BTreeMap::new(),
+            active: START_FREQUENCY,
+            warm: warm_queue(START_FREQUENCY),
+            reroll: Mulberry32::new(f64::from(default_seed(START_FREQUENCY))),
             halo: None,
             backdrop: None,
             camera: Camera::default(),
             trackball: Trackball::default(),
             input: Input::default(),
             cursor: (0.0, 0.0),
+            taps: Vec::new(),
+            hover_stale: false,
+            cursor_in: false,
+            hovered: None,
+            picked: None,
         }
     }
 
     fn hud_info(&self, gpu: &Gpu) -> HudInfo {
+        let planet = self.planets.get(&self.active);
+        let world = planet.map(|p| &p.world);
         HudInfo {
-            tiles: self.world.tiles.len(),
-            land: self
-                .world
-                .tiles
-                .iter()
-                .filter(|t| t.terrain.is_land())
-                .count(),
-            pentagons: self.sphere.pentagons().len(),
-            frequency: self.world.frequency,
-            seed: self.world.seed,
-            pixel_scale: gpu.pixel_scale(),
+            readout: world.map(World::readout).unwrap_or_default(),
+            tile: world
+                .zip(self.hovered.or(self.picked))
+                .and_then(|(w, t)| w.tile_line(t)),
+            frequency: self.active,
+            seed: world.map_or(0, |w| w.snapshot.seed),
             target: gpu.target_extent(),
             build: crate::BUILD,
+            settings: self.settings,
         }
     }
 
@@ -211,31 +258,179 @@ impl App {
             self.trackball.drag(dx, dy);
         }
     }
-    /// Builds the renderer and uploads the planet, once the GPU exists.
+    /// Builds the renderer, the shared textures and the opening world, once the GPU exists.
     fn ensure_scene(&mut self, gpu: &Gpu) {
         if self.renderer.is_some() {
             return;
         }
         let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.target_format());
-        let planet = Planet::new(
-            &mut renderer,
+        // The sky is sized and seeded from the first world that asks, which is this one, and then
+        // shared by every size and every reroll.
+        self.shared = Some(Shared::new(
+            &renderer,
             &gpu.device,
             &gpu.queue,
-            self.sphere.clone(),
-            self.world.clone(),
-        );
-        // The halo is sized against the atmosphere, so it is built once the shell's radius is known.
-        self.halo = Some(crate::glow::Halo::new(
-            &mut renderer,
-            &gpu.device,
-            &gpu.queue,
-            planet.air_radius,
+            default_seed(self.active),
         ));
-        self.planet = Some(planet);
         let (w, h) = gpu.target_extent();
         self.backdrop = Some(Backdrop::new(&mut renderer, &gpu.device, w, h));
         self.renderer = Some(renderer);
+        self.show(gpu, self.active);
     }
+
+    /// Builds and uploads the world of size `n` grown from `seed`, replacing any cached one.
+    fn build(&mut self, gpu: &Gpu, n: u8, seed: u32) {
+        let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref()) else {
+            return;
+        };
+        let planet = Planet::new(
+            renderer,
+            &gpu.device,
+            &gpu.queue,
+            shared,
+            World::generate(n, seed),
+        );
+        self.planets.insert(n, planet);
+    }
+
+    /// The prototype's `rebuild(n)`: shows the world of size `n`, building it if no cached one
+    /// exists, and forgets the hovered and picked tiles, which belonged to the old tiling.
+    fn show(&mut self, gpu: &Gpu, n: u8) {
+        let n = n.clamp(MIN_FREQUENCY, MAX_FREQUENCY);
+        if !self.planets.contains_key(&n) {
+            self.build(gpu, n, default_seed(n));
+        }
+        self.active = n;
+        self.hovered = None;
+        self.picked = None;
+        let Some(planet) = self.planets.get(&n) else {
+            return;
+        };
+        let air = planet.world.air.radius;
+        let renderer = self
+            .renderer
+            .as_mut()
+            .expect("the scene exists before a world is shown");
+        match &mut self.halo {
+            Some(halo) => halo.set_air_radius(air),
+            // The halo is sized against the atmosphere, so it is built once a shell is known.
+            None => {
+                self.halo = Some(crate::glow::Halo::new(
+                    renderer,
+                    &gpu.device,
+                    &gpu.queue,
+                    air,
+                ));
+            }
+        }
+    }
+
+    /// The prototype's `regenTerrain`: the current size regrown from a new seed. Its edits do not
+    /// survive.
+    fn reroll(&mut self, gpu: &Gpu) {
+        let seed = reroll_seed(&mut self.reroll);
+        self.build(gpu, self.active, seed);
+        self.show(gpu, self.active);
+    }
+
+    /// The ray under a logical-pixel position, in the planet's own frame.
+    fn planet_ray(&self, gpu: &Gpu, at: (f32, f32)) -> (glam::Vec3, glam::Vec3) {
+        let (tw, th) = gpu.target_extent();
+        let size = self.window.as_ref().map_or((1.0, 1.0), |w| {
+            let s = w.inner_size().to_logical::<f32>(w.scale_factor());
+            (s.width, s.height)
+        });
+        let ray = self.camera.ray(tw as f32 / th as f32, ndc(at, size));
+        self.trackball.to_planet(ray)
+    }
+
+    /// The tile under a logical-pixel position, if any.
+    fn pick(&self, gpu: &Gpu, at: (f32, f32)) -> Option<TileId> {
+        let planet = self.planets.get(&self.active)?;
+        let (origin, dir) = self.planet_ray(gpu, at);
+        planet.world.pick(origin, dir)
+    }
+
+    /// The prototype's `endPointer` for a tap: the click mode's edit on the tile under it, which
+    /// then becomes the picked tile. A tap on space clears the pick.
+    fn apply_taps(&mut self, gpu: &Gpu) {
+        let mode = self.settings.mode;
+        for at in std::mem::take(&mut self.taps) {
+            let tile = self.pick(gpu, at);
+            if let Some(t) = tile {
+                self.edit(gpu, |w| w.tap(t, mode));
+            }
+            self.picked = tile;
+        }
+    }
+
+    /// Runs `edit` on the world on show and uploads what it changed.
+    fn edit(&mut self, gpu: &Gpu, edit: impl FnOnce(&mut World) -> crate::world::Rebuild) {
+        let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref()) else {
+            return;
+        };
+        let Some(planet) = self.planets.get_mut(&self.active) else {
+            return;
+        };
+        let rebuild = edit(&mut planet.world);
+        if !rebuild.is_empty() {
+            planet.apply(renderer, &gpu.device, &gpu.queue, shared, rebuild);
+        }
+    }
+
+    /// Picks the hovered tile again after the mouse moved. Over a panel, or outside the window,
+    /// nothing is hovered — the prototype's `pointerleave` — and the readout falls back to the
+    /// picked tile.
+    ///
+    /// While a pointer holds the planet the hover stays as it was, as the prototype's `pointermove`
+    /// returns early for a drag; the release marks it stale again.
+    fn update_hover(&mut self, gpu: &Gpu, over_ui: bool) {
+        if !self.hover_stale || self.input.dragging {
+            return;
+        }
+        self.hover_stale = false;
+        self.hovered = if self.cursor_in && !over_ui {
+            self.pick(gpu, self.cursor)
+        } else {
+            None
+        };
+    }
+
+    /// Builds one more size in the background, as the prototype's idle callback does.
+    fn warm_one(&mut self, gpu: &Gpu) {
+        while let Some(n) = self.warm.pop() {
+            if !self.planets.contains_key(&n) {
+                self.build(gpu, n, default_seed(n));
+                return;
+            }
+        }
+    }
+
+    /// Carries out what the HUD asked for this frame.
+    fn apply_actions(&mut self, gpu: &mut Gpu, actions: Vec<HudAction>) {
+        for action in actions {
+            if self.settings.apply(action) {
+                if let HudAction::SetPixelScale(s) = action {
+                    gpu.set_pixel_scale(s);
+                }
+                continue;
+            }
+            match action {
+                HudAction::SetFrequency(n) => self.show(gpu, n),
+                HudAction::NewContinents => self.reroll(gpu),
+                HudAction::ClearTerritory => self.edit(gpu, World::clear_territory),
+                HudAction::ClearCover => self.edit(gpu, World::clear_cover),
+                // Settings, already applied by `Settings::apply` above.
+                HudAction::SetPixelScale(_)
+                | HudAction::SetAir(_)
+                | HudAction::SetClouds(_)
+                | HudAction::SetEdges(_)
+                | HudAction::SetDrift(_)
+                | HudAction::SetMode(_) => {}
+            }
+        }
+    }
+
     fn redraw(&mut self) {
         let Some(window) = self.window.clone() else {
             return;
@@ -244,12 +439,20 @@ impl App {
         let mut guard = gpu_cell.borrow_mut();
         let Some(gpu) = guard.as_mut() else { return };
         self.ensure_egui(&window, gpu);
+        self.ensure_scene(gpu);
+        self.apply_taps(gpu);
+        let over_ui = self
+            .egui
+            .as_ref()
+            .is_some_and(|e| e.ctx.is_pointer_over_egui());
+        self.update_hover(gpu, over_ui);
         let info = self.hud_info(gpu);
 
-        self.ensure_scene(gpu);
-
-        // Inertia, idle drift and the surf all advance here, so one redraw is one frame.
-        self.trackball.step(false);
+        // Inertia and idle drift run only while no pointer holds the planet, as the prototype's
+        // `if (!dragging)` has it.
+        if !self.input.dragging {
+            self.trackball.step(self.settings.drift);
+        }
         let (tw, th) = gpu.target_extent();
         let aspect = tw as f32 / th as f32;
         if let Some(renderer) = &self.renderer {
@@ -261,7 +464,7 @@ impl App {
                 },
             );
         }
-        if let Some(planet) = &mut self.planet {
+        if let Some(planet) = self.planets.get_mut(&self.active) {
             planet.animate(&gpu.queue, now_ms());
             planet.set_model(&gpu.queue, self.trackball.model());
             planet.set_camera_distance(&gpu.queue, self.camera.distance());
@@ -273,6 +476,11 @@ impl App {
         if let (Some(renderer), Some(backdrop)) = (&self.renderer, &mut self.backdrop) {
             backdrop.resize(renderer, &gpu.device, tw, th);
         }
+        let layers = Layers {
+            air: self.settings.air,
+            clouds: self.settings.clouds,
+            edges: self.settings.edges,
+        };
 
         let Some(mut frame) = gpu.frame() else { return };
         {
@@ -291,11 +499,12 @@ impl App {
             // the planet that follows.
             let mut pass = frame.scene_pass(None, true);
             if let Some(renderer) = &self.renderer {
-                if let Some(halo) = &self.halo {
+                // The halo is part of the air: the `Air` toggle hides both.
+                if let Some(halo) = self.halo.as_ref().filter(|_| layers.air) {
                     halo.draw(renderer, &mut pass);
                 }
-                if let Some(planet) = &self.planet {
-                    planet.draw(renderer, &mut pass);
+                if let Some(planet) = self.planets.get(&self.active) {
+                    planet.draw(renderer, &mut pass, layers);
                 }
             }
         }
@@ -304,9 +513,9 @@ impl App {
         let egui = self.egui.as_mut().expect("created above");
         let raw_input = egui.state.take_egui_input(&window);
         let hud = &mut self.hud;
-        let mut action = HudAction::None;
+        let mut actions = Vec::new();
         let output = egui.ctx.run_ui(raw_input, |ctx| {
-            action = hud.ui(ctx, &info);
+            actions = hud.ui(ctx, &info);
         });
         egui.state
             .handle_platform_output(&window, output.platform_output);
@@ -358,9 +567,10 @@ impl App {
         gpu.queue.submit(extra);
         frame.finish();
 
-        if let HudAction::SetPixelScale(s) = action {
-            gpu.set_pixel_scale(s);
-        }
+        self.apply_actions(gpu, actions);
+        // Sizes not yet shown are built in the background, one a frame and only once the opening
+        // world is on screen, so the slider never waits on a size it has not seen.
+        self.warm_one(gpu);
         // The surf steps and a flick decays on a clock, so the loop runs continuously, as the
         // prototype's requestAnimationFrame does.
         window.request_redraw();
@@ -382,7 +592,8 @@ impl ApplicationHandler for App {
         self.window = Some(window.clone());
         let slot = self.gpu.clone();
         let init = async move {
-            match Gpu::new(window.clone(), size.width, size.height, scale, PIXEL_SCALE).await {
+            let pixel_scale = Settings::default().pixel_scale;
+            match Gpu::new(window.clone(), size.width, size.height, scale, pixel_scale).await {
                 Ok(mut gpu) => {
                     // A `Resized` that arrived while this future was awaiting the adapter found
                     // no GPU to resize; asking the window again is what catches it.
@@ -411,6 +622,26 @@ impl ApplicationHandler for App {
                 window.request_redraw();
             }
             if response.consumed {
+                // A gesture that began on the planet still ends when its pointer lifts over a
+                // panel; only the tap it might have been is egui's.
+                match &event {
+                    WindowEvent::MouseInput {
+                        state: ElementState::Released,
+                        button: winit::event::MouseButton::Left,
+                        ..
+                    } => {
+                        self.input.release(MOUSE);
+                    }
+                    WindowEvent::Touch(touch)
+                        if matches!(
+                            touch.phase,
+                            winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled
+                        ) =>
+                    {
+                        self.input.release(touch.id);
+                    }
+                    _ => {}
+                }
                 return;
             }
         }
@@ -433,13 +664,22 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let logical = self.to_logical(position.x, position.y);
+                self.cursor_in = true;
+                self.hover_stale = true;
                 self.pointer_moved(MOUSE, logical);
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor_in = false;
+                self.hover_stale = true;
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if button == winit::event::MouseButton::Left {
                     match state {
                         ElementState::Pressed => self.pointer_pressed(MOUSE, self.cursor),
-                        ElementState::Released => self.input.release(MOUSE),
+                        ElementState::Released => {
+                            self.taps.extend(self.input.release(MOUSE));
+                            self.hover_stale = true;
+                        }
                     }
                 }
             }
@@ -458,7 +698,9 @@ impl ApplicationHandler for App {
                 match touch.phase {
                     winit::event::TouchPhase::Started => self.pointer_pressed(id, at),
                     winit::event::TouchPhase::Moved => self.pointer_moved(id, at),
-                    winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => {
+                    winit::event::TouchPhase::Ended => self.taps.extend(self.input.release(id)),
+                    // A cancelled touch is never a tap (`pointercancel`).
+                    winit::event::TouchPhase::Cancelled => {
                         self.input.release(id);
                     }
                 }
@@ -484,6 +726,50 @@ mod tests {
         // A window that still reports nothing keeps what it was created at rather than collapsing.
         assert_eq!(startup_size((1280, 720), (0, 0)), (1280, 720));
         assert_eq!(startup_size((1280, 720), (1000, 0)), (1280, 720));
+    }
+
+    #[test]
+    fn a_short_single_press_is_a_tap() {
+        let mut input = Input::default();
+        input.press(MOUSE, (10.0, 10.0), 3.3);
+        input.moved_to(MOUSE, (12.0, 13.0));
+        assert_eq!(input.release(MOUSE), Some((12.0, 13.0)), "5 px of travel");
+        assert!(!input.dragging);
+
+        input.press(MOUSE, (10.0, 10.0), 3.3);
+        input.moved_to(MOUSE, (13.0, 13.0));
+        assert_eq!(input.release(MOUSE), None, "6 px of travel is a drag");
+
+        // A pinch is no tap: the first finger up leaves another down, and the travel the pinch
+        // took counts against the last one, as the prototype's `moved` does.
+        input.press(1, (0.0, 0.0), 3.3);
+        input.press(2, (50.0, 0.0), 3.3);
+        input.moved_to(2, (90.0, 0.0));
+        assert_eq!(input.release(2), None, "another finger is still down");
+        assert_eq!(input.release(1), None, "the pinch travelled 40 px");
+        // A release of a pointer that never went down, as when egui took the press.
+        assert_eq!(input.release(MOUSE), None);
+    }
+
+    #[test]
+    fn every_other_size_is_warmed_smallest_first() {
+        let mut q = warm_queue(8);
+        assert_eq!(q.len(), 10);
+        assert!(!q.contains(&8));
+        let order: Vec<u8> = std::iter::from_fn(|| q.pop()).collect();
+        assert_eq!(order, [2, 3, 4, 5, 6, 7, 9, 10, 11, 12]);
+    }
+
+    #[test]
+    fn rerolls_replay_and_stay_in_the_prototypes_range() {
+        let seed = f64::from(default_seed(START_FREQUENCY));
+        let mut a = Mulberry32::new(seed);
+        let mut b = Mulberry32::new(seed);
+        let first: Vec<u32> = (0..64).map(|_| reroll_seed(&mut a)).collect();
+        let second: Vec<u32> = (0..64).map(|_| reroll_seed(&mut b)).collect();
+        assert_eq!(first, second);
+        assert!(first.iter().all(|&s| f64::from(s) < REROLL_RANGE));
+        assert!(first.windows(2).any(|w| w[0] != w[1]), "{first:?}");
     }
 
     #[test]
