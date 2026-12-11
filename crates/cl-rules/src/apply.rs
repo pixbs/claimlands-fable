@@ -1,5 +1,7 @@
-//! `apply`: validate, then mutate. Each command handler checks every precondition before it
-//! touches the state, so a refused command leaves the state exactly as it was.
+//! `apply`: validate, then mutate. Every command is checked in full before the state is touched,
+//! so a refused command leaves the state exactly as it was. The checks of the purchases (build,
+//! recruit, upgrade) live in [`purchase`], which [`crate::legal_commands`] calls too, so the
+//! enumeration of legal commands and `apply` cannot disagree.
 
 use cl_model::{Board, Cover, TileId, UnitKind};
 
@@ -11,7 +13,7 @@ use crate::constants::{
 };
 use crate::feeding::feed_towns;
 use crate::movement::move_unit;
-use crate::state::{GameState, Territory, Treasury, Unit, territories, territory_of};
+use crate::state::{GameState, Treasury, Unit, territories};
 use crate::upkeep::pay_upkeep;
 use crate::victory::check_victory;
 
@@ -26,12 +28,23 @@ pub fn apply(
     }
     match cmd {
         Command::EndTurn => Ok(end_turn(state, board)),
-        Command::BuildField { at } => build(state, board, at, Cover::Field),
-        Command::BuildTown { at } => build(state, board, at, Cover::Town),
-        Command::RecruitPawn { at } => recruit(state, board, at),
-        Command::Upgrade { at } => upgrade(state, board, at),
         Command::MoveUnit { from, to } => move_unit(state, board, from, to),
+        Command::BuildField { at } => checked_buy(state, board, at, Request::Field),
+        Command::BuildTown { at } => checked_buy(state, board, at, Request::Town),
+        Command::RecruitPawn { at } => checked_buy(state, board, at, Request::Pawn),
+        Command::Upgrade { at } => checked_buy(state, board, at, Request::Upgrade),
     }
+}
+
+/// R-BLD-01, R-BLD-02, R-UNIT-01, R-UNIT-08, R-UNIT-09: [`purchase`], then [`buy`].
+fn checked_buy(
+    state: &mut GameState,
+    board: &dyn Board,
+    at: TileId,
+    request: Request,
+) -> Result<Vec<Event>, RuleError> {
+    let order = purchase(state, &TerritoryIndex::new(state, board), at, request)?;
+    Ok(buy(state, order))
 }
 
 pub(crate) fn check_tile(state: &GameState, id: TileId) -> Result<(), RuleError> {
@@ -44,149 +57,242 @@ pub(crate) fn check_tile(state: &GameState, id: TileId) -> Result<(), RuleError>
     Ok(())
 }
 
-/// The current faction's territory around `id`, with a capital to pay from.
-fn own_territory(
-    state: &GameState,
-    board: &dyn Board,
-    id: TileId,
-) -> Result<(Territory, TileId), RuleError> {
-    check_tile(state, id)?;
-    if state.tile(id).owner != Some(state.current) {
-        return Err(RuleError::NotOwned(id));
-    }
-    let territory = territory_of(state, board, id).ok_or(RuleError::NotOwned(id))?;
-    let capital = territory.capital.ok_or(RuleError::NoCapital(id))?;
-    Ok((territory, capital))
+/// What the purchase rules read about one territory, counted once per command (or once per
+/// enumeration) instead of once per tile.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TerritorySummary {
+    /// The capital that pays, if the territory has one.
+    pub(crate) capital: Option<TileId>,
+    /// Towns in the territory (R-BLD-01).
+    towns: i64,
+    /// Fields in the territory (R-BLD-02).
+    fields: i64,
+    /// Units standing in the territory, any kind (R-UNIT-01).
+    units: i64,
+    /// Warriors and knights (R-UNIT-08).
+    veterans: i64,
+    /// Knights (R-UNIT-09).
+    knights: i64,
 }
 
-fn pay(state: &mut GameState, capital: TileId, cost: i64) -> Result<Event, RuleError> {
-    let treasury = state.treasuries.entry(capital).or_default();
-    if treasury.gold < cost {
+/// Every territory of the board, summarised, and which one each tile belongs to. Built in one
+/// pass over [`territories`], so asking about every tile of the board stays linear.
+#[derive(Debug, Clone)]
+pub(crate) struct TerritoryIndex {
+    of: Vec<Option<usize>>,
+    summaries: Vec<TerritorySummary>,
+}
+
+impl TerritoryIndex {
+    pub(crate) fn new(state: &GameState, board: &dyn Board) -> Self {
+        let mut of = vec![None; state.tiles.len()];
+        let mut summaries = Vec::new();
+        for (i, territory) in territories(state, board).into_iter().enumerate() {
+            for &id in &territory.tiles {
+                of[id.index()] = Some(i);
+            }
+            let count = |n: usize| i64::try_from(n).expect("tile counts fit in i64");
+            summaries.push(TerritorySummary {
+                capital: territory.capital,
+                towns: count(territory.count_cover(state, Cover::Town)),
+                fields: count(territory.count_cover(state, Cover::Field)),
+                units: count(territory.count_units(state, |_| true)),
+                veterans: count(territory.count_units(state, |k| k != UnitKind::Pawn)),
+                knights: count(territory.count_units(state, |k| k == UnitKind::Knight)),
+            });
+        }
+        Self { of, summaries }
+    }
+
+    /// The territory of an owned tile; `None` for unowned tiles and ids beyond the board.
+    pub(crate) fn get(&self, id: TileId) -> Option<&TerritorySummary> {
+        let i = (*self.of.get(id.index())?)?;
+        Some(&self.summaries[i])
+    }
+}
+
+/// The commands that spend a territory's gold on one tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Request {
+    /// `Command::Upgrade` (R-UNIT-08, R-UNIT-09).
+    Upgrade,
+    /// `Command::RecruitPawn` (R-UNIT-01).
+    Pawn,
+    /// `Command::BuildField` (R-BLD-02).
+    Field,
+    /// `Command::BuildTown` (R-BLD-01).
+    Town,
+}
+
+impl Request {
+    /// Every request, in the order [`crate::legal_commands`] lists them on a tile.
+    pub(crate) const ALL: [Request; 4] = [
+        Request::Upgrade,
+        Request::Pawn,
+        Request::Field,
+        Request::Town,
+    ];
+
+    /// The command that makes this request on `at`.
+    pub(crate) fn command(self, at: TileId) -> Command {
+        match self {
+            Request::Upgrade => Command::Upgrade { at },
+            Request::Pawn => Command::RecruitPawn { at },
+            Request::Field => Command::BuildField { at },
+            Request::Town => Command::BuildTown { at },
+        }
+    }
+}
+
+/// What an accepted purchase produces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Goods {
+    /// A town or field (R-BLD-01, R-BLD-02).
+    Cover(Cover),
+    /// A pawn (R-UNIT-01).
+    Pawn,
+    /// The new rank of the unit on the tile (R-UNIT-08, R-UNIT-09).
+    Rank(UnitKind),
+}
+
+/// A purchase that passed every check: what to make where, and who pays how much.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Purchase {
+    at: TileId,
+    goods: Goods,
+    /// Capital of the paying territory.
+    pub(crate) capital: TileId,
+    cost: i64,
+}
+
+/// Checks a purchase on `at` for the current faction without touching the state; `apply`
+/// carries out exactly the purchases this accepts. `index` must describe `state`. The match
+/// being over is `apply`'s check, not this one's.
+pub(crate) fn purchase(
+    state: &GameState,
+    index: &TerritoryIndex,
+    at: TileId,
+    request: Request,
+) -> Result<Purchase, RuleError> {
+    check_tile(state, at)?;
+    if state.tile(at).owner != Some(state.current) {
+        return Err(RuleError::NotOwned(at));
+    }
+    let territory = index.get(at).ok_or(RuleError::NotOwned(at))?;
+    let capital = territory.capital.ok_or(RuleError::NoCapital(at))?;
+    let (goods, cost) = match request {
+        // R-BLD-01 / R-BLD-02: on an owned empty tile; each building of the kind already in the
+        // territory adds one gold.
+        Request::Town | Request::Field => {
+            if state.tile(at).cover != Cover::None {
+                return Err(RuleError::NotEmpty(at));
+            }
+            if request == Request::Town {
+                (Goods::Cover(Cover::Town), TOWN_BASE_COST + territory.towns)
+            } else {
+                (
+                    Goods::Cover(Cover::Field),
+                    FIELD_BASE_COST + territory.fields,
+                )
+            }
+        }
+        // R-UNIT-01: on an owned free land tile; each unit already in the territory adds one.
+        Request::Pawn => {
+            if state.tile(at).unit.is_some() {
+                return Err(RuleError::Occupied(at));
+            }
+            (Goods::Pawn, PAWN_BASE_COST + territory.units)
+        }
+        // R-UNIT-08 / R-UNIT-09: one rank up; needs the unit's action.
+        Request::Upgrade => {
+            let unit = state
+                .tile(at)
+                .unit
+                .filter(|u| u.owner == state.current)
+                .ok_or(RuleError::NoUnit(at))?;
+            if unit.acted {
+                return Err(RuleError::AlreadyActed(at));
+            }
+            match unit.kind {
+                UnitKind::Pawn => (
+                    Goods::Rank(UnitKind::Warrior),
+                    WARRIOR_UPGRADE_BASE_COST + territory.veterans,
+                ),
+                UnitKind::Warrior => (
+                    Goods::Rank(UnitKind::Knight),
+                    KNIGHT_UPGRADE_BASE_COST + KNIGHT_UPGRADE_STEP * territory.knights,
+                ),
+                UnitKind::Knight => return Err(RuleError::MaxRank(at)),
+            }
+        }
+    };
+    let available = state.treasuries.get(&capital).map_or(0, |t| t.gold);
+    if available < cost {
         return Err(RuleError::CannotAfford {
             needed: cost,
-            available: treasury.gold,
+            available,
         });
     }
-    treasury.gold -= cost;
-    Ok(Event::TreasuryChanged {
+    Ok(Purchase {
+        at,
+        goods,
         capital,
-        gold: -cost,
-        wheat: 0,
+        cost,
     })
 }
 
-/// R-BLD-01 / R-BLD-02: a town or field on an owned empty tile, paid by the territory's capital.
-fn build(
-    state: &mut GameState,
-    board: &dyn Board,
-    at: TileId,
-    cover: Cover,
-) -> Result<Vec<Event>, RuleError> {
-    let (territory, capital) = own_territory(state, board, at)?;
-    if state.tile(at).cover != Cover::None {
-        return Err(RuleError::NotEmpty(at));
-    }
-    let existing = territory.count_cover(state, cover) as i64;
-    let base = if cover == Cover::Town {
-        TOWN_BASE_COST
-    } else {
-        FIELD_BASE_COST
+/// Carries out a purchase that [`purchase`] accepted on this state: pays, then builds, recruits
+/// or upgrades. An upgraded unit has used its action.
+fn buy(state: &mut GameState, order: Purchase) -> Vec<Event> {
+    let Purchase {
+        at,
+        goods,
+        capital,
+        cost,
+    } = order;
+    state.treasuries.entry(capital).or_default().gold -= cost;
+    let paid = Event::TreasuryChanged {
+        capital,
+        gold: -cost,
+        wheat: 0,
     };
-    let cost = base + existing;
-    let available = state.treasuries.get(&capital).map_or(0, |t| t.gold);
-    if available < cost {
-        return Err(RuleError::CannotAfford {
-            needed: cost,
-            available,
-        });
-    }
-    let paid = pay(state, capital, cost)?;
-    state.tile_mut(at).cover = cover;
-    Ok(vec![
-        paid,
-        Event::CoverChanged {
-            tile: at,
-            from: Cover::None,
-            to: cover,
-        },
-    ])
-}
-
-/// R-UNIT-01: a pawn on an owned free land tile; cost 1 + units already in the territory.
-fn recruit(state: &mut GameState, board: &dyn Board, at: TileId) -> Result<Vec<Event>, RuleError> {
-    let (territory, capital) = own_territory(state, board, at)?;
-    if state.tile(at).unit.is_some() {
-        return Err(RuleError::Occupied(at));
-    }
-    let cost = PAWN_BASE_COST + territory.count_units(state, |_| true) as i64;
-    let available = state.treasuries.get(&capital).map_or(0, |t| t.gold);
-    if available < cost {
-        return Err(RuleError::CannotAfford {
-            needed: cost,
-            available,
-        });
-    }
-    let paid = pay(state, capital, cost)?;
-    let born = state.turn;
-    let owner = state.current;
-    state.tile_mut(at).unit = Some(Unit {
-        kind: UnitKind::Pawn,
-        owner,
-        born,
-        acted: false,
-    });
-    Ok(vec![
-        paid,
-        Event::UnitCreated {
-            tile: at,
-            kind: UnitKind::Pawn,
-        },
-    ])
-}
-
-/// R-UNIT-08 / R-UNIT-09: one rank up; needs and consumes the unit's action.
-fn upgrade(state: &mut GameState, board: &dyn Board, at: TileId) -> Result<Vec<Event>, RuleError> {
-    let (territory, capital) = own_territory(state, board, at)?;
-    let unit = state
-        .tile(at)
-        .unit
-        .filter(|u| u.owner == state.current)
-        .ok_or(RuleError::NoUnit(at))?;
-    if unit.acted {
-        return Err(RuleError::AlreadyActed(at));
-    }
-    let (next, cost) = match unit.kind {
-        UnitKind::Pawn => {
-            let veterans = territory.count_units(state, |k| k != UnitKind::Pawn) as i64;
-            (UnitKind::Warrior, WARRIOR_UPGRADE_BASE_COST + veterans)
+    let made = match goods {
+        Goods::Cover(cover) => {
+            state.tile_mut(at).cover = cover;
+            Event::CoverChanged {
+                tile: at,
+                from: Cover::None,
+                to: cover,
+            }
         }
-        UnitKind::Warrior => {
-            let knights = territory.count_units(state, |k| k == UnitKind::Knight) as i64;
-            (
-                UnitKind::Knight,
-                KNIGHT_UPGRADE_BASE_COST + KNIGHT_UPGRADE_STEP * knights,
-            )
+        Goods::Pawn => {
+            let unit = Unit {
+                kind: UnitKind::Pawn,
+                owner: state.current,
+                born: state.turn,
+                acted: false,
+            };
+            state.tile_mut(at).unit = Some(unit);
+            Event::UnitCreated {
+                tile: at,
+                kind: UnitKind::Pawn,
+            }
         }
-        UnitKind::Knight => return Err(RuleError::MaxRank(at)),
+        Goods::Rank(next) => {
+            let unit = state
+                .tile_mut(at)
+                .unit
+                .as_mut()
+                .expect("purchase checked the unit");
+            unit.kind = next;
+            unit.acted = true;
+            Event::UnitUpgraded {
+                tile: at,
+                kind: next,
+            }
+        }
     };
-    let available = state.treasuries.get(&capital).map_or(0, |t| t.gold);
-    if available < cost {
-        return Err(RuleError::CannotAfford {
-            needed: cost,
-            available,
-        });
-    }
-    let paid = pay(state, capital, cost)?;
-    let u = state.tile_mut(at).unit.as_mut().expect("checked above");
-    u.kind = next;
-    u.acted = true;
-    Ok(vec![
-        paid,
-        Event::UnitUpgraded {
-            tile: at,
-            kind: next,
-        },
-    ])
+    vec![paid, made]
 }
 
 /// R-TURN-02: for each territory of the faction that ends its turn, income (R-ECO-01..03), then

@@ -128,7 +128,10 @@ impl Dirty {
             | Event::UnitMoved { .. }
             | Event::UnitDied { .. } => self.unit_changed(),
             // A new turn hands the units' actions to the next faction and its capitals' purses; a
-            // treasury change can make a capital able or unable to afford something.
+            // treasury change can make a capital able or unable to afford something. A star can
+            // also change on a tile no event names (a purchase spends gold another upgrade needed,
+            // a move frees a neighbour's way), so `World::update` also places the stars again
+            // whenever the snapshot's `can_act` / `can_build` differ, whatever this records.
             Event::TurnStarted { .. } | Event::TreasuryChanged { .. } => {
                 self.availability_changed();
             }
