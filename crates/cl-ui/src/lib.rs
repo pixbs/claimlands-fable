@@ -279,6 +279,15 @@ fn icon_button(
     response
 }
 
+/// Whether `pos` lies on one of the HUD's panels or buttons as they were laid out in the last pass.
+/// The app asks this of a press as it arrives, before the pass that would bring egui's own pointer
+/// up to date. The HUD is drawn only in areas; the background layer under them is the bare screen,
+/// which belongs to the planet.
+pub fn covers(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    ctx.layer_id_at(pos)
+        .is_some_and(|layer| layer.order != Order::Background)
+}
+
 /// The top-left readout, the bottom controls, the painting rail and the debug toggle, mirroring
 /// the prototype's `#readout`, `#controls`, `#tools` and `#dbg`.
 #[derive(Debug, Default)]
@@ -589,6 +598,32 @@ mod tests {
         for _ in 0..3 {
             assert!(frame(&ctx, &mut hud, &info, vec![]).is_empty());
         }
+    }
+
+    #[test]
+    fn the_hud_covers_its_panels_and_buttons_and_nothing_else() {
+        let ctx = context();
+        let mut hud = Hud::default();
+        let info = HudInfo::default();
+        for _ in 0..2 {
+            frame(&ctx, &mut hud, &info, vec![]);
+        }
+        let toggle = pos2(SCREEN.right() - EDGE - TOGGLE / 2.0, EDGE + TOGGLE / 2.0);
+        let rail = pos2(EDGE + TOOL / 2.0, SCREEN.center().y);
+        let readout = pos2(EDGE + 20.0, EDGE + 20.0);
+        let controls = pos2(SCREEN.center().x, SCREEN.bottom() - EDGE - 5.0);
+        assert!(covers(&ctx, toggle));
+        assert!(covers(&ctx, rail));
+        assert!(!covers(&ctx, SCREEN.center()), "the planet");
+        assert!(!covers(&ctx, readout), "closed panels cover nothing");
+        assert!(!covers(&ctx, controls));
+        hud.debug = true;
+        for _ in 0..2 {
+            frame(&ctx, &mut hud, &info, vec![]);
+        }
+        assert!(covers(&ctx, readout));
+        assert!(covers(&ctx, controls));
+        assert!(!covers(&ctx, SCREEN.center()));
     }
 
     #[test]

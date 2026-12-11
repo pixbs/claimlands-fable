@@ -94,8 +94,11 @@ pub struct App {
     trackball: Trackball,
     input: Input,
     cursor: (f32, f32),
-    /// Taps since the last frame, in logical pixels, applied before it is drawn.
-    taps: Vec<(f32, f32)>,
+    /// Taps since the last frame, applied in the frame that follows.
+    taps: Vec<Tap>,
+    /// egui took a press or release that its next pass has yet to see, so a HUD action may be
+    /// waiting on it.
+    hud_input: bool,
     /// The cursor moved since the hover was last picked.
     hover_stale: bool,
     /// The cursor is over the window rather than outside it.
@@ -103,6 +106,17 @@ pub struct App {
     /// The tile under the mouse, and the last tile tapped.
     hovered: Option<TileId>,
     picked: Option<TileId>,
+}
+
+/// A tap waiting for the next frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Tap {
+    /// Where, in logical pixels.
+    at: (f32, f32),
+    /// It came after a press or release the HUD took, which egui only acts on in the frame's egui
+    /// pass. The tap waits for that pass, so a click on `Claim` followed at once by a tap on a
+    /// tile claims the tile, as the prototype's DOM handlers, run in order, have it.
+    after_hud: bool,
 }
 
 /// Pointers currently down, and what the gesture they are making has done so far.
@@ -179,6 +193,7 @@ impl App {
             input: Input::default(),
             cursor: (0.0, 0.0),
             taps: Vec::new(),
+            hud_input: false,
             hover_stale: false,
             cursor_in: false,
             hovered: None,
@@ -232,6 +247,17 @@ impl App {
     fn to_logical(&self, x: f64, y: f64) -> (f32, f32) {
         let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
         ((x / scale) as f32, (y / scale) as f32)
+    }
+
+    /// Whether a logical-pixel position is on one of the HUD's panels or buttons, hit-tested
+    /// against where they were laid out last frame. egui's own idea of the pointer is only brought
+    /// up to date by the next pass, which is too late for an event that arrives now: a touch lands
+    /// with no hover before it, and a quick click can arrive before the frame that would have seen
+    /// the pointer move.
+    fn over_hud(&self, at: (f32, f32)) -> bool {
+        self.egui
+            .as_ref()
+            .is_some_and(|e| cl_ui::covers(&e.ctx, egui::pos2(at.0, at.1)))
     }
 
     fn pointer_pressed(&mut self, id: u64, at: (f32, f32)) {
@@ -352,15 +378,40 @@ impl App {
     }
 
     /// The prototype's `endPointer` for a tap: the click mode's edit on the tile under it, which
-    /// then becomes the picked tile. A tap on space clears the pick.
-    fn apply_taps(&mut self, gpu: &Gpu) {
+    /// then becomes the picked tile. A tap on space clears the pick. Applies the taps that came
+    /// before any HUD input (`after_hud` false), or those that came after it, before and after the
+    /// egui pass respectively.
+    fn apply_taps(&mut self, gpu: &Gpu, after_hud: bool) {
         let mode = self.settings.mode;
-        for at in std::mem::take(&mut self.taps) {
+        for Tap { at, .. } in self.take_taps(after_hud) {
             let tile = self.pick(gpu, at);
             if let Some(t) = tile {
                 self.edit(gpu, |w| w.tap(t, mode));
             }
+            // The tile line shows the tapped tile until the mouse moves again, as `endPointer`'s
+            // `writeTileLine(t)` has it.
             self.picked = tile;
+            self.hovered = None;
+            self.hover_stale = false;
+        }
+    }
+
+    /// Removes and returns the queued taps that came after HUD input, or those that did not.
+    fn take_taps(&mut self, after_hud: bool) -> Vec<Tap> {
+        let (now, later) = std::mem::take(&mut self.taps)
+            .into_iter()
+            .partition(|t| t.after_hud == after_hud);
+        self.taps = later;
+        now
+    }
+
+    /// Queues a tap for the next frame, noting whether HUD input came before it.
+    fn queue_tap(&mut self, tap: Option<(f32, f32)>) {
+        if let Some(at) = tap {
+            self.taps.push(Tap {
+                at,
+                after_hud: self.hud_input,
+            });
         }
     }
 
@@ -443,11 +494,8 @@ impl App {
         let Some(gpu) = guard.as_mut() else { return };
         self.ensure_egui(&window, gpu);
         self.ensure_scene(gpu);
-        self.apply_taps(gpu);
-        let over_ui = self
-            .egui
-            .as_ref()
-            .is_some_and(|e| e.ctx.is_pointer_over_egui());
+        self.apply_taps(gpu, false);
+        let over_ui = self.over_hud(self.cursor);
         self.update_hover(gpu, over_ui);
         let info = self.hud_info(gpu);
 
@@ -520,6 +568,7 @@ impl App {
         let output = egui.ctx.run_ui(raw_input, |ctx| {
             actions = hud.ui(ctx, &info);
         });
+        self.hud_input = false;
         egui.state
             .handle_platform_output(&window, output.platform_output);
         let clipped = egui.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -571,9 +620,19 @@ impl App {
         frame.finish();
 
         self.apply_actions(gpu, actions);
+        self.apply_taps(gpu, true);
         // Sizes not yet shown are built in the background, one a frame and only once the opening
-        // world is on screen, so the slider never waits on a size it has not seen.
-        self.warm_one(gpu);
+        // world is on screen, so the slider never waits on a size it has not seen. Like the
+        // prototype's `requestIdleCallback`, only while nothing is being dragged: a build takes a
+        // frame's worth of time and more at the larger sizes.
+        let busy = self.input.dragging
+            || self
+                .egui
+                .as_ref()
+                .is_some_and(|e| e.ctx.egui_is_using_pointer());
+        if !busy {
+            self.warm_one(gpu);
+        }
         // The surf steps and a flick decays on a clock, so the loop runs continuously, as the
         // prototype's requestAnimationFrame does.
         window.request_redraw();
@@ -624,7 +683,36 @@ impl ApplicationHandler for App {
             if response.repaint {
                 window.request_redraw();
             }
-            if response.consumed {
+            // Whether a press or a release is the HUD's is decided here, by where it lands, and not
+            // by egui-winit: its answer comes from egui's pointer as of the last pass. A touch lands
+            // with no hover before it, and a quick click can come before the frame that would have
+            // seen the pointer move, so that answer can be stale either way: a tap on a button
+            // would also edit the tile under it, and a tap on the planet just after a click on a
+            // panel would be lost. A pointer egui is still using (a slider drag) stays egui's.
+            let at = match &event {
+                WindowEvent::MouseInput { .. } => Some(self.cursor),
+                WindowEvent::Touch(touch) if touch.phase != winit::event::TouchPhase::Moved => {
+                    Some(self.to_logical(touch.location.x, touch.location.y))
+                }
+                _ => None,
+            };
+            let consumed = match at {
+                Some(at) => {
+                    self.over_hud(at)
+                        || self
+                            .egui
+                            .as_ref()
+                            .is_some_and(|e| e.ctx.egui_is_using_pointer())
+                }
+                None => response.consumed,
+            };
+            if consumed {
+                if matches!(
+                    event,
+                    WindowEvent::MouseInput { .. } | WindowEvent::Touch(_)
+                ) {
+                    self.hud_input = true;
+                }
                 // A gesture that began on the planet still ends when its pointer lifts over a
                 // panel; only the tap it might have been is egui's.
                 match &event {
@@ -680,7 +768,8 @@ impl ApplicationHandler for App {
                     match state {
                         ElementState::Pressed => self.pointer_pressed(MOUSE, self.cursor),
                         ElementState::Released => {
-                            self.taps.extend(self.input.release(MOUSE));
+                            let tap = self.input.release(MOUSE);
+                            self.queue_tap(tap);
                             self.hover_stale = true;
                         }
                     }
@@ -701,7 +790,10 @@ impl ApplicationHandler for App {
                 match touch.phase {
                     winit::event::TouchPhase::Started => self.pointer_pressed(id, at),
                     winit::event::TouchPhase::Moved => self.pointer_moved(id, at),
-                    winit::event::TouchPhase::Ended => self.taps.extend(self.input.release(id)),
+                    winit::event::TouchPhase::Ended => {
+                        let tap = self.input.release(id);
+                        self.queue_tap(tap);
+                    }
                     // A cancelled touch is never a tap (`pointercancel`).
                     winit::event::TouchPhase::Cancelled => {
                         self.input.release(id);
@@ -752,6 +844,31 @@ mod tests {
         assert_eq!(input.release(1), None, "the pinch travelled 40 px");
         // A release of a pointer that never went down, as when egui took the press.
         assert_eq!(input.release(MOUSE), None);
+    }
+
+    #[test]
+    fn a_tap_after_hud_input_waits_for_the_hud() {
+        let mut app = App::new(WindowAttributes::default());
+        app.queue_tap(Some((1.0, 1.0)));
+        app.queue_tap(None);
+        // A click the HUD took, then a tap: the tap must see what the click changed.
+        app.hud_input = true;
+        app.queue_tap(Some((2.0, 2.0)));
+        assert_eq!(
+            app.take_taps(false),
+            [Tap {
+                at: (1.0, 1.0),
+                after_hud: false
+            }]
+        );
+        assert_eq!(
+            app.take_taps(true),
+            [Tap {
+                at: (2.0, 2.0),
+                after_hud: true
+            }]
+        );
+        assert!(app.taps.is_empty());
     }
 
     #[test]
