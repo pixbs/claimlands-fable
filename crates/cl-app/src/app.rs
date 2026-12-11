@@ -12,7 +12,7 @@ use cl_noise::Mulberry32;
 use cl_render::{Gpu, Renderer, SceneUniform};
 use cl_rules::Event;
 use cl_session::Session;
-use cl_ui::{Hud, HudAction, HudInfo, Menu, MenuAction, Screen, Settings};
+use cl_ui::{Hud, HudAction, HudInfo, LevelChoice, Menu, MenuAction, Screen, Settings};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
@@ -20,14 +20,15 @@ use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::camera::{Camera, TAP_SLOP, Trackball, ndc, spread};
-use crate::clipboard::{PasteInto, Pasted};
-use crate::clocks::Clocks;
 use crate::dirty::Dirty;
 use crate::follow::Follow;
+use crate::lifecycle::{Pacer, Transition};
 use crate::planet::{Layers, Planet, Shared};
+use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
 use crate::space::Backdrop;
 use crate::start::{level_entries, start_match};
 use crate::time::now_ms;
+use crate::viewer::{ClipboardSlot, Viewer};
 use crate::world::World;
 
 /// The prototype's clear colour behind the space pass ([`cl_scenery::SKY_RIM`]), as raw 0–1 values.
@@ -111,7 +112,8 @@ pub struct App {
     backdrop: Option<Backdrop>,
     camera: Camera,
     trackball: Trackball,
-    clocks: Clocks,
+    pacer: Pacer,
+    motion: ReducedMotion,
     follow: Follow,
     /// The surf's frame, kept here rather than per world: every cached size shows the same surf,
     /// so a size brought back on screen does not show the frame it was left at.
@@ -131,7 +133,23 @@ pub struct App {
     hovered: Option<TileId>,
     picked: Option<TileId>,
     modifiers: ModifiersState,
-    pasted: Pasted,
+    /// Where a read for the menu's PASTE lands.
+    menu_paste: ClipboardSlot,
+    /// Where a read for the paste shortcut lands, to be typed into the focused field.
+    shortcut_paste: ClipboardSlot,
+    /// The replay viewer: the loaded recording, its autoplay and its clipboard traffic.
+    viewer: Viewer,
+    /// The worlds a replay on screen replaced, put back when the viewer closes; `None` while no
+    /// replay is on screen.
+    live: Option<Live>,
+}
+
+/// What the scene showed before a replay took it over.
+struct Live {
+    /// The size on show.
+    active: u8,
+    /// Each size the replay drew on, with the world it had then; `None` for a size not built yet.
+    worlds: BTreeMap<u8, Option<cl_model::WorldSnapshot>>,
 }
 
 /// A tap waiting for the next frame.
@@ -199,7 +217,7 @@ impl Input {
 impl App {
     /// An app showing the default world (`n = 8`, the prototype's default seed for that size).
     pub fn new(attributes: WindowAttributes) -> Self {
-        let reduced = crate::platform::prefers_reduced_motion();
+        let motion = ReducedMotion::new();
         let campaign = Level::campaign();
         Self {
             window: None,
@@ -207,7 +225,7 @@ impl App {
             egui: None,
             hud: Hud::default(),
             settings: Settings::default(),
-            menu: Menu::new(level_entries(&campaign), crate::clipboard::AVAILABLE),
+            menu: Menu::new(level_entries(&campaign)),
             campaign,
             session: None,
             attributes,
@@ -223,8 +241,9 @@ impl App {
             trackball: Trackball::default(),
             // Timed from here, as the prototype times its sky from the script's start rather than
             // from its first frame.
-            clocks: Clocks::new(now_ms(), reduced),
-            follow: Follow::new(reduced),
+            pacer: Pacer::new(now_ms(), motion.get()),
+            follow: Follow::new(motion.get()),
+            motion,
             surf_frame: 0,
             input: Input::default(),
             cursor: (0.0, 0.0),
@@ -235,7 +254,10 @@ impl App {
             hovered: None,
             picked: None,
             modifiers: ModifiersState::empty(),
-            pasted: Pasted::default(),
+            menu_paste: ClipboardSlot::default(),
+            shortcut_paste: ClipboardSlot::default(),
+            viewer: Viewer::default(),
+            live: None,
         }
     }
 
@@ -437,32 +459,50 @@ impl App {
             MenuAction::SetPixelScale(s) => {
                 self.apply_actions(gpu, vec![HudAction::SetPixelScale(s)])
             }
-            MenuAction::Paste => crate::clipboard::read(PasteInto::CustomLevel, &self.pasted),
-            MenuAction::Start(choice) => match start_match(&self.campaign, &choice) {
-                Ok(session) => {
-                    self.install(gpu, session);
-                    self.menu.started();
+            MenuAction::Paste => {
+                if let Some(egui) = self.egui.as_mut() {
+                    crate::platform::read_clipboard(&mut egui.state, &self.menu_paste);
                 }
-                Err(message) => self.menu.reject(message),
-            },
+            }
+            MenuAction::Start(choice) => self.start_level(gpu, &choice),
         }
     }
 
-    /// Hands finished clipboard reads to egui or the menu.
-    fn deliver_pasted(&mut self, input: &mut egui::RawInput) {
-        for (into, result) in self.pasted.borrow_mut().drain(..) {
-            match (into, result) {
-                (PasteInto::Focused, Ok(text)) => input.events.push(egui::Event::Paste(text)),
-                (PasteInto::Focused, Err(e)) => log::warn!("{e}"),
-                (PasteInto::CustomLevel, Ok(text)) => self.menu.paste(&text),
-                (PasteInto::CustomLevel, Err(e)) => self.menu.reject(e),
+    /// The one way a match starts: builds the session for `choice` through `cl-level` and
+    /// `cl-session`, puts its world on screen and closes the menu, or shows on the menu why the
+    /// level was refused.
+    fn start_level(&mut self, gpu: &Gpu, choice: &LevelChoice) {
+        match start_match(&self.campaign, choice) {
+            Ok(session) => {
+                self.install(gpu, session);
+                self.menu.started();
             }
+            Err(message) => self.menu.reject(message),
+        }
+    }
+
+    /// Hands finished clipboard reads on: the shortcut's to egui as a paste into the focused
+    /// field, the menu's PASTE to the level-string field.
+    fn deliver_pasted(&mut self, input: &mut egui::RawInput) {
+        match self.shortcut_paste.borrow_mut().take() {
+            Some(Ok(text)) => input.events.push(egui::Event::Paste(text)),
+            Some(Err(e)) => log::warn!("{e}"),
+            None => {}
+        }
+        match self.menu_paste.borrow_mut().take() {
+            Some(Ok(text)) => self.menu.paste(&text),
+            Some(Err(e)) => self.menu.reject(e),
+            None => {}
         }
     }
 
     /// The prototype's `regenTerrain`: the current size regrown from a new seed. Its edits do not
     /// survive.
     fn reroll(&mut self, gpu: &Gpu) {
+        // A replay on screen holds the world, as it does for edits.
+        if self.live.is_some() {
+            return;
+        }
         let seed = reroll_seed(&mut self.reroll);
         self.build(gpu, self.active, seed);
         self.show(gpu, self.active);
@@ -530,7 +570,13 @@ impl App {
 
     /// Runs `edit` on the snapshot of the world on show, then rebuilds and uploads what the
     /// tiles it changed reach.
+    ///
+    /// Nothing changes while a replay is on screen: the world shown is the recording's, and the
+    /// live world it replaced comes back untouched when the viewer closes.
     fn edit(&mut self, gpu: &Gpu, edit: impl FnOnce(&mut cl_model::WorldSnapshot)) {
+        if self.live.is_some() {
+            return;
+        }
         let (Some(renderer), Some(planet)) =
             (self.renderer.as_mut(), self.planets.get_mut(&self.active))
         else {
@@ -541,6 +587,112 @@ impl App {
         let dirty = Dirty::between(&planet.world().snapshot, &next);
         if !dirty.is_clean() {
             planet.update(renderer, &gpu.device, &gpu.queue, next, &dirty);
+        }
+    }
+
+    /// Brings the scene to the replay's world when the replay moved. On the world already built for
+    /// its size the change goes through [`Planet::update`] with the tiles [`Dirty::between`] finds,
+    /// the path an undo takes, so a step either way rebuilds only what it touched. A recording on
+    /// another world (seed) replaces that size's world, as "New continents" does, and is shown.
+    fn sync_replay(&mut self, gpu: &Gpu) {
+        let Some((sphere, snapshot)) = self.viewer.take_change() else {
+            return;
+        };
+        let n = snapshot.frequency;
+        let before = self.planets.get(&n).map(|p| p.world().snapshot.clone());
+        let live = self.live.get_or_insert_with(|| Live {
+            active: self.active,
+            worlds: BTreeMap::new(),
+        });
+        live.worlds.entry(n).or_insert(before);
+        let same_world = self
+            .planets
+            .get(&n)
+            .is_some_and(|p| p.world().snapshot.seed == snapshot.seed);
+        if !same_world {
+            let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref())
+            else {
+                return;
+            };
+            let planet = Planet::new(
+                renderer,
+                &gpu.device,
+                &gpu.queue,
+                Rc::clone(shared),
+                World::build(sphere, snapshot),
+            );
+            self.planets.insert(n, planet);
+            self.show(gpu, n);
+            return;
+        }
+        if n != self.active {
+            self.show(gpu, n);
+        }
+        let (Some(renderer), Some(planet)) = (self.renderer.as_mut(), self.planets.get_mut(&n))
+        else {
+            return;
+        };
+        let dirty = Dirty::between(&planet.world().snapshot, &snapshot);
+        if !dirty.is_clean() {
+            planet.update(renderer, &gpu.device, &gpu.queue, snapshot, &dirty);
+        }
+    }
+
+    /// Puts back what the replay replaced, once the viewer is closed: each world it drew on, by
+    /// the same [`Dirty::between`] path when the seed is the same and rebuilt when not, and the
+    /// size that was on show.
+    fn leave_replay(&mut self, gpu: &Gpu) {
+        let Some(live) = self.live.take() else {
+            return;
+        };
+        for (n, world) in live.worlds {
+            let Some(world) = world else {
+                // Built for the replay alone; the slider builds it afresh when it is asked for.
+                self.planets.remove(&n);
+                continue;
+            };
+            let Some(renderer) = self.renderer.as_mut() else {
+                return;
+            };
+            match self.planets.get_mut(&n) {
+                Some(planet) if planet.world().snapshot.seed == world.seed => {
+                    let dirty = Dirty::between(&planet.world().snapshot, &world);
+                    if !dirty.is_clean() {
+                        planet.update(renderer, &gpu.device, &gpu.queue, world, &dirty);
+                    }
+                }
+                current => {
+                    let sphere = match current {
+                        Some(planet) => planet.world().sphere.clone(),
+                        None => cl_hexsphere::HexSphere::build(n),
+                    };
+                    let Some(shared) = self.shared.as_ref() else {
+                        return;
+                    };
+                    let planet = Planet::new(
+                        renderer,
+                        &gpu.device,
+                        &gpu.queue,
+                        Rc::clone(shared),
+                        World::build(sphere, world),
+                    );
+                    self.planets.insert(n, planet);
+                }
+            }
+        }
+        self.show(gpu, live.active);
+    }
+
+    /// Carries out a replay control. PASTE needs the platform's clipboard, which egui-winit holds
+    /// natively; everything else is the viewer's.
+    fn replay_action(&mut self, action: cl_ui::ReplayAction) {
+        match action {
+            cl_ui::ReplayAction::Paste => {
+                if let Some(egui) = self.egui.as_mut() {
+                    crate::platform::read_clipboard(&mut egui.state, &self.viewer.clipboard_slot());
+                }
+            }
+            action => self.viewer.act(action, &mut self.hud.replay),
         }
     }
 
@@ -604,21 +756,46 @@ impl App {
         let gpu_cell = self.gpu.clone();
         let mut guard = gpu_cell.borrow_mut();
         let Some(gpu) = guard.as_mut() else { return };
+        // Paused — backgrounded or hidden — the frame is not drawn and no other is asked for, so
+        // the loop stops here until the app comes back. Inertia, idle drift, the camera follow and
+        // the animation clocks all advance below, so one redraw is one frame, timed by this one
+        // reading of the clock.
+        let reduced = self.motion.get();
+        let Some(paced) = self.pacer.frame(now_ms(), reduced) else {
+            return;
+        };
+        let tick = paced.tick;
+        self.follow.set_reduced(reduced);
         self.ensure_egui(&window, gpu);
         self.ensure_scene(gpu);
+        self.viewer.poll_clipboard(&mut self.hud.replay);
+        if self.hud.replay_open() {
+            // Autoplay runs on the clock that stands still while the app is paused, as the follow
+            // does, so a replay left playing in a hidden tab resumes where it stood.
+            self.viewer.tick(paced.shown_ms);
+            self.sync_replay(gpu);
+        } else {
+            // A closed viewer does not play, and hands the scene back to the live world; on
+            // opening again it shows the replay where it was left.
+            self.viewer.pause();
+            if self.live.is_some() {
+                self.leave_replay(gpu);
+                self.viewer.reshow();
+            }
+        }
+        let replay_info = self.viewer.info();
         self.apply_taps(gpu, false);
         let over_ui = self.over_hud(self.cursor);
         self.update_hover(gpu, over_ui);
         let info = self.hud_info(gpu);
 
-        // Inertia, idle drift, the camera follow and the animation clocks all advance here, so one
-        // redraw is one frame, timed by one reading of the clock.
-        let now = now_ms();
         if self.input.dragging {
             // A finger or button on the planet takes it back from the follow, where it is.
             self.follow.interrupt();
         }
-        if let Some(orientation) = self.follow.step(now) {
+        // The follow glides against the clock, so it takes the one that stood still while paused:
+        // a glide cut off by the app going away resumes where it stood rather than snapping on.
+        if let Some(orientation) = self.follow.step(paced.shown_ms) {
             self.trackball.orientation = orientation;
             self.trackball.hold();
         } else if !self.input.dragging {
@@ -626,7 +803,6 @@ impl App {
             // prototype's `if (!dragging)` has it.
             self.trackball.step(self.settings.drift);
         }
-        let tick = self.clocks.advance(now);
         if let Some(frame) = tick.surf {
             self.surf_frame = frame;
         }
@@ -667,7 +843,15 @@ impl App {
             edges: self.settings.edges,
         };
 
-        let Some(mut frame) = gpu.frame() else { return };
+        let Some(mut frame) = gpu.frame() else {
+            // A swapchain image that was not ready (a timeout, or the surface reconfigured on the
+            // first frame after a resume) skips this frame only: the loop asks for the next one.
+            // Without a surface at all it stops until the next resume attaches one.
+            if gpu.has_surface() {
+                window.request_redraw();
+            }
+            return;
+        };
         {
             // The backdrop clears the colour and writes no depth, exactly as the prototype's
             // `renderer.clear()` and its space pass do. The clear is what shows through where the
@@ -701,7 +885,7 @@ impl App {
             .expect("created above")
             .state
             .take_egui_input(&window);
-        if crate::clipboard::AVAILABLE {
+        if crate::clipboard::INTERCEPT_SHORTCUT {
             // Text egui-winit pastes comes from its in-game fallback clipboard, not the system's;
             // the shortcut asked the system clipboard instead (`window_event`).
             raw_input
@@ -713,13 +897,20 @@ impl App {
         let (hud, menu) = (&mut self.hud, &mut self.menu);
         let mut actions = Vec::new();
         let mut menu_action = MenuAction::None;
+        let mut replay_action = None;
         let output = egui.ctx.run_ui(raw_input, |ctx| {
             if menu.screen() == Screen::Game {
                 actions = hud.ui(ctx, &info);
+                replay_action = hud.replay_ui(ctx, replay_info.as_ref());
             }
             menu_action = menu.ui(ctx, info.settings.pixel_scale);
         });
         self.hud_input = false;
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                crate::platform::write_clipboard(text, &self.viewer.clipboard_slot());
+            }
+        }
         egui.state
             .handle_platform_output(&window, output.platform_output);
         let clipped = egui.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -771,6 +962,9 @@ impl App {
         frame.finish();
 
         self.apply_actions(gpu, actions);
+        if let Some(action) = replay_action {
+            self.replay_action(action);
+        }
         self.apply_menu(gpu, menu_action);
         self.apply_taps(gpu, true);
         // Sizes not yet shown are built in the background, one a frame and only once the opening
@@ -789,13 +983,56 @@ impl App {
         // prototype's requestAnimationFrame does.
         window.request_redraw();
     }
+
+    /// Follows a lifecycle change: coming back re-reads the reduce-motion switch, which may have
+    /// been flipped meanwhile, and restarts the redraw loop the pause stopped.
+    fn transition(&mut self, change: Transition, event_loop: &ActiveEventLoop) {
+        if change == Transition::Resumed {
+            self.motion.refresh(event_loop);
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+    }
+
+    /// Gives the GPU a swapchain on the window again after a suspend released it.
+    fn reattach_surface(&mut self) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let mut gpu = self.gpu.borrow_mut();
+        let Some(gpu) = gpu.as_mut() else { return };
+        if gpu.has_surface() {
+            return;
+        }
+        let size = window.inner_size();
+        if let Err(e) = gpu.attach_surface(
+            window.clone(),
+            size.width,
+            size.height,
+            window.scale_factor(),
+        ) {
+            // Frames are skipped until the next resume tries again.
+            log::error!("surface lost after resume: {e}");
+        }
+    }
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
+            self.reattach_surface();
+            // The web drops the `visibilitychange` of a page coming back from the back-forward
+            // cache (it lands before the page counts as resumed), so the page is asked directly.
+            if let Some(hidden) = crate::platform::page_hidden() {
+                self.pacer.occlude(hidden);
+            }
+            let change = self.pacer.resume();
+            self.transition(change, event_loop);
             return;
         }
+        // Before the first frame: Android has no activity to ask any earlier.
+        self.motion.refresh(event_loop);
         let window = Arc::new(
             event_loop
                 .create_window(self.attributes.clone())
@@ -829,11 +1066,19 @@ impl ApplicationHandler for App {
         pollster::block_on(init);
     }
 
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        self.pacer.suspend();
+        // Android destroys the native window right after this returns.
+        if SURFACE_DIES_ON_SUSPEND && let Some(gpu) = self.gpu.borrow_mut().as_mut() {
+            gpu.release_surface();
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match &event {
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event: key, .. }
-                if crate::clipboard::AVAILABLE
+                if crate::clipboard::INTERCEPT_SHORTCUT
                     && key.state == ElementState::Pressed
                     && crate::clipboard::is_paste_shortcut(
                         &key.logical_key,
@@ -845,13 +1090,17 @@ impl ApplicationHandler for App {
                         .as_ref()
                         .is_some_and(|e| e.ctx.egui_wants_keyboard_input()) =>
             {
-                crate::clipboard::read(PasteInto::Focused, &self.pasted);
+                if let Some(egui) = self.egui.as_mut() {
+                    crate::platform::read_clipboard(&mut egui.state, &self.shortcut_paste);
+                }
             }
             _ => {}
         }
         if let (Some(window), Some(egui)) = (self.window.as_ref(), self.egui.as_mut()) {
             let response = egui.state.on_window_event(window, &event);
-            if response.repaint {
+            // egui asks for a repaint after every event, `RedrawRequested` included, so honouring
+            // it while paused would keep the loop going by itself.
+            if response.repaint && self.pacer.running() {
                 window.request_redraw();
             }
             // Whether a press or a release is the HUD's is decided here, by where it lands, and not
@@ -971,6 +1220,11 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::Occluded(occluded) => {
+                let change = self.pacer.occlude(occluded);
+                self.transition(change, event_loop);
+            }
+            WindowEvent::Focused(true) => self.motion.refresh(event_loop),
             WindowEvent::RedrawRequested => self.redraw(),
             _ => {}
         }

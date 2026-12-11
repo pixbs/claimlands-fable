@@ -9,11 +9,14 @@ pub mod dirty;
 pub mod edits;
 pub mod follow;
 pub mod glow;
+pub mod lifecycle;
 pub mod planet;
 pub mod platform;
+pub mod sample;
 pub mod space;
 mod start;
 mod time;
+pub mod viewer;
 pub mod world;
 
 pub use app::App;
@@ -22,8 +25,10 @@ pub use clocks::{Clocks, Drift, Stepper, Surf, Tick};
 pub use dirty::{Build, Dirty};
 pub use follow::Follow;
 pub use glow::{Halo, Placement, placement};
+pub use lifecycle::{Frame, Pacer, Transition};
 pub use planet::{Layers, Planet, Shared};
 pub use space::Backdrop;
+pub use viewer::Viewer;
 pub use world::{Rebuilt, World};
 
 /// Build identifier shown in the readout.

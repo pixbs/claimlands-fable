@@ -11,12 +11,12 @@ HUD, the replay viewer, the victory screen) joins as a variant.
 |---|---|---|
 | `MainMenu` | CONTINUE (only while a match is in memory), CAMPAIGN, CUSTOM LEVEL, SETTINGS | resumes the match, if any |
 | `LevelSelect` | one row per `Level::campaign()` entry: number, title, difficulty label | main menu |
-| `CustomLevel` | the level-string field, PASTE (where the clipboard can be read), PLAY | main menu |
+| `CustomLevel` | the level-string field, PASTE, PLAY | main menu |
 | `Settings` | PIXEL SIZE 1×–4×, the readout's control | main menu |
-| `Game` | the match; a MENU button left of the debug toggle | main menu |
+| `Game` | the match; a MENU button under the debug toggle (left of it is the REPLAY button's place) | main menu |
 
 Starting a level, from the list or the field, replaces the match in memory without asking. The
-debug HUD (readout, controls, painting rail) is drawn only on `Game`. While a menu is open the
+debug HUD (readout, controls, painting rail) and the replay window are drawn only on `Game`. While a menu is open the
 planet behind it still turns and zooms, but a tap on it edits nothing.
 
 ## Split between `cl-ui` and `cl-app`
@@ -25,7 +25,8 @@ planet behind it still turns and zooms, but a tap on it edits nothing.
 transition a plain method tested in `crates/cl-ui/src/menu.rs`. It never parses a level:
 it returns `MenuAction::Start(LevelChoice)`, and `cl-app` (`crates/cl-app/src/start.rs`) parses
 the string with `Level::parse`, builds the session with `Session::start`, then calls
-`Menu::started` or `Menu::reject(message)`. `cl-ui` therefore keeps its single internal
+`Menu::started` or `Menu::reject(message)`. `App::start_level` is the one place a match starts;
+another way in (the HUD's PLAY) goes through it with a `LevelChoice`. `cl-ui` therefore keeps its single internal
 dependency, `cl-model`, and the field accepts exactly what `cargo xtask level check` accepts.
 
 ## Errors
@@ -48,8 +49,8 @@ matter.
 | Keyboard | Tab and the arrow keys move focus (egui), Enter or Space activates, Enter in the field plays, Escape goes back; focus follows into a new screen and starts on its first control |
 | Phone screens | the panel fills the width less a 12 px gutter, up to 360 px, and scrolls when taller than the screen |
 | Safe areas | the panel is laid out inside egui's `content_rect`, which excludes the insets the platform reports, and starts below a 64 px top band (gutter, a 40 px row for the corner buttons, gutter). The web page keeps the default `viewport-fit`, so the browser already keeps the canvas out of the notch. winit 0.30 exposes no insets on Android and iOS, so there the gutter and the top band are the only margin |
-| Paste on the web | winit cancels the browser's `paste` event, so Ctrl/Cmd+V and PASTE read `navigator.clipboard.readText()` |
-| Paste on Android and iOS | winit has no clipboard binding there; PASTE is hidden and the field takes typed text |
+| Paste on the web | winit cancels the browser's `paste` event, so Ctrl/Cmd+V and PASTE read `navigator.clipboard.readText()` through `platform::read_clipboard`, the replay viewer's path |
+| Paste on Android and iOS | winit has no system clipboard binding there; PASTE and the shortcut see egui-winit's in-app clipboard only, and the field takes typed text |
 
 ## Continue and persistence
 

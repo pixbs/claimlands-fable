@@ -9,7 +9,7 @@
 | Tier | Name | Behaviour | Status |
 |---|---|---|---|
 | 0 | Passive | ends the turn | done (placeholder for every tier) |
-| 1 | Random legal | enumerates legal commands (`cl-rules` helper, M5), picks uniformly, ends the turn when none remain | open |
+| 1 | Random legal | enumerates legal commands (`cl_rules::legal_commands`, done), picks uniformly, ends the turn when none remain | open |
 | 2 | Greedy | scores each legal command by immediate value: income delta, tiles claimed, units threatened, capital safety; hostility weights capture and attack terms | open |
 | 3 | Lookahead | greedy with one-ply search over the opponent's best reply and a small opening book for expansion | open |
 

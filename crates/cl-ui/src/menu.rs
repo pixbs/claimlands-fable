@@ -8,7 +8,7 @@
 use egui::{Align2, Button, Color32, Key, Rect, RichText, Stroke, pos2, vec2};
 
 use crate::screen::Screen;
-use crate::{BODY_PX, EDGE, PIXEL_SCALES, TOGGLE, TOOL, TOOL_GAP, label, panel, theme};
+use crate::{BODY_PX, EDGE, PIXEL_SCALES, TOGGLE, TOOL, TOOL_GAP, hud_area, label, panel, theme};
 
 /// Smallest side of anything the player taps: the painting rail's 40 px buttons, which is also the
 /// usual minimum for a finger.
@@ -101,7 +101,6 @@ pub struct Menu {
     screen: Screen,
     levels: Vec<LevelEntry>,
     can_continue: bool,
-    can_paste: bool,
     custom: String,
     error: Option<String>,
     /// The screen drawn last frame, so keyboard focus can follow a change of screen.
@@ -109,14 +108,12 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// A menu on the title screen with no match to continue. `can_paste` says whether the platform
-    /// can read the system clipboard, which decides whether the PASTE button is shown.
-    pub fn new(levels: Vec<LevelEntry>, can_paste: bool) -> Self {
+    /// A menu on the title screen with no match to continue.
+    pub fn new(levels: Vec<LevelEntry>) -> Self {
         Self {
             screen: Screen::MainMenu,
             levels,
             can_continue: false,
-            can_paste,
             custom: String::new(),
             error: None,
             drawn: None,
@@ -264,13 +261,17 @@ impl Menu {
         let mut action = MenuAction::None;
         // One area per screen: an area is laid out within the size it had last frame, so sharing
         // one would hold a long screen to the height of a short one.
-        egui::Area::new(egui::Id::unique(("menu", self.screen)))
+        let name = match self.screen {
+            Screen::MainMenu => "menu-main",
+            Screen::LevelSelect => "menu-levels",
+            Screen::CustomLevel => "menu-custom",
+            Screen::Settings => "menu-settings",
+            Screen::Game => return MenuAction::None,
+        };
+        hud_area(name)
             .fixed_pos(rect.center())
             .pivot(Align2::CENTER_CENTER)
             .constrain_to(rect)
-            // Shown at once: a fade-in runs on egui's clock, and a screen that only half appears
-            // when that clock stands still (the frozen screenshot clock) is unreadable.
-            .fade_in(false)
             .show(ctx, |ui| {
                 button_visuals(ui, Color32::TRANSPARENT);
                 panel().inner_margin(PADDING).show(ui, |ui| {
@@ -364,15 +365,10 @@ impl Menu {
         }
         let submitted = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         ui.horizontal(|ui| {
-            let half = if self.can_paste {
-                (ui.available_width() - GAP) / 2.0
-            } else {
-                ui.available_width()
-            };
-            if self.can_paste
-                && ui
-                    .add_sized([half, TOUCH], Button::new(text_of("PASTE")))
-                    .clicked()
+            let half = (ui.available_width() - GAP) / 2.0;
+            if ui
+                .add_sized([half, TOUCH], Button::new(text_of("PASTE")))
+                .clicked()
             {
                 action = MenuAction::Paste;
             }
@@ -434,11 +430,11 @@ impl Menu {
         }
     }
 
-    /// In a match: one button beside the debug toggle that opens the main menu.
+    /// In a match: one button under the debug toggle that opens the main menu. Left of the toggle
+    /// is where the REPLAY button appears with the debug panels.
     fn game_ui(&mut self, ctx: &egui::Context) {
-        egui::Area::new(egui::Id::unique("menu-button"))
-            .anchor(Align2::RIGHT_TOP, vec2(-(GUTTER + TOGGLE + GAP), GUTTER))
-            .fade_in(false)
+        hud_area("menu-button")
+            .anchor(Align2::RIGHT_TOP, vec2(-GUTTER, GUTTER + TOGGLE + GAP))
             .show(ctx, |ui| {
                 // Over the planet the button carries the panel fill, as the prototype's `#dbg` does.
                 button_visuals(ui, theme::PANEL);
@@ -542,7 +538,7 @@ mod tests {
     }
 
     fn menu() -> Menu {
-        Menu::new(entries(), true)
+        Menu::new(entries())
     }
 
     #[test]
@@ -746,6 +742,80 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             })
             .to_vec()
+    }
+
+    #[test]
+    fn every_screen_paints_at_full_strength_on_a_held_clock() {
+        // The screenshot harness freezes egui's clock (#127): an area that faded in would stay
+        // half drawn. Every fill and line must be a theme colour as it is, every text unfaded.
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let field = ctx.global_style().visuals.text_edit_bg_color();
+        let palette = [
+            Color32::TRANSPARENT,
+            theme::PANEL,
+            theme::LINE,
+            theme::MUTED,
+            theme::TEXT,
+            theme::GOLD,
+            theme::TEAL,
+            theme::INK,
+            field,
+        ];
+        let mut m = menu();
+        m.started();
+        for screen in [
+            Screen::MainMenu,
+            Screen::LevelSelect,
+            Screen::CustomLevel,
+            Screen::Settings,
+            Screen::Game,
+        ] {
+            m.back();
+            match screen {
+                Screen::LevelSelect => m.choose(MainItem::Campaign),
+                Screen::CustomLevel => m.choose(MainItem::CustomLevel),
+                Screen::Settings => m.choose(MainItem::Settings),
+                Screen::Game => m.choose(MainItem::Continue),
+                Screen::MainMenu => {}
+            }
+            assert_eq!(m.screen(), screen);
+            for n in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(390.0, 844.0))),
+                    time: Some(0.0),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let _ = m.ui(ui.ctx(), 3);
+                });
+                output.textures_delta.clear();
+                let mut panels = 0;
+                for shape in output.shapes.iter().map(|c| &c.shape) {
+                    match shape {
+                        egui::Shape::Rect(r) => {
+                            assert!(palette.contains(&r.fill), "{screen:?} {n}: fill {r:?}");
+                            assert!(
+                                palette.contains(&r.stroke.color),
+                                "{screen:?} {n}: line {r:?}"
+                            );
+                            panels += usize::from(r.fill == theme::PANEL);
+                        }
+                        egui::Shape::Text(t) => {
+                            assert_eq!(
+                                t.opacity_factor,
+                                1.0,
+                                "{screen:?} {n}: {}",
+                                t.galley.text()
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                // A new area spends its first frame on an invisible sizing pass.
+                assert!(n == 0 || panels > 0, "{screen:?} {n}: no panel-filled shape");
+            }
+        }
     }
 
     #[test]

@@ -1,34 +1,16 @@
-//! Reading the system clipboard, so a level string copied elsewhere can be pasted into the menu.
+//! The paste shortcut on the web, so a level string copied elsewhere reaches the menu's field.
 //!
 //! egui-winit is built without its clipboard feature, and on the web its paste shortcut only sees
 //! text copied inside the game: winit cancels the browser's own `paste` event along with the key's
-//! default action. So on the web the shortcut and the PASTE button both ask
-//! `navigator.clipboard.readText()`, which answers asynchronously; the result waits in a [`Pasted`]
-//! queue until the next frame hands it to egui or to the menu. Android and iOS have no clipboard
-//! binding in winit yet, so a request there reports [`UNAVAILABLE`] and the PASTE button is hidden.
-
-use std::cell::RefCell;
-use std::rc::Rc;
+//! default action. So on the web the app spots the shortcut itself and reads the system clipboard
+//! through [`crate::platform::read_clipboard`], as the menu's and the replay viewer's PASTE buttons
+//! do; the text reaches egui as a paste on a later frame.
 
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
-/// Whether this platform can read the system clipboard.
-pub(crate) const AVAILABLE: bool = cfg!(target_arch = "wasm32");
-
-/// The message a request gets where the clipboard cannot be read.
-pub(crate) const UNAVAILABLE: &str = "clipboard: not available on this device";
-
-/// Where text read from the clipboard goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PasteInto {
-    /// The focused egui text field, at its cursor: the paste shortcut.
-    Focused,
-    /// The menu's level-string field, replacing its text: the PASTE button.
-    CustomLevel,
-}
-
-/// Finished clipboard reads in the order they completed: the text, or why it could not be read.
-pub(crate) type Pasted = Rc<RefCell<Vec<(PasteInto, Result<String, String>)>>>;
+/// Whether the app reads the clipboard for the paste shortcut itself: on the web, where egui-winit
+/// would paste only its in-game clipboard. Elsewhere egui-winit handles the shortcut.
+pub(crate) const INTERCEPT_SHORTCUT: bool = cfg!(target_arch = "wasm32");
 
 /// Whether a key press is the paste shortcut: the Paste key, or V with exactly one of Ctrl and
 /// Cmd. Both are accepted on every platform because the web build cannot tell a Mac from a PC at
@@ -47,42 +29,6 @@ pub(crate) fn is_paste_shortcut(
     let v = matches!(logical, Key::Character(c) if c.eq_ignore_ascii_case("v"))
         || physical == PhysicalKey::Code(KeyCode::KeyV);
     command_only && v
-}
-
-/// Starts reading the clipboard; the result lands in `done`.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn read(into: PasteInto, done: &Pasted) {
-    use wasm_bindgen::JsCast;
-    use wasm_bindgen_futures::js_sys;
-
-    // `navigator.clipboard` is undefined outside a secure context; calling into it would throw.
-    let clipboard = web_sys::window()
-        .map(|w| w.navigator().clipboard())
-        .filter(|c| !c.is_undefined());
-    let Some(clipboard) = clipboard else {
-        done.borrow_mut().push((into, Err(UNAVAILABLE.to_owned())));
-        return;
-    };
-    let promise = clipboard.read_text();
-    let done = done.clone();
-    wasm_bindgen_futures::spawn_local(async move {
-        let result = wasm_bindgen_futures::JsFuture::from(promise)
-            .await
-            .map(|text| text.as_string().unwrap_or_default())
-            .map_err(|e| {
-                let why = e
-                    .dyn_ref::<js_sys::Error>()
-                    .map_or_else(|| format!("{e:?}"), |e| String::from(e.message()));
-                format!("clipboard: {why}")
-            });
-        done.borrow_mut().push((into, result));
-    });
-}
-
-/// Starts reading the clipboard; the result lands in `done`. Nothing to read here.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read(into: PasteInto, done: &Pasted) {
-    done.borrow_mut().push((into, Err(UNAVAILABLE.to_owned())));
 }
 
 #[cfg(test)]
@@ -148,16 +94,5 @@ mod tests {
             PhysicalKey::Code(KeyCode::KeyC),
             ModifiersState::CONTROL
         ));
-    }
-
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn a_read_where_there_is_no_clipboard_reports_why() {
-        let done = Pasted::default();
-        read(PasteInto::CustomLevel, &done);
-        assert_eq!(
-            done.borrow().as_slice(),
-            [(PasteInto::CustomLevel, Err(UNAVAILABLE.to_owned()))]
-        );
     }
 }
