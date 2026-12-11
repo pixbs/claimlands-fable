@@ -105,7 +105,10 @@ mod tests {
     fn treasury_gold_is_full_price_up_to_the_reserve_and_cheap_beyond() {
         assert_eq!(treasury_gold(-3), -3 * GOLD);
         assert_eq!(treasury_gold(RESERVE), RESERVE * GOLD);
-        assert_eq!(treasury_gold(RESERVE + 5), RESERVE * GOLD + 5 * SURPLUS_GOLD);
+        assert_eq!(
+            treasury_gold(RESERVE + 5),
+            RESERVE * GOLD + 5 * SURPLUS_GOLD
+        );
     }
 
     #[test]
