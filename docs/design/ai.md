@@ -85,22 +85,27 @@ capital term it wins 49, as tier 1 seldom threatens a capital. Constructed posit
 A whole tier-2 turn on Last Stand (frequency 8, 642 tiles, four factions) should take at most 50 ms
 in the web build, so playing it on the main thread stalls the view for at most three frames. Release
 builds with forest growth (R-FOR-03) and territory split and merge (R-CAP-02..05), `wasm32` measured
-under Node, over repeated runs:
+under Node, over three runs each, before and after #149 made claims and purchases in `cl_rules::apply`
+cheaper:
 
 | Match on Last Stand | Slowest turn, native | Slowest turn, `wasm32` |
 |---|---|---|
-| Tier 2 on every seat at the level's hostility (40 rounds) | 16–18 ms | 20–24 ms |
-| Tier 2 against three tier-1 players, hostility 0, four seeds | 31–37 ms | 39–41 ms |
-| The same at hostility 50 | 46–50 ms | 58–60 ms |
-| The same at hostility 100 | 12–14 ms | 17–18 ms |
+| Tier 2 on every seat at the level's hostility (40 rounds) | 12 → 10 ms | 16–18 → 14 ms |
+| Tier 2 against three tier-1 players, hostility 0 | 63 → 42–43 ms | 76–79 → 49–51 ms |
+| The same at hostility 50 | 18–19 → 15 ms | 22–23 → 18–19 ms |
+| The same at hostility 100 | 9 → 6–7 ms | 12–13 → 8–10 ms |
 
-The campaign plays Last Stand at tier 3 and hostility 90, inside the budget. Tier 2 at hostility 50
-against tier-1 players exceeds it by about a fifth: it claims along a long border while rival units
-survive, and every claim it considers runs R-CAP-02..05 in `cl_rules::apply`, which with
-`cl_rules::legal_commands` takes two thirds of the turn (#149 makes them cheaper). Sharing the model
-per destination halved the slowest turn before territory split and merge landed. The most commands
-any measured turn issued was 29, below the cap of 64. Re-measure the first row with `cargo test
---release -p cl-session --test ai_strength -- --ignored --nocapture`.
+Against tier-1 players, tier 2 takes each seat in four of sixteen matches of 40 rounds, every seat at
+the same hostility. The campaign plays Last Stand at tier 3 and hostility 90, inside the budget.
+Hostility 0 is the slowest: tier 2 considers every claim along long borders, and each claim that cuts
+a rival territory runs R-CAP-02 placement. It sits at the budget in `wasm32`; most of what is left of
+that turn is the valuation in `cl_ai::eval`, and `cl_rules::apply` with `cl_rules::legal_commands`
+is about half. #149 halved the instructions `cl_rules` spends per turn without changing a result:
+purchases count only their own territory, `legal_commands` indexes only the current faction, the move
+search keeps one byte per tile, and a claim walks the territories around it only as far as it takes to
+see that no capital changes. Re-measure the native rows with `cargo test --release -p cl-session
+--test ai_strength -- --ignored --nocapture`; the `wasm32` rows run the same matches as a
+`wasm32-wasip1` binary under Node's WASI, since the test harness's dependencies do not build there.
 
 ## Hostility
 
