@@ -895,6 +895,60 @@ mod tests {
     }
 
     #[test]
+    fn r_cap_01_02_a_unit_left_on_dissolved_land_founds_a_capital_with_its_next_claim() {
+        // 0 [1] 2 3 4 … 7 8: Red's capital on 0, Red's warrior on 0. Yellow owns 1 (its capital),
+        // 2 and 3 (forest, a Yellow pawn on 3) and, apart, 7 and 8 (capital 8). The warrior takes
+        // 1; the forest part cannot host a capital and dissolves under the pawn (R-CAP-02). On
+        // Yellow's turn the pawn claims 4 from unowned land, which founds a capital there.
+        let board = line(9);
+        let mut state = land(&board);
+        own(&mut state, Faction::Red, &[0]);
+        own(&mut state, Faction::Yellow, &[1, 2, 3, 7, 8]);
+        capital(&mut state, 0, 0, 10, 10);
+        capital(&mut state, 1, 0, 4, 4);
+        capital(&mut state, 8, 0, 10, 10);
+        for t in [2, 3] {
+            state.tile_mut(TileId(t)).cover = Cover::Forest;
+        }
+        put(&mut state, 0, UnitKind::Warrior, Faction::Red);
+        put(&mut state, 3, UnitKind::Pawn, Faction::Yellow);
+        state.turn = 1;
+
+        apply(&mut state, &board, mv(0, 1)).unwrap();
+        for t in [2, 3] {
+            assert_eq!(
+                state.tile(TileId(t)).owner,
+                None,
+                "the forest part dissolved"
+            );
+        }
+        assert!(state.tile(TileId(3)).unit.is_some(), "the pawn stays");
+        one_capital_each(&state, &board).unwrap();
+
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert_eq!(state.current, Faction::Yellow);
+        assert!(
+            crate::legal_commands(&state, &board).contains(&mv(3, 4)),
+            "the stranded pawn may claim"
+        );
+        let events = apply(&mut state, &board, mv(3, 4)).unwrap();
+        assert!(events.contains(&Event::CapitalMoved {
+            from: None,
+            to: TileId(4)
+        }));
+        assert_eq!(state.tile(TileId(4)).cover, Cover::Capital);
+        assert_eq!(state.treasuries[&TileId(4)], Treasury::default());
+        one_capital_each(&state, &board).unwrap();
+
+        // Claiming the forest 2 next to it joins nothing and founds nothing more.
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        apply(&mut state, &board, mv(4, 3)).unwrap();
+        one_capital_each(&state, &board).unwrap();
+        assert_eq!(state.tile(TileId(4)).cover, Cover::Capital);
+    }
+
+    #[test]
     fn r_cap_04_a_capture_that_joins_two_territories_keeps_one_capital() {
         // 0 1 [2] 3 4: Red owns 0, 1 (capital 0) and 3, 4 (capital 4); Yellow's capital on 2
         // with 8 gold. Red's warrior on 1 takes it: 2 gold of loot, then the merge.
@@ -1016,6 +1070,15 @@ mod tests {
                 }
                 one_capital_each(&state, &board)
                     .map_err(|e| TestCaseError::fail(format!("after {cmd:?}: {e}")))?;
+                // Splits and merges change capitals and treasuries, which the purchase checks
+                // read: every command `legal_commands` lists is still accepted.
+                for legal in crate::legal_commands(&state, &board) {
+                    let mut probe = state.clone();
+                    prop_assert!(
+                        apply(&mut probe, &board, legal).is_ok(),
+                        "after {:?}: {:?} listed but refused", cmd, legal
+                    );
+                }
                 if let Command::MoveUnit { to, .. } = cmd {
                     let captured = before.tile(to).cover == Cover::Capital;
                     if !captured {
