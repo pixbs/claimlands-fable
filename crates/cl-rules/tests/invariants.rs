@@ -15,9 +15,6 @@
 //! and at the end the log of accepted commands, replayed from the start, reproduces every
 //! intermediate state and every event list (R-STAT-02).
 //!
-//! One invariant is checked only in part until split and merge land (TODO(#29), see
-//! [`unsettles_capitals`]): every territory has exactly one capital.
-//!
 //! The property test draws new games on every run. [`r_stat_02_fixed_games_reach_every_rule`]
 //! plays a fixed set through the same checks and asserts that they reach every rule the
 //! invariants guard, so the checks cannot pass on games that never get anywhere.
@@ -297,9 +294,8 @@ fn arb_step() -> impl Strategy<Value = Step> {
 // The invariants.
 
 /// Every invariant a single state must satisfy, as one message per violation, each led by the
-/// rule it breaks. Empty when the state is sound. `capitals_settled` is `false` once the game
-/// has made a split or merge that R-CAP-03..05 would resolve (see [`unsettles_capitals`]).
-fn check_state(state: &GameState, board: &dyn Board, capitals_settled: bool) -> Vec<String> {
+/// rule it breaks. Empty when the state is sound.
+fn check_state(state: &GameState, board: &dyn Board) -> Vec<String> {
     let mut out = Vec::new();
     if state.tiles.len() != board.tile_count() {
         out.push(format!(
@@ -381,23 +377,22 @@ fn check_state(state: &GameState, board: &dyn Board, capitals_settled: bool) -> 
         }
     }
 
-    // R-CAP-02: every territory has exactly one capital.
-    if capitals_settled {
-        for territory in territories(state, board) {
-            let held: Vec<TileId> = territory
-                .tiles
-                .iter()
-                .copied()
-                .filter(|id| capitals.contains(id))
-                .collect();
-            if held.len() != 1 {
-                out.push(format!(
-                    "[R-CAP-02] the {:?} territory of {} tiles from {} has capitals {held:?}",
-                    territory.owner,
-                    territory.tiles.len(),
-                    territory.tiles[0]
-                ));
-            }
+    // R-CAP-02..05: every territory has exactly one capital, whatever claims, captures, splits
+    // (R-CAP-03) and merges (R-CAP-04) made it.
+    for territory in territories(state, board) {
+        let held: Vec<TileId> = territory
+            .tiles
+            .iter()
+            .copied()
+            .filter(|id| capitals.contains(id))
+            .collect();
+        if held.len() != 1 {
+            out.push(format!(
+                "[R-CAP-02] the {:?} territory of {} tiles from {} has capitals {held:?}",
+                territory.owner,
+                territory.tiles.len(),
+                territory.tiles[0]
+            ));
         }
     }
 
@@ -769,6 +764,49 @@ fn check_step(
         }
     }
 
+    // R-CAP-01/03/05: a move only moves gold and wheat between treasuries (the capture share,
+    // split shares, pooled treasuries) and never creates or destroys any, with one exception:
+    // a captured capital whose territory keeps no capital (it dissolves, or nothing of it is
+    // left) loses what remains of its treasury after the capture share (R-CAP-01/02).
+    if let Command::MoveUnit { to, .. } = cmd {
+        let sum = |s: &GameState| {
+            s.treasuries
+                .values()
+                .fold((0i64, 0i64), |(g, w), t| (g + t.gold, w + t.wheat))
+        };
+        let (mut gold, mut wheat) = sum(before);
+        let inherited = events
+            .iter()
+            .any(|e| matches!(e, Event::CapitalMoved { from: Some(f), .. } if *f == to));
+        if let Some(captured) = before.treasuries.get(&to)
+            && before.tile(to).owner != Some(mover)
+            && !inherited
+        {
+            let mut rest = *captured;
+            for e in events {
+                if let Event::TreasuryChanged {
+                    capital,
+                    gold: g,
+                    wheat: w,
+                } = e
+                    && *capital == to
+                {
+                    rest.gold += g;
+                    rest.wheat += w;
+                }
+            }
+            gold -= rest.gold;
+            wheat -= rest.wheat;
+        }
+        if sum(after) != (gold, wheat) {
+            out.push(format!(
+                "[R-CAP-03] {cmd:?} left {:?} gold and wheat in all treasuries, not {:?}",
+                sum(after),
+                (gold, wheat)
+            ));
+        }
+    }
+
     // The events describe the change: folding them over `before` gives `after`'s owners,
     // covers, units and treasuries (the view and the replay read nothing else).
     let mut r = Replayed {
@@ -883,77 +921,6 @@ fn fold(r: &mut Replayed, mover: Faction, event: Event) -> Result<(), String> {
     Ok(())
 }
 
-/// TODO(#29): R-CAP-03..05 are not implemented, so a claim that cuts a rival territory leaves a
-/// part without a capital, one that joins two territories of the mover leaves two capitals, and
-/// a unit that stands on unowned land (R-CAP-02 dissolution) founds a territory without one.
-/// This says whether the accepted `cmd` did any of those; from then on the game does not check
-/// the one-capital invariant until every territory holds exactly one capital again (see
-/// [`one_capital_each`]). A capital capture is not one of them: R-CAP-01 resolves every part it
-/// leaves. Delete this function, [`one_capital_each`] and the flag when #29 lands.
-fn unsettles_capitals(before: &GameState, board: &dyn Board, cmd: Command) -> bool {
-    let Command::MoveUnit { to, .. } = cmd else {
-        return false;
-    };
-    let mover = before.current;
-    let victim = before.tile(to).owner;
-    if victim == Some(mover) {
-        return false;
-    }
-    let groups = territories(before, board);
-    let group_of = |id: TileId| {
-        groups
-            .iter()
-            .position(|t| t.tiles.binary_search(&id).is_ok())
-    };
-    let joined: BTreeSet<usize> = board
-        .neighbors(to)
-        .iter()
-        .filter(|n| before.tile(**n).owner == Some(mover))
-        .filter_map(|n| group_of(*n))
-        .collect();
-    if joined.len() != 1 {
-        return true;
-    }
-    let Some(victim) = victim else {
-        return false;
-    };
-    if before.tile(to).cover == Cover::Capital {
-        return false;
-    }
-    // Is the victim's territory still connected without `to`?
-    let rest: Vec<TileId> = groups[group_of(to).expect("owned")]
-        .tiles
-        .iter()
-        .copied()
-        .filter(|id| *id != to)
-        .collect();
-    let Some(&first) = rest.first() else {
-        return false;
-    };
-    let mut seen = BTreeSet::from([first]);
-    let mut queue = vec![first];
-    while let Some(id) = queue.pop() {
-        for &n in board.neighbors(id) {
-            if n != to && before.tile(n).owner == Some(victim) && seen.insert(n) {
-                queue.push(n);
-            }
-        }
-    }
-    seen.len() != rest.len()
-}
-
-/// TODO(#29): whether every territory holds exactly one capital, the state in which the
-/// one-capital check of [`check_state`] can be armed again after an unsettling claim.
-fn one_capital_each(state: &GameState, board: &dyn Board) -> bool {
-    territories(state, board).iter().all(|t| {
-        t.tiles
-            .iter()
-            .filter(|id| state.tile(**id).cover == Cover::Capital)
-            .count()
-            == 1
-    })
-}
-
 // ---------------------------------------------------------------------------------------------
 // The driver.
 
@@ -965,8 +932,10 @@ struct Tally {
     accepted: u32,
     /// Commands `apply` refused, the state unchanged.
     refused: u32,
-    /// Accepted commands after which every territory was checked for exactly one capital.
-    capitals_checked: u32,
+    /// Capitals emptied by a merge of the mover's territories (R-CAP-04/05).
+    merged: u32,
+    /// Capitals founded with a new treasury: split parts and capital-less claims (R-CAP-02/03).
+    founded: u32,
     /// Units taken by a move (R-UNIT-06/07).
     taken: u32,
     /// Rival capitals entered (R-CAP-01).
@@ -993,7 +962,8 @@ impl Tally {
     fn add(&mut self, o: Tally) {
         self.accepted += o.accepted;
         self.refused += o.refused;
-        self.capitals_checked += o.capitals_checked;
+        self.merged += o.merged;
+        self.founded += o.founded;
         self.taken += o.taken;
         self.capitals_captured += o.capitals_captured;
         self.dissolved += o.dissolved;
@@ -1027,6 +997,12 @@ impl Tally {
                     ..
                 } => self.starved += 1,
                 Event::TownUnfed { .. } => self.towns_unfed += 1,
+                Event::CapitalMoved { from: None, .. } => self.founded += 1,
+                Event::CoverChanged {
+                    tile,
+                    from: Cover::Capital,
+                    ..
+                } if before.tile(*tile).owner == Some(before.current) => self.merged += 1,
                 _ => {}
             }
         }
@@ -1091,9 +1067,8 @@ impl Tally {
 fn play(setup: &Setup, steps: &[Step]) -> Result<Tally, TestCaseError> {
     let (board, start) = setup.build();
     let report = |v: Vec<String>| v.join("\n  ");
-    let mut settled = true;
     let mut tally = Tally::default();
-    let initial = check_state(&start, &board, settled);
+    let initial = check_state(&start, &board);
     prop_assert!(initial.is_empty(), "start position:\n  {}", report(initial));
 
     let mut state = start.clone();
@@ -1152,21 +1127,14 @@ fn play(setup: &Setup, steps: &[Step]) -> Result<Tally, TestCaseError> {
                     legal.contains(&cmd),
                     "step {i}: apply accepted {cmd:?}, which legal_commands does not list"
                 );
-                if unsettles_capitals(&before, &board, cmd) {
-                    settled = false;
-                }
                 let mut broken = check_step(&before, &state, &board, cmd, &events);
-                broken.extend(check_state(&state, &board, settled));
+                broken.extend(check_state(&state, &board));
                 prop_assert!(
                     broken.is_empty(),
                     "step {i}, {cmd:?}:\n  {}",
                     report(broken)
                 );
                 tally.count(&before, &state, &board, cmd, &events);
-                tally.capitals_checked += u32::from(settled);
-                // TODO(#29): once play has resolved every unsettled territory (captured,
-                // dissolved or claimed away), the one-capital check is armed again.
-                settled = settled || one_capital_each(&state, &board);
                 log.push((cmd, events, state.clone()));
             }
             Err(e) => {
@@ -1226,14 +1194,16 @@ proptest! {
 
 /// Games of the fixed-seed coverage guard: enough that every counter below clears its floor by a
 /// wide margin, few enough to add well under a second to the run.
-const FIXED_GAMES: u32 = 48;
+const FIXED_GAMES: u32 = 64;
 
 /// The property test above draws fresh games on every run, so it can say nothing about what
 /// they reach. This plays [`FIXED_GAMES`] games from proptest's deterministic RNG through the
 /// same checks and asserts that they reach every rule the invariants guard, often: otherwise a
 /// change to the generators (or to the rules) could leave the checks passing on games that never
-/// capture, starve, feed a town or end. The floors are about a third of what the fixed games
-/// reach today, so they only trip when a generator really stops reaching a rule.
+/// capture, split, merge, starve, feed a town or end. The floors are about a third of what the
+/// fixed games reach today, so they only trip when a generator really stops reaching a rule; the
+/// exception is R-VIC-01, which few games reach once captured territories split and found new
+/// capitals (2 of 64 today), so its floor is 1.
 #[test]
 fn r_stat_02_fixed_games_reach_every_rule() {
     let mut runner = proptest::test_runner::TestRunner::deterministic();
@@ -1252,7 +1222,8 @@ fn r_stat_02_fixed_games_reach_every_rule() {
     let floors = [
         ("accepted", total.accepted, 2_000),
         ("refused", total.refused, 300),
-        ("capitals_checked", total.capitals_checked, 1_000),
+        ("merged", total.merged, 80),
+        ("founded", total.founded, 140),
         ("taken", total.taken, 100),
         ("capitals_captured", total.capitals_captured, 60),
         ("dissolved", total.dissolved, 10),
@@ -1308,7 +1279,7 @@ fn flower_game() -> (GraphBoard, GameState) {
 #[test]
 fn check_state_reports_each_broken_invariant_under_its_rule() {
     let (board, sound) = flower_game();
-    assert_eq!(check_state(&sound, &board, true), Vec::<String>::new());
+    assert_eq!(check_state(&sound, &board), Vec::<String>::new());
     let cases: [(&str, fn(&mut GameState)); 15] = [
         ("[sea] sea tile #6", |s| s.tiles[6].terrain = Terrain::Sea),
         ("[R-CAP-04] capital #0 has no founding turn", |s| {
@@ -1363,18 +1334,12 @@ fn check_state_reports_each_broken_invariant_under_its_rule() {
     for (expected, break_it) in cases {
         let mut state = sound.clone();
         break_it(&mut state);
-        let report = check_state(&state, &board, true);
+        let report = check_state(&state, &board);
         assert!(
             report.iter().any(|m| m.starts_with(expected)),
             "expected {expected:?} in {report:#?}"
         );
     }
-    // The one-capital check is the only one the flag turns off.
-    let mut two = sound.clone();
-    two.tiles[1].cover = Cover::Capital;
-    two.tiles[1].capital_born = Some(0);
-    two.treasuries.insert(TileId(1), Treasury::default());
-    assert_eq!(check_state(&two, &board, false), Vec::<String>::new());
 }
 
 #[test]
