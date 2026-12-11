@@ -277,7 +277,9 @@ and snapshot, and keep playing the same. The web storage runs in headless Chromi
 (`docs/testing.md`, "Browser checks").
 Campaign progress is unit tested in `progress.rs`: the FNV-1a test vectors, the record's round trip
 and every way it can be refused (another format or version, unknown entries, signs, out-of-range
-and malformed numbers, a repeated pixel size), parsing noise without a panic, a win surviving a
+and malformed numbers, a repeated pixel size), parsing noise without a panic, property tests that any record round-trips and any text parses or
+is refused without a panic, a campaign match resumed from its save and won later counting, every
+shipped level reading back as itself after a save, a win surviving a
 restart on `MemoryStorage` and on files, a changed level under the same index not counting, losses,
 custom levels and running matches recording nothing, and a failing storage for each failure path —
 a corrupt or unknown-version record, an unreadable slot and a refused write — each logging exactly

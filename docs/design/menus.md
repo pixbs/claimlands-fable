@@ -132,7 +132,7 @@ won 3 01a2b3c4d5e6f708
 |---|---|
 | `CLP1` | the format and its version; always first |
 | `pixel N` | the pixel size, one of `PIXEL_SCALES` (1–4), at most once |
-| `won I H` | a won level: campaign index `I` from 0 in decimal digits, and `H`, the level hash in exactly 16 lowercase hexadecimal digits |
+| `won I H` | a won level: campaign index `I` from 0 in decimal digits (at most 32 bits, so every platform reads the same record alike), and `H`, the level hash in exactly 16 lowercase hexadecimal digits |
 
 Fields are separated by one space; lines end in `\n` (a `\r\n` is read too). The writer puts
 `pixel` first and the `won` lines in index order. Anything else — another first line, an unknown

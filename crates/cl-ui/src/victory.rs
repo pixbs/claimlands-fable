@@ -83,8 +83,8 @@ impl FactionTally {
     }
 }
 
-/// The step the screen offers above REPLAY and NEW MATCH (`docs/design/menus.md`, *Campaign
-/// progress*).
+/// The step the screen offers after REPLAY and NEW MATCH, at the end of the button row
+/// (`docs/design/menus.md`, *Campaign progress*).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NextStep {
     /// A human won a campaign level that is not the last: start the following one.
@@ -122,7 +122,7 @@ pub struct VictoryInfo {
     pub turns: u32,
     /// One line per faction, in turn order.
     pub factions: Vec<FactionTally>,
-    /// The button above the other two, if the app offers one.
+    /// The third button, after the other two, if the app offers one.
     pub next: Option<NextStep>,
 }
 

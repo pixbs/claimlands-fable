@@ -107,7 +107,6 @@ impl Progress {
             match fields.as_slice() {
                 ["pixel", scale] => {
                     let scale = number_of(scale)
-                        .and_then(|s| u32::try_from(s).ok())
                         .filter(|s| PIXEL_SCALES.contains(s))
                         .ok_or_else(|| format!("line {number}: pixel size {scale:?}"))?;
                     if progress.pixel_scale.replace(scale).is_some() {
@@ -116,6 +115,7 @@ impl Progress {
                 }
                 ["won", index, hash] => {
                     let index = number_of(index)
+                        .and_then(|i| usize::try_from(i).ok())
                         .ok_or_else(|| format!("line {number}: level index {index:?}"))?;
                     let hash = hash_of(hash)
                         .ok_or_else(|| format!("line {number}: level hash {hash:?}"))?;
@@ -153,8 +153,9 @@ impl Progress {
     }
 }
 
-/// A whole decimal number of ASCII digits, nothing else (no sign, no space).
-fn number_of(text: &str) -> Option<usize> {
+/// A whole decimal number of ASCII digits, nothing else (no sign, no space), that fits 32 bits: the
+/// same record reads the same on a 32-bit wasm build and a 64-bit phone.
+fn number_of(text: &str) -> Option<u32> {
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -415,6 +416,11 @@ mod tests {
             ("CLP1\npixel 5\n", "line 2: pixel size"),
             ("CLP1\npixel 3x\n", "line 2: pixel size"),
             ("CLP1\npixel 99999999999\n", "line 2: pixel size"),
+            // Past 32 bits, refused on every platform alike, whatever its `usize`.
+            (
+                "CLP1\nwon 4294967296 0000000000000000\n",
+                "line 2: level index",
+            ),
             ("CLP1\npixel 2\npixel 2\n", "line 3: pixel size given twice"),
             ("CLP1\u{fffd}\n", "unknown version"),
         ];
@@ -449,6 +455,34 @@ mod tests {
             }
             if let Ok(p) = Progress::parse(&text) {
                 assert_eq!(Progress::parse(&p.to_string()), Ok(p), "{text:?}");
+            }
+        }
+    }
+
+    proptest::proptest! {
+        /// Any record the game can hold reads back as itself, and its text is the canonical one.
+        #[test]
+        fn any_record_round_trips(
+            pixel in proptest::option::of(proptest::sample::select(PIXEL_SCALES.to_vec())),
+            won in proptest::collection::vec((0..=u32::MAX, proptest::num::u64::ANY), 0..12),
+        ) {
+            let mut p = Progress::default();
+            if let Some(scale) = pixel {
+                p.set_pixel_scale(scale);
+            }
+            for (index, hash) in won {
+                p.win(LevelKey { index: index as usize, hash });
+            }
+            let text = p.to_string();
+            proptest::prop_assert_eq!(Progress::parse(&text), Ok(p.clone()));
+            proptest::prop_assert_eq!(Progress::parse(&text).unwrap().to_string(), text);
+        }
+
+        /// Arbitrary text never panics the parser, and what it accepts round-trips.
+        #[test]
+        fn any_text_parses_or_is_refused_without_a_panic(text in "(CLP1\n)?[ -~\n\r\u{e9}]{0,80}") {
+            if let Ok(p) = Progress::parse(&text) {
+                proptest::prop_assert_eq!(Progress::parse(&p.to_string()), Ok(p));
             }
         }
     }
@@ -649,6 +683,38 @@ mod tests {
         let other = Level::parse(&WINNABLE.replace("seed=0", "seed=5")).unwrap();
         assert_eq!(campaign_index(&campaign, &other), None);
         assert_eq!(campaign_index(&[], &other), None);
+    }
+
+    #[test]
+    fn a_match_resumed_from_its_save_and_won_later_counts() {
+        let campaign = campaign_of(&[LOSABLE, WINNABLE]);
+        let running = Session::start(Level::parse(WINNABLE).unwrap()).unwrap();
+        // CONTINUE after a restart: the match comes back from its saved recording.
+        let mut resumed = crate::save::resume(&running.recording().to_string()).unwrap();
+        let mut store = ProgressStore::load(Box::new(MemoryStorage::default()));
+        store.begin();
+        assert_eq!(store.track(&campaign, &resumed), None, "not decided yet");
+        resumed.apply(Command::EndTurn).unwrap();
+        while resumed.state().winner.is_none() {
+            resumed.play_ai().unwrap();
+        }
+        assert_eq!(store.track(&campaign, &resumed), Some(1));
+        assert!(store.progress().is_won(&campaign[1]));
+    }
+
+    #[test]
+    fn every_shipped_level_is_itself_after_a_save_and_resume() {
+        // A campaign match resumed through CONTINUE must still be that campaign level, or its win
+        // would go unrecorded: the level read back from the save equals the shipped one.
+        for c in Level::campaign() {
+            let session = Session::start(c.level.clone()).unwrap();
+            let resumed = crate::save::resume(&session.recording().to_string()).unwrap();
+            assert_eq!(resumed.level(), &c.level, "{}", c.title);
+            assert_eq!(
+                LevelKey::of(c.index, resumed.level()),
+                LevelKey::of(c.index, &c.level)
+            );
+        }
     }
 
     #[test]

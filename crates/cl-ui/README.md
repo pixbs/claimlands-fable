@@ -83,15 +83,16 @@ screen and off the debug panels and both toggles, are hidden under the replay wi
 painted at full strength on a clock that stands still. The menu's transitions, the campaign row
 text, the empty-field, too-long and rejection errors (and the cut of a long one), the pixel-size
 choices and the panel's fit on desktop, phone and safe-area rectangles are unit tested in
-`src/menu.rs`; the menu is driven by synthetic key events alone (Tab, Enter, Escape, typing),
-every screen paints at full strength on a held clock, every button and the field on every screen
-are at least 40 px on each side (egui's widget rectangles), the won mark is one column of the
-monospace font, and the list shows its `N of M won` line and marks a row as soon as it is won. The victory screen's strings are unit tested,
-and it is laid out headless on desktop and phone screens in both orientations, without and with
-NEXT LEVEL or RETRY: it stays inside the gutters without scrolling, each button takes a tap at its
-edges and along its whole 40 px height and returns its action, the gaps, the table and the space
-around the panel return none, it paints at full strength on a held clock, the HUD under the scrim takes no tap, and a screen too short
-for it scrolls it. Visual review happens on the web preview (`?victory`).
+`src/menu.rs`; the menu is driven by synthetic key events alone (Tab, Enter, Escape, typing), every
+screen paints at full strength on a held clock, every button and the field on every screen are at
+least 40 px on each side (egui's widget rectangles), the won mark is one column of the monospace
+font, and the list shows its `N of M won` line and marks a row as soon as it is won. The victory
+screen's strings are unit tested, and it is laid out headless on desktop and phone screens in both
+orientations, without and with NEXT LEVEL or RETRY: it stays inside the gutters without scrolling,
+each button takes a tap at its edges and along its whole 40 px height and returns its action, the
+gaps, the table and the space around the panel return none, it paints at full strength on a held
+clock, the HUD under the scrim takes no tap, and a screen too short for it scrolls it. Visual review
+happens on the web preview (`?victory`).
 The replay panel's summary strings are unit tested, and driven headless it shows the box at exactly
 `MAX_EDIT_BYTES` and the summary one byte past it (with none of the text laid out), COPY of a
 summarised recording hands egui the exact text, LOAD carries it whole, CLEAR goes back to the box,
