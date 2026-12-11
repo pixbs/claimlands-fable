@@ -813,7 +813,10 @@ mod tests {
                     }
                 }
                 // A new area spends its first frame on an invisible sizing pass.
-                assert!(n == 0 || panels > 0, "{screen:?} {n}: no panel-filled shape");
+                assert!(
+                    n == 0 || panels > 0,
+                    "{screen:?} {n}: no panel-filled shape"
+                );
             }
         }
     }
