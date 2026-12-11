@@ -13,12 +13,15 @@ no desktop binary. Local runs use the web build.
 | `Planet` | The ported builders assembled once and drawn every frame, the cloud decks and the territory outline included; `Planet::update` re-uploads only what a change rebuilt | ported |
 | `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover and the territory outline. `World::update` runs only the planned builders and reports which parts it replaced | ported |
 | `Dirty`, `Build` | Tiles whose level, cover or owner changed, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
+| `edits` | The debug panel's edits as snapshot changes (`tap` per `ClickMode`, `clear_territory`, `clear_cover`); the app applies them through `Dirty::between` and `Planet::update` | ported |
+| `Shared`, `Layers` | The strips and the sky every world shares, built once; the `Air` / `Clouds` / `Edges` switches | ported |
+| World cache and prewarm | `rebuild(n)`, `warmWorlds`, `regenTerrain`: every size kept once built, the rest built one a frame in the background | ported |
 | `Backdrop` | The space pass: vignette and stars, rebuilt when the target size changes, drawn before the depth clear | ported |
 | `Camera`, `Trackball` | fov 38°, distance 1.35–6 from 3.3; trackball spin, flick inertia, wheel and pinch | ported |
 | `start()` (wasm) | Installs panic and log hooks, appends the canvas, spawns the event loop | ported |
 | `android_main` | `GameActivity` entry via `android-activity` | compiled by `mobile.yml` |
 | `claimlands_main` | iOS entry called from the Xcode project's `main.m` | compiled by `mobile.yml` |
-| Tap picking and the hover ring | prototype section 6 | issue M1 |
+| Tap picking and the hover ring | prototype section 6 through `cl_scenery::pick`; `setRing` as `Planet::set_hover`, a teal line strip around the hovered tile | ported |
 | `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion | ported |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
@@ -32,6 +35,19 @@ no desktop binary. Local runs use the web build.
   `performance.now()` on the web, where `std::time::Instant` panics.
 - Dragging spins the planet, never the camera, which stays on `+z` looking at the origin. That is
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
+- Edits, taps and HUD actions are applied inside a redraw, where the GPU is at hand, so a frame
+  never shows a world half rebuilt. The slider's size change therefore lands at most once a frame,
+  as the prototype's `requestAnimationFrame` throttle has it. A tap that follows a click on the HUD
+  is applied after that frame's HUD actions, so `Claim` then a tile claims the tile.
+- Whether a press or release belongs to the HUD or the planet is hit-tested at the event's own
+  position against the HUD's last layout (`cl_ui::covers`), not taken from egui-winit, whose answer
+  uses egui's pointer from the last pass: a touch on a button has no hover before it and would
+  otherwise also tap the tile under the button.
+- The background prewarm builds one size a frame only while no pointer is held, as the
+  prototype's `requestIdleCallback` does; a build at the largest sizes takes a few hundred
+  milliseconds.
+- "New continents" draws its seeds from a `Mulberry32` stream seeded with the opening world's seed
+  rather than from `Math.random()`, so the rerolls of a session replay.
 - The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the clocks step and
   a flick decays with time.
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
@@ -74,8 +90,11 @@ tested against `World::build` of the same snapshot: each cover kind, sinking and
 rule events from a `cl-session` match, an undo through `Dirty::between`, a claim retinting only its
 own tile and a terrain rebuild keeping every claim's tint, a village whose neighbours are sunk and
 raised around it, and a property test over random batches of level, cover and owner edits, half of
-them near one coast so that a village's bare earth, a moved coastline and a re-cut zone overlap. The
-GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
+them near one coast so that a village's bare earth, a moved coastline and a re-cut zone overlap. The debug edits are
+tested through `Dirty::between` and `World::update` against `World::build` (claim, cover, sinking
+and raising, the clears, capitals left alone, sea refused), and picking by a ray onto every tile.
+Tap detection, the order of taps against HUD input, the prewarm order and the reroll seeds are unit
+tested in the app. The GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
 Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI;
 behaviour is reviewed on the web preview and, from M1, by the screenshot regression test.
 

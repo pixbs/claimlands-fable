@@ -9,6 +9,7 @@
 #   check.sh pr-title <title>
 #   check.sh pr-body-file <file>
 #   check.sh text <label> <text>
+#   check.sh baselines <range> <labels>  e.g. base...head "ci visual-change"
 #
 # Exit status 1 on any finding; findings are printed as "policy: <label>: <offending line>".
 set -euo pipefail
@@ -98,8 +99,16 @@ case "${1:-}" in
   text)
     scan "$2" "$3"
     ;;
+  baselines)
+    # The screenshot baselines change only in a PR labelled visual-change (docs/testing.md).
+    changed="$(git diff --name-only "$2" -- fixtures/baseline)"
+    if [ -n "$changed" ] && ! printf '%s\n' $3 | grep -qx 'visual-change'; then
+      echo "policy: baselines: fixtures/baseline/ changed without the visual-change label:" $changed
+      status=1
+    fi
+    ;;
   *)
-    echo "usage: check.sh branch|commits|commit-msg-file|sanitize-msg|pr-title|pr-body-file|text ..." >&2
+    echo "usage: check.sh branch|commits|commit-msg-file|sanitize-msg|pr-title|pr-body-file|text|baselines ..." >&2
     exit 2
     ;;
 esac
