@@ -13,6 +13,7 @@ mod forest;
 mod legal;
 mod movement;
 mod state;
+mod territory;
 mod upkeep;
 mod victory;
 
