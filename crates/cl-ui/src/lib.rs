@@ -4,7 +4,9 @@
 mod game;
 pub mod icons;
 mod info;
+pub mod menu;
 pub mod replay;
+pub mod screen;
 pub mod theme;
 mod victory;
 
@@ -19,6 +21,9 @@ pub use game::{
     TreasuryLine, UnitLine, bar_rows, button_text, button_width, headline, status, tile_text,
     treasury_text,
 };
+pub use menu::{LevelChoice, LevelEntry, MainItem, Menu, MenuAction};
+pub use screen::Screen;
+
 pub use info::{
     ClickMode, FieldCount, HudAction, HudInfo, PIXEL_SCALES, Readout, Settings, Span, TileLine,
     TownCount, WoodCount, cover_label, tile_line, tiles_label,
@@ -94,8 +99,8 @@ pub fn slider_x(value: u8, min: u8, max: u8) -> f32 {
 /// do: egui's fade-in would run on egui's clock, the page's `performance.now()`, and a clock that
 /// stands still (the screenshot harness freezes it) would hold the HUD at a fraction of its
 /// opacity for good (#127).
-pub(crate) fn hud_area(id: Id) -> egui::Area {
-    egui::Area::new(id).fade_in(false)
+pub(crate) fn hud_area(name: &'static str) -> egui::Area {
+    egui::Area::new(Id::unique(name)).fade_in(false)
 }
 
 /// The panels' look: translucent fill, one-pixel line, square corners.
@@ -368,7 +373,7 @@ impl Hud {
     }
 
     fn toggle_ui(&mut self, ctx: &egui::Context) {
-        hud_area(toggle_id())
+        hud_area(TOGGLE_AREA)
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_TOP, vec2(-EDGE, EDGE))
             .show(ctx, |ui| {
@@ -394,7 +399,7 @@ impl Hud {
 
 /// The painting rail: always on screen, beside both panels rather than under them.
 fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
-    hud_area(Id::unique("tools"))
+    hud_area("tools")
         .order(Order::Foreground)
         .anchor(Align2::LEFT_CENTER, vec2(EDGE, 0.0))
         .show(ctx, |ui| {
@@ -417,23 +422,27 @@ fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
 }
 
 /// Area of the debug toggle, and of the replay toggle beside it.
+#[cfg(test)]
 fn toggle_id() -> Id {
-    Id::unique("debug-toggle")
+    Id::unique(TOGGLE_AREA)
 }
+const TOGGLE_AREA: &str = "debug-toggle";
 
 /// Area of the debug readout.
 fn readout_id() -> Id {
-    Id::unique("readout")
+    Id::unique(READOUT_AREA)
 }
+const READOUT_AREA: &str = "readout";
 
 /// Area of the debug controls.
 fn controls_id() -> Id {
-    Id::unique("controls")
+    Id::unique(CONTROLS_AREA)
 }
+const CONTROLS_AREA: &str = "controls";
 
 /// The readout: title, stats grid and tile line.
 fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
-    hud_area(readout_id())
+    hud_area(READOUT_AREA)
         .anchor(Align2::LEFT_TOP, vec2(EDGE, EDGE))
         .show(ctx, |ui| {
             let frame = panel()
@@ -516,7 +525,7 @@ fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
 fn controls_ui(ctx: &egui::Context, info: &HudInfo, playing: bool, actions: &mut Vec<HudAction>) {
     let screen = ctx.content_rect();
     let s = info.settings;
-    hud_area(controls_id())
+    hud_area(CONTROLS_AREA)
         .anchor(Align2::LEFT_BOTTOM, vec2(EDGE, -EDGE))
         .show(ctx, |ui| {
             panel()
@@ -927,26 +936,6 @@ mod tests {
     }
 
     #[test]
-    fn the_play_button_starts_a_match() {
-        let ctx = context();
-        let mut hud = Hud::default();
-        let info = HudInfo {
-            game: MatchInfo::Ready("Quiet Shore".into()),
-            ..HudInfo::default()
-        };
-        let play = area(&ctx, &mut hud, &info, SCREEN, game::bar_id());
-        assert!(play.height() >= MIN_TOUCH && play.width() >= MIN_TOUCH);
-        assert!(
-            covers(&ctx, play.center()),
-            "a tap on it never reaches the planet"
-        );
-        assert_eq!(
-            click(&ctx, &mut hud, &info, play.center()),
-            [HudAction::StartMatch]
-        );
-    }
-
-    #[test]
     fn enabled_game_buttons_emit_their_action_and_disabled_ones_nothing() {
         let ctx = context();
         let mut hud = Hud::default();
@@ -1053,12 +1042,8 @@ mod tests {
 
     #[test]
     fn the_game_hud_is_drawn_at_full_strength_from_its_first_frame() {
-        // As the debug panels (#127): the play button, the status panel and the bar show in full
-        // on a clock that stands still, with the debug panels open or closed.
-        let ready = HudInfo {
-            game: MatchInfo::Ready("Quiet Shore".into()),
-            ..HudInfo::default()
-        };
+        // As the debug panels (#127): the status panel and the bar show in full on a clock that
+        // stands still, with the debug panels open or closed.
         let match_info = playing(slots(&[GameAction::BuildField, GameAction::EndTurn]));
         let MatchInfo::Playing(view) = &match_info.game else {
             unreachable!()
@@ -1079,23 +1064,18 @@ mod tests {
             theme::INK,
         ];
         extra.extend(tools.map(|c| c.gamma_multiply(off)));
-        for info in [&ready, &match_info] {
-            for debug in [false, true] {
-                let ctx = context();
-                let mut hud = Hud {
-                    debug,
-                    ..Hud::default()
-                };
-                for n in 0..3 {
-                    let shapes = painted(&ctx, &mut hud, info, 0.0);
-                    assert_full_strength_with(
-                        &shapes,
-                        &extra,
-                        &format!("{:?}, debug {debug}, frame {n}", info.game),
-                    );
-                }
-                assert!(shown(&ctx, game::bar_id()).is_some(), "{:?}", info.game);
+        for debug in [false, true] {
+            let ctx = context();
+            let mut hud = Hud {
+                debug,
+                ..Hud::default()
+            };
+            for n in 0..3 {
+                let shapes = painted(&ctx, &mut hud, &match_info, 0.0);
+                assert_full_strength_with(&shapes, &extra, &format!("debug {debug}, frame {n}"));
             }
+            assert!(shown(&ctx, game::bar_id()).is_some(), "debug {debug}");
+            assert!(shown(&ctx, game::status_id()).is_some(), "debug {debug}");
         }
     }
 
@@ -1119,15 +1099,6 @@ mod tests {
         assert!(got.is_empty(), "{got:?}");
         assert_eq!(shown(&ctx, game::bar_id()), None);
         assert_eq!(shown(&ctx, game::status_id()), None);
-        hud.replay.open = false;
-        let ready = HudInfo {
-            game: MatchInfo::Ready("Quiet Shore".into()),
-            ..HudInfo::default()
-        };
-        area(&ctx, &mut hud, &ready, SCREEN, game::bar_id());
-        hud.replay.open = true;
-        frame(&ctx, &mut hud, &ready, vec![]);
-        assert_eq!(shown(&ctx, game::bar_id()), None, "no play button either");
     }
 
     #[test]

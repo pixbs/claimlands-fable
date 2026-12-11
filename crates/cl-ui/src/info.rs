@@ -116,7 +116,6 @@ impl Settings {
             | HudAction::NewContinents
             | HudAction::ClearTerritory
             | HudAction::ClearCover
-            | HudAction::StartMatch
             | HudAction::Game(_) => return false,
         }
         true
@@ -146,8 +145,6 @@ pub enum HudAction {
     ClearTerritory,
     /// Strip every tile of its cover.
     ClearCover,
-    /// Start a match on the level [`MatchInfo::Ready`] names.
-    StartMatch,
     /// A game button: a command for the current faction, or undo.
     Game(GameAction),
 }
@@ -416,7 +413,6 @@ mod tests {
             HudAction::NewContinents,
             HudAction::ClearTerritory,
             HudAction::ClearCover,
-            HudAction::StartMatch,
             HudAction::Game(GameAction::EndTurn),
         ] {
             assert!(!s.apply(a), "{a:?} is not a setting");

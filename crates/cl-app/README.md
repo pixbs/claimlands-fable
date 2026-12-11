@@ -14,7 +14,7 @@ no desktop binary. Local runs use the web build.
 | Units and availability stars: `World::units`, `World::stars` (`cl_scenery::StarPlaces`), `Planet::set_stars`, `StarPose`, `Camera::orientation`, `Trackball::rotation_to_planet` | The unit figures in the decided look (`UnitLook::default()`: pawn A, the four faction tints), and one star over each unit that can act and each capital that can build (R-UI-01, R-UI-02), turned for the camera every frame | ported |
 | `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover, the capital castles, the territory outline, the units and the star placement. `World::update` runs only the planned builders and reports which parts it replaced | ported |
 | `Dirty`, `Build` | Tiles whose level, cover or owner changed, and whether the units or the availability flags did, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
-| `game::Game`, `game::command`, `game::derive`, `game::opening` | One match: the `cl_session::Session`, the selected tile and the game HUD's `GameView`, whose buttons are on exactly when their command is in `cl_rules::legal_commands` (undo: `Session::can_undo`) and whose prices are `cl_rules::price`. `command` maps a `GameAction` to that same command; `Game::act` refuses a button that is off; `Game::advance` lets the computer play one turn. The HUD's play button starts the first campaign level until the menu (#40) offers a choice | new |
+| `game::Game`, `game::command`, `game::derive` | One match: the `cl_session::Session`, the selected tile and the game HUD's `GameView`, whose buttons are on exactly when their command is in `cl_rules::legal_commands` (undo: `Session::can_undo`) and whose prices are `cl_rules::price`. `command` maps a `GameAction` to that same command; `Game::act` refuses a button that is off; `Game::advance` lets the computer play one turn. `App::start_level` hands each started session to `Game::new` | new |
 | `edits` | The debug panel's edits as snapshot changes (`tap` per `ClickMode`, `clear_territory`, `clear_cover`); the app applies them through `Dirty::between` and `Planet::update` | ported |
 | `Shared`, `Layers` | The strips and the sky every world shares, built once; the `Air` / `Clouds` / `Edges` switches | ported |
 | World cache and prewarm | `rebuild(n)`, `warmWorlds`, `regenTerrain`: every size kept once built, the rest built one a frame in the background | ported |
@@ -37,6 +37,8 @@ no desktop binary. Local runs use the web build.
 | `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
 | Clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
 | `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
+| Menu wiring | `cl_ui::Menu` drawn every frame, the HUD and the replay window only on `Screen::Game`; `App::start_level`, the one way a match starts, parses and starts a `LevelChoice` through `cl-level`/`cl-session` (`start.rs`), and the session's world replaces the cached world of its size; a replay on screen is closed first. While a menu is open the replay viewer counts as closed | done |
+| Paste shortcut | On the web Ctrl/Cmd+V reads the system clipboard through `platform::read_clipboard` and reaches egui as a paste (`clipboard.rs`); the menu's PASTE uses the same read | done |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -46,6 +48,10 @@ no desktop binary. Local runs use the web build.
   `performance.now()` on the web, where `std::time::Instant` panics.
 - Dragging spins the planet, never the camera, which stays on `+z` looking at the origin. That is
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
+- The app holds at most one `Session`. Starting a level replaces it, and the level's world
+  replaces the cached world of its size and goes on screen. Menu actions, like HUD actions, are
+  applied after the frame is submitted. While a menu is open the planet behind it still spins and
+  zooms, but a tap on it edits nothing.
 - Edits, taps and HUD actions are applied inside a redraw, where the GPU is at hand, so a frame
   never shows a world half rebuilt. The slider's size change therefore lands at most once a frame,
   as the prototype's `requestAnimationFrame` throttle has it. A tap that follows a click on the HUD
@@ -58,13 +64,13 @@ no desktop binary. Local runs use the web build.
   when the pointer is elsewhere, and the debug panel's world tools are off (and ignored if they
   arrive): the planet of the match's size is the match's world, brought up to date after every
   command, undo and computer turn through `Dirty::between`. The computer plays one whole turn a
-  frame. While the replay viewer is open (or its world still on screen) the match stands still:
-  the computer does not play, a tap selects nothing, the ring leaves the selected tile and the
-  game HUD is hidden; closing the viewer puts the match's world back.
+  frame. While a menu is open, or the replay viewer (or its world still on screen), the match
+  stands still: the computer does not play, a tap selects nothing, the ring leaves the selected
+  tile and the game HUD is hidden; CONTINUE, or closing the viewer, puts the match back.
 - A finished match keeps its victory screen up whenever it is on screen: the screen opens on the
   frame after the deciding command, the human's or the computer's, and comes back when the replay
-  its `REPLAY` opened is closed. `NEW MATCH` leaves the match, and the play button offers the
-  opening level again until the menu (#40) sets up the next one.
+  its `REPLAY` opened is closed or the match is continued from the menu. `NEW MATCH` leaves the
+  match for the main menu, without CONTINUE.
 - The background prewarm builds one size a frame only while no pointer is held, as the
   prototype's `requestIdleCallback` does; a build at the largest sizes takes a few hundred
   milliseconds.
@@ -163,6 +169,10 @@ no desktop binary. Local runs use the web build.
   two distances, which keeps it the same multiple of the atmosphere at every zoom.
 
 ## Testing
+`start.rs` is unit tested: every campaign level starts a session on its own world, an index past
+the campaign is refused, a valid pasted string starts, and an invalid one yields the `LevelError`
+message without the session's prefix. The paste shortcut is unit tested for Ctrl, Cmd, the Paste
+key, a non-Latin layout and the combinations that must not paste.
 The replay glue (`viewer.rs`) is unit tested without a GPU: loading and its errors, every control,
 autoplay on frame times, that each move is handed to the scene once, and the clipboard round trip
 through the paste slot. The sample match is tested to replay and to build for both sides.

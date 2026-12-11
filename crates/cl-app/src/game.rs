@@ -47,15 +47,20 @@ pub struct Game {
 impl Game {
     /// A match on `level`, nothing selected.
     pub fn start(level: Level) -> Result<Self, SessionError> {
-        let session = Session::start(level)?;
+        Session::start(level).map(Self::new)
+    }
+
+    /// The match `session` plays, nothing selected: how the menu's start (`App::start_level`)
+    /// hands a session to the HUD.
+    pub fn new(session: Session) -> Self {
         let legal = legal_for(&session);
         let view = derive(&session, None, &legal);
-        Ok(Self {
+        Self {
             session,
             selected: None,
             legal,
             view,
-        })
+        }
     }
 
     /// The session, for the planet and the camera.
@@ -112,15 +117,6 @@ impl Game {
         self.legal = legal_for(&self.session);
         self.view = derive(&self.session, self.selected, &self.legal);
     }
-}
-
-/// The opening match until the menu exists: the first campaign level and its title.
-pub fn opening() -> (String, Level) {
-    let first = Level::campaign()
-        .into_iter()
-        .next()
-        .expect("the campaign has levels");
-    (first.title, first.level)
 }
 
 /// Whether the faction on turn is played at this screen.
@@ -442,22 +438,15 @@ mod tests {
         assert_eq!(game.view().tints[3], [0x4c, 0x92, 0xb2]);
     }
 
-    #[test]
-    fn the_opening_is_the_first_campaign_level() {
-        let (title, level) = opening();
-        assert_eq!(title, "Quiet Shore");
-        assert!(
-            Game::start(level).unwrap().view().human,
-            "Red, the human, opens"
-        );
-    }
-
     /// Along matches played by random legal commands on the first campaign level and the tiny
     /// one, every button on every tile is on exactly when its command is legal, and every
     /// enabled command is accepted by `apply`.
     #[test]
     fn every_enabled_button_is_accepted_by_apply_along_played_matches() {
-        for (seed, mut game) in [(1.0, tiny()), (2.0, Game::start(opening().1).unwrap())] {
+        for (seed, mut game) in [
+            (1.0, tiny()),
+            (2.0, Game::start(first_campaign_level()).unwrap()),
+        ] {
             let mut rng = Mulberry32::new(seed);
             let tiles = game.session().state().tiles.len();
             for _ in 0..40 {
@@ -490,6 +479,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn first_campaign_level() -> Level {
+        Level::campaign().into_iter().next().unwrap().level
+    }
+
+    #[test]
+    fn the_first_campaign_level_opens_on_the_human() {
+        assert!(
+            Game::start(first_campaign_level()).unwrap().view().human,
+            "Red, the human, opens"
+        );
     }
 
     fn pick_tile(cmd: Command) -> Option<TileId> {
