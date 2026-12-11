@@ -35,7 +35,7 @@ editor output and shared custom levels all pass through here.
 ## Testing
 Unit tests per field, error cases per rule in `docs/design/level-format.md`, and a proptest
 round trip over random levels. `tests/campaign.rs` checks every campaign level: canonical file,
-capitals, fair map (distances and land share per faction over land paths) and the difficulty ramp.
+capitals, fair map (distances, land share and fields per faction over walkable land) and the difficulty ramp.
 
 ## Non-goals
 Game rules (owners' treasuries, unit moves), the editor (`cargo xtask level`), menus and campaign

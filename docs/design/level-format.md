@@ -113,6 +113,11 @@ the starting territories. `crates/cl-level/tests/campaign.rs` holds every level 
 |---|---|
 | One capital per faction in play, on a hexagon whose six neighbours are land | the start is the same seven tiles for everyone |
 | The six neighbours are owned, empty tiles; nothing else is owned; no units | equal income and recruiting on the first turn |
-| All capitals on one landmass | every faction can reach every other |
-| Capitals at least 6 land steps apart | at least three free tiles separate the starting territories on any land path |
-| Each faction reaches at least 40 land tiles before any rival, and the smallest such share is at least 75 % of the largest | enough land to grow, and no favoured start |
+| All capitals joined by walkable land | every faction can reach every other |
+| Capitals at least 6 walkable steps apart | at least three free tiles separate the starting territories on any path |
+| Each faction reaches at least 40 land tiles before any rival, and the smallest such share is at least 75 % of the largest | enough land to grow, and nobody boxed in |
+| No rival's share holds more fields than Red's | the human never starts poorer than an AI |
+
+Walkable land is land without a town: a pawn cannot enter a town (R-UNIT-05), so the unowned towns
+of a generated world are walls for a starting faction. Distances and shares are measured over
+walkable land, and each tile counts for the faction that reaches it first, ties for nobody.
