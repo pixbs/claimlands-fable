@@ -94,7 +94,8 @@ impl Default for Settings {
 /// Running totals shown on the victory screen (R-STAT-01).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Stats {
-    /// Completed full rounds.
+    /// Completed full rounds; the round a match is won in counts only when the winning
+    /// `EndTurn` is the last of it.
     pub turns: u32,
     /// Units killed by each faction.
     pub killed: BTreeMap<Faction, u32>,
@@ -148,11 +149,14 @@ pub struct GameState {
     pub settings: Settings,
     /// Running totals.
     pub stats: Stats,
-    /// Set once a faction has won; no command but none is accepted afterwards.
+    /// Set by the `EndTurn` that decides the match (R-VIC-01/02); from then on `apply` refuses
+    /// every command with `RuleError::GameOver` and leaves the state unchanged.
     pub winner: Option<Faction>,
     /// Gameplay randomness (forest growth, capital relocation ties).
     pub rng: Mulberry32,
-    /// Consecutive own turns the current leader has held the majority (R-VIC-02).
+    /// R-VIC-02, per faction: consecutive own turns at whose end the faction owned at least
+    /// `percent` of the land and a capital. Updated only at the faction's own `EndTurn`; a faction
+    /// without a running streak has no entry.
     pub majority_streak: BTreeMap<Faction, u8>,
 }
 
