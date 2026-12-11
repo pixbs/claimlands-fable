@@ -9,6 +9,7 @@ use cl_model::TileId;
 use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
 use cl_noise::Mulberry32;
 use cl_render::{Gpu, Renderer, SceneUniform};
+use cl_rules::Event;
 use cl_ui::{Hud, HudAction, HudInfo, Settings};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
@@ -18,6 +19,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 use crate::camera::{Camera, TAP_SLOP, Trackball, ndc, spread};
 use crate::clocks::Clocks;
 use crate::dirty::Dirty;
+use crate::follow::Follow;
 use crate::planet::{Layers, Planet, Shared};
 use crate::space::Backdrop;
 use crate::time::now_ms;
@@ -101,6 +103,7 @@ pub struct App {
     camera: Camera,
     trackball: Trackball,
     clocks: Clocks,
+    follow: Follow,
     /// The surf's frame, kept here rather than per world: every cached size shows the same surf,
     /// so a size brought back on screen does not show the frame it was left at.
     surf_frame: u32,
@@ -198,6 +201,7 @@ impl Input {
 impl App {
     /// An app showing the default world (`n = 8`, the prototype's default seed for that size).
     pub fn new(attributes: WindowAttributes) -> Self {
+        let reduced = crate::platform::prefers_reduced_motion();
         Self {
             window: None,
             gpu: Rc::new(RefCell::new(None)),
@@ -217,7 +221,8 @@ impl App {
             trackball: Trackball::default(),
             // Timed from here, as the prototype times its sky from the script's start rather than
             // from its first frame.
-            clocks: Clocks::new(now_ms(), crate::platform::prefers_reduced_motion()),
+            clocks: Clocks::new(now_ms(), reduced),
+            follow: Follow::new(reduced),
             surf_frame: 0,
             input: Input::default(),
             cursor: (0.0, 0.0),
@@ -230,6 +235,28 @@ impl App {
             viewer: Viewer::default(),
             live: None,
         }
+    }
+
+    /// Hands the camera the events of one command or one whole turn (R-TURN-04). `by_human` is
+    /// true when a human at this screen made them: the camera then stays where the human put it.
+    /// The tiles are looked up on the board of the planet on screen; before the GPU has built one
+    /// there is nothing to turn, and the events are dropped.
+    pub fn watch(&mut self, events: &[Event], by_human: bool) {
+        let Some(planet) = self.planets.get(&self.active) else {
+            return;
+        };
+        self.follow.watch(
+            events,
+            &planet.world().sphere,
+            by_human,
+            self.trackball.orientation,
+        );
+    }
+
+    /// Whether the camera is still following moves handed to [`App::watch`]. The session loop can
+    /// hold the human's next turn until this is false, so a turn never starts mid-glide.
+    pub fn following(&self) -> bool {
+        self.follow.busy()
     }
 
     fn hud_info(&self, gpu: &Gpu) -> HudInfo {
@@ -294,6 +321,8 @@ impl App {
     fn pointer_pressed(&mut self, id: u64, at: (f32, f32)) {
         self.input.press(id, at, self.camera.distance());
         self.trackball.hold();
+        // Here as well as at the frame: a tap can be pressed and released between two frames.
+        self.follow.interrupt();
     }
 
     /// One pointer moved. Two pointers down is a pinch; one is a drag.
@@ -660,9 +689,19 @@ impl App {
         self.update_hover(gpu, over_ui);
         let info = self.hud_info(gpu);
 
-        // Inertia and idle drift run only while no pointer holds the planet, as the prototype's
-        // `if (!dragging)` has it.
-        if !self.input.dragging {
+        // Inertia, idle drift, the camera follow and the animation clocks all advance here, so one
+        // redraw is one frame, timed by one reading of the clock.
+        let now = now_ms();
+        if self.input.dragging {
+            // A finger or button on the planet takes it back from the follow, where it is.
+            self.follow.interrupt();
+        }
+        if let Some(orientation) = self.follow.step(now) {
+            self.trackball.orientation = orientation;
+            self.trackball.hold();
+        } else if !self.input.dragging {
+            // Inertia and idle drift run only while no pointer holds the planet, as the
+            // prototype's `if (!dragging)` has it.
             self.trackball.step(self.settings.drift);
         }
         let tick = self.clocks.advance(now);
@@ -993,6 +1032,36 @@ impl ApplicationHandler for App {
 #[allow(clippy::pedantic)]
 mod tests {
     use super::*;
+
+    fn moved(to: u32) -> Event {
+        Event::UnitMoved {
+            from: TileId(0),
+            to: TileId(to),
+        }
+    }
+
+    #[test]
+    fn r_turn_04_watch_before_any_planet_drops_the_moves() {
+        let mut app = App::new(WindowAttributes::default());
+        app.watch(&[moved(3)], false);
+        assert!(!app.following());
+    }
+
+    #[test]
+    fn r_turn_04_a_press_stops_the_follow_even_with_no_frame_before_the_release() {
+        let mut app = App::new(WindowAttributes::default());
+        let sphere = cl_hexsphere::HexSphere::build(4);
+        app.follow
+            .watch(&[moved(40)], &sphere, false, app.trackball.orientation);
+        assert!(app.following());
+        let before = app.trackball.orientation;
+        // A tap: pressed and released between two frames.
+        app.pointer_pressed(MOUSE, (10.0, 10.0));
+        app.input.release(MOUSE);
+        assert!(!app.following());
+        assert_eq!(app.follow.step(0.0), None);
+        assert_eq!(app.trackball.orientation, before);
+    }
 
     #[test]
     fn a_resize_during_gpu_start_up_is_not_lost() {
