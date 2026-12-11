@@ -88,7 +88,8 @@ Decided where the prototype gives no answer:
 
 - Fixtures: every texture as PNG, every mesh as exact `f32` hashes (`docs/testing.md`).
 - Preview: each PR deploys the game with the prototype at `/reference/` for A/B at the same seed.
-- Visual regression (M1): a headless screenshot at a fixed seed and camera compared with a baseline.
+- Visual regression: `cargo xtask screenshot --check` renders the web build headless at a fixed seed,
+  camera and clock and compares it with `fixtures/baseline/` (`docs/testing.md`).
 
 ## Approved supplemental designs
 
