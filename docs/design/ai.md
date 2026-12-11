@@ -11,8 +11,8 @@ or proposes a refused one. Policies are deterministic for a seed, so replays nev
 |---|---|---|---|
 | 0 | Passive | ends the turn | done |
 | 1 | Random legal | enumerates legal commands (`cl_rules::legal_commands`), picks uniformly (hostility below), ends the turn when it draws `EndTurn` or when nothing else remains | done (`cl_ai::RandomLegal`) |
-| 2 | Greedy | scores each legal command by immediate value: income delta, tiles claimed, units threatened, capital safety; hostility weights capture and attack terms | open; plays as tier 1 until then |
-| 3 | Lookahead | greedy with one-ply search over the opponent's best reply and a small opening book for expansion | open; plays as tier 1 until then |
+| 2 | Greedy | scores each legal command by immediate value: income delta, tiles claimed, units threatened, capital safety; hostility weights capture and attack terms | done (`cl_ai::Greedy`) |
+| 3 | Lookahead | greedy with one-ply search over the opponent's best reply and a small opening book for expansion | open; plays as tier 2 until then |
 
 ### Tier 1 in detail
 
@@ -29,12 +29,71 @@ capital relocation, and replays — which run no AI — reproduce that generator
 stream restarts every turn, a session rebuilt from a recording at a turn boundary plays on exactly
 as the original would have.
 
+### Tier 2 in detail
+
+Every step lists the legal commands, applies each to a copy of the state (`cl_rules::apply`, so
+every rule, present and future, is in the result) and scores it: the value of the position it
+leads to minus the value of the position now. The best command is played if it scores above zero,
+which is what ending the turn scores; otherwise the turn ends. After each command the list is built
+again from the new state. The turn also ends after `MAX_GREEDY_COMMANDS_PER_TURN` (64) commands and,
+with nothing legal, once the match is over.
+
+The value of a position for the faction to move is its own terms at weight 50 minus its rivals'
+terms at weight `hostility`, all integers (`cl_ai::weights`, ten points to a gold):
+
+| Term | Points | Why |
+|---|---|---|
+| Treasury gold | 10 per gold up to a reserve of 10 per territory, 2 per gold beyond | Gold has to be spent to matter; with gold at full price beyond the reserve, tier 2 hoarded hundreds and won 28 of 50 instead of 46 |
+| Projected gold income | 80 per gold a turn (8 turns of it) | Capital, fed towns, less knight upkeep, forecast as `EndTurn` would pay it (R-ECO, R-UNIT-02) |
+| Projected wheat surplus | 20 per wheat a turn | Wheat becomes gold only through towns that also cost gold; the forecast already counts the towns it feeds |
+| Projected wheat shortfall | 80 per wheat a turn | The store drains and units or towns go hungry later: no town or unit the land cannot feed for good |
+| Treasury wheat | 1 per wheat | Stored wheat only buffers upkeep and feeding |
+| Upkeep the next turn end would lack | 100 per wheat or gold | R-UNIT-03 starves units then: above any unit's value for a turn |
+| Land owned | 20 per tile | Each tile counts towards the land majority (R-VIC-02), on top of its wheat |
+| Units | pawn 80, warrior 160, knight 280 | A pawn is two turns of the claims it makes; each rank adds what it newly takes (R-UNIT-06, R-UNIT-07); tuned on the strength test |
+| Unit a rival can take next turn | minus half its value | The rival may or may not take it; without this term tier 2 won 38 of 50 |
+| Capital a rival warrior or knight can enter next turn | minus 150 plus the gold share R-CAP-01 hands over | A warrior or knight on the capital keeps a warrior out |
+| Idle unit | minus 10 per step beyond the 4 that reach a tile it could claim next turn | Walks units from the interior to the border; without it tier 2 won 36 of 50 |
+| Rivals: land, units, treasury gold | as the own terms | What a capture takes from a rival is worth what it adds to the attacker |
+| Rivals: capitals | 300 per capital a rival owns | Eliminating a rival (its last territory dissolves, R-CAP-02) leads to R-VIC-01; a capture that only moves a capital changes nothing here |
+
+"Next turn" threats use the rules' range (R-UNIT-04) and capture matrix (`cl_rules::takes_unit`,
+`cl_rules::enters_buildings`) for every rival warrior and knight; rival pawns take nothing.
+
+Hostility, besides weighting the rivals' terms: at 0 attacks (as in tier 1) are never candidates, and
+at 100 only attacks are while one is legal, played even when they score below zero.
+
+Ties go to the policy's own `Mulberry32`, restarted every turn exactly as tier 1's is, so tier 2 is
+deterministic, never draws from `GameState::rng` and plays on identically from a rebuilt session.
+
+Speed: the policy builds the parts of the value that only a change of owner can change (territories,
+distances to the border, rival reach) once per step, and again only for commands that claim a tile or
+take a rival unit. Commands of one class — a field or town in one territory, a pawn on tiles equally
+threatened and equally far from the border, a unit stepping onto equivalent tiles — lead to positions
+of equal value, so one per class is applied. Property tests compare both shortcuts with valuing every
+command from scratch.
+
+Strength: against tier 1 on Salt Marsh (both at hostility 50, each tier on each seat in half the
+matches, 80 rounds at most) tier 2 wins 46 of 50 matches and loses none; the other four were
+undecided after 80 rounds (`cl-session/tests/ai_strength.rs`, which requires 40). The capital and wheat-shortfall terms
+make no difference against tier 1, which seldom threatens a capital; constructed positions test them.
+
+### Budget
+
+A whole tier-2 turn on Last Stand (frequency 8, 642 tiles, four factions) takes at most 50 ms in the
+web build, so playing it on the main thread stalls the view for at most three frames. Measured over a 146-turn all-tier-2
+match on Last Stand, release build: slowest turn 12 ms and mean 3 ms natively, slowest 17 ms and mean
+5 ms as `wasm32` under Node; tier 2 against three tier-1 opponents, which lets it grow to most of the
+planet, peaked at 17 ms in `wasm32`. The most commands any of those turns issued was 15, far below
+the cap of 64. Re-measure with `cargo test --release -p cl-session --test ai_strength -- --ignored
+--nocapture`.
+
 ## Hostility
 
 Scales the weight of aggressive terms (entering enemy tiles, taking units, threatening capitals)
 against expansion and economy terms. 0 never attacks a unit or capital; 100 always prefers the
 attack when it is legal. Tier 1, which has no scores, turns it into the chance of attacking when
-an attack is legal (above).
+an attack is legal; tier 2 weights what rivals lose by it (both above).
 
 ## Campaign curve (M4/M5)
 

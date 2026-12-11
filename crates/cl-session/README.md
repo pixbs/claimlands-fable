@@ -28,10 +28,14 @@ whole match as a `Recording` (level string + commands) that replays deterministi
 
 ## Testing
 Unit tests on tiny levels (`seed=0` plus explicit tiles) for undo, replay and AI turns.
-`tests/ai_match.rs` plays whole tier-1 matches on random generated levels (property test): every
-command is accepted, every AI turn ends, `play_ai` logs exactly what the policies chose, the same
-level gives the same recording, and replay reproduces the state; a session rebuilt from a recording
-plays on like the original.
+`tests/ai_match.rs` plays whole matches of tiers 1 to 3, and of tier 2 alone, on random generated
+levels (property tests): every command is accepted, every AI turn ends, `play_ai` logs exactly what
+the policies chose, the same level gives the same recording, and replay reproduces the state; a
+session rebuilt from a recording plays on like the original.
+`tests/ai_strength.rs` plays tier 2 against tier 1 for 50 matches on the campaign level Salt Marsh,
+each seat taken by tier 2 in half of them, and requires four wins in five; every match replays from
+its recording alone (R-STAT-02). An ignored test times tier-2 turns on Last Stand, the largest
+campaign level (`docs/design/ai.md`, "Budget").
 `tests/campaign.rs` starts every campaign level: one capital and starting treasury per faction, the
 human and AI players, one full round, and its replay.
 

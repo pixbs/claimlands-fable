@@ -6,13 +6,22 @@ use cl_noise::Mulberry32;
 use cl_rules::{Command, GameState, legal_commands};
 use serde::{Deserialize, Serialize};
 
+mod eval;
+mod greedy;
+pub mod weights;
+
+#[cfg(test)]
+mod testkit;
+
+pub use greedy::{Greedy, MAX_GREEDY_COMMANDS_PER_TURN};
+
 /// Difficulty knobs, as the level string defines them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     /// 0 = never attacks, 100 = attacks at every chance.
     pub hostility: u8,
-    /// 0 = passes, 1 = random legal, 2 = greedy, 3 = lookahead (tiers 2 and 3 land with M5 issues
-    /// and play as tier 1 until then).
+    /// 0 = passes, 1 = random legal, 2 = greedy, 3 = lookahead (tier 3 lands with an M5 issue and
+    /// plays as tier 2 until then).
     pub intelligence: u8,
 }
 
@@ -55,9 +64,7 @@ impl Policy for Passive {
 /// original.
 #[derive(Debug, Clone)]
 pub struct RandomLegal {
-    seed: u32,
-    /// The generator of the turn in progress and the `(turn, faction)` it was started for.
-    stream: Option<((u32, Faction), Mulberry32)>,
+    stream: TurnStream,
     /// Profile the policy was built from.
     pub profile: Profile,
 }
@@ -66,20 +73,48 @@ impl RandomLegal {
     /// A tier-1 policy whose generators derive from `seed`.
     pub fn new(profile: Profile, seed: u32) -> Self {
         Self {
-            seed,
-            stream: None,
+            stream: TurnStream::new(seed),
             profile,
         }
     }
+}
 
-    /// The generator for the current turn, restarted when a new turn of a faction begins.
-    fn rng(&mut self, state: &GameState) -> &mut Mulberry32 {
+/// A policy's own randomness and bookkeeping for the turn in progress, restarted when a new turn
+/// of a faction begins: the generator is seeded from the policy seed, the turn number and the
+/// faction (`turn_seed`), so a choice never depends on earlier turns.
+#[derive(Debug, Clone)]
+struct TurnStream {
+    seed: u32,
+    turn: Option<Turn>,
+}
+
+/// One turn of one faction.
+#[derive(Debug, Clone)]
+struct Turn {
+    /// `(turn, faction)` the stream was started for.
+    key: (u32, Faction),
+    /// The turn's generator.
+    rng: Mulberry32,
+    /// Commands chosen so far this turn (tier 2 caps them).
+    commands: usize,
+}
+
+impl TurnStream {
+    fn new(seed: u32) -> Self {
+        Self { seed, turn: None }
+    }
+
+    /// The turn in progress, restarted when `state` is in a new turn or another faction's.
+    fn get(&mut self, state: &GameState) -> &mut Turn {
         let key = (state.turn, state.current);
-        if self.stream.as_ref().is_none_or(|(k, _)| *k != key) {
-            let rng = Mulberry32::from_i32(turn_seed(self.seed, state.turn, state.current));
-            self.stream = Some((key, rng));
+        if self.turn.as_ref().is_none_or(|t| t.key != key) {
+            self.turn = Some(Turn {
+                key,
+                rng: Mulberry32::from_i32(turn_seed(self.seed, state.turn, state.current)),
+                commands: 0,
+            });
         }
-        &mut self.stream.as_mut().expect("set above").1
+        self.turn.as_mut().expect("set above")
     }
 }
 
@@ -93,7 +128,7 @@ impl Policy for RandomLegal {
             return Command::EndTurn;
         }
         let hostility = f64::from(self.profile.hostility) / 100.0;
-        let rng = self.rng(state);
+        let rng = &mut self.stream.get(state).rng;
         let pool = if !attacks.is_empty() && rng.next_f64() < hostility {
             attacks
         } else {
@@ -124,13 +159,14 @@ fn is_attack(state: &GameState, cmd: Command) -> bool {
         || (tile.cover == Cover::Capital && tile.owner.is_some_and(enemy))
 }
 
-/// The policy for a profile: intelligence 0 is [`Passive`], every higher tier is [`RandomLegal`]
-/// until the greedy and lookahead tiers land. `seed` should differ per faction; `cl-session`
+/// The policy for a profile: intelligence 0 is [`Passive`], 1 is [`RandomLegal`], 2 and above
+/// [`Greedy`] until the lookahead tier lands. `seed` should differ per faction; `cl-session`
 /// passes the level seed plus the faction index.
 pub fn policy_for(profile: Profile, seed: u32) -> Box<dyn Policy> {
     match profile.intelligence {
         0 => Box::new(Passive { profile }),
-        _ => Box::new(RandomLegal::new(profile, seed)),
+        1 => Box::new(RandomLegal::new(profile, seed)),
+        _ => Box::new(Greedy::new(profile, seed)),
     }
 }
 
@@ -387,15 +423,28 @@ mod tests {
     }
 
     #[test]
-    fn policy_for_maps_tier_0_to_passive_and_higher_tiers_to_random_legal() {
+    fn policy_for_maps_tiers_to_passive_random_legal_and_greedy() {
         let (board, state, _) = with_attack();
-        assert_eq!(
-            policy_for(profile(100, 0), 1).choose(&state, &board),
-            Command::EndTurn
-        );
-        for intelligence in 1..=3 {
-            let cmd = policy_for(profile(100, intelligence), 1).choose(&state, &board);
-            assert!(is_attack(&state, cmd), "tier {intelligence}: {cmd:?}");
+        let p = |intelligence| profile(30, intelligence);
+        let chosen = |policy: &mut dyn Policy| policy.choose(&state, &board);
+        assert_eq!(chosen(&mut *policy_for(p(0), 1)), Command::EndTurn);
+        for seed in 0..20 {
+            assert_eq!(
+                chosen(&mut *policy_for(p(1), seed)),
+                chosen(&mut RandomLegal::new(p(1), seed)),
+            );
+            for intelligence in 2..=3 {
+                assert_eq!(
+                    chosen(&mut *policy_for(p(intelligence), seed)),
+                    chosen(&mut Greedy::new(p(intelligence), seed)),
+                    "tier {intelligence}"
+                );
+            }
         }
+        // Tier 1 and tier 2 do not play alike here.
+        let random: BTreeSet<_> = (0..20)
+            .map(|seed| format!("{:?}", chosen(&mut *policy_for(p(1), seed))))
+            .collect();
+        assert!(random.len() > 1);
     }
 }
