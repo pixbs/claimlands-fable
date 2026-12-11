@@ -3,9 +3,9 @@
 //! everything here is presentation.
 
 use cl_model::Faction;
-use egui::{Align, Align2, Color32, Id, Layout, Margin, Order, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Align, Align2, Color32, Layout, Margin, Order, RichText, Sense, Stroke, Ui, vec2};
 
-use crate::{BODY_PX, EDGE, label, panel, theme};
+use crate::{BODY_PX, EDGE, hud_area, label, panel, theme};
 
 /// Height of the two buttons, and the least side of any control on the panel: a fingertip's
 /// target on a phone, the size of the painting rail's buttons.
@@ -175,7 +175,7 @@ pub fn victory_ui(ctx: &egui::Context, info: &VictoryInfo) -> Option<VictoryActi
     let inner_w = (panel_width(screen.width()) - frame).max(0.0);
     let inner_h = (screen.height() - 2.0 * EDGE - frame).max(0.0);
     let mut picked = None;
-    let scrim = egui::Area::new(Id::unique("victory-scrim"))
+    let scrim = hud_area("victory-scrim")
         .order(Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
@@ -191,7 +191,7 @@ pub fn victory_ui(ctx: &egui::Context, info: &VictoryInfo) -> Option<VictoryActi
                 ),
             );
         });
-    let panel_area = egui::Area::new(Id::unique("victory"))
+    let panel_area = hud_area("victory")
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .show(ctx, |ui| {
@@ -292,7 +292,7 @@ fn contents(ui: &mut Ui, info: &VictoryInfo, width: f32) -> Option<VictoryAction
 #[allow(clippy::pedantic)]
 mod tests {
     use super::*;
-    use egui::{Event, PointerButton, Pos2, RawInput, Rect, pos2};
+    use egui::{Event, Id, PointerButton, Pos2, RawInput, Rect, pos2};
 
     const PHONE: Rect = Rect::from_min_max(Pos2::ZERO, pos2(390.0, 844.0));
     const DESKTOP: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0));

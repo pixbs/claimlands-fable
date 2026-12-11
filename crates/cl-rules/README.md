@@ -18,12 +18,16 @@ the same identifiers.
 | `apply` | The only entry point that changes a state |
 | `reachable(&state, board, from)` | Legal `MoveUnit` destinations of the unit on `from` with their step counts (R-UNIT-04..07), takes included; `apply` accepts exactly these |
 | `territories(&state, board)` | Connected same-owner components with their capital, recomputed on demand |
-| `state.snapshot(frequency, seed)` | The `WorldSnapshot` the view reads |
+| `legal_commands(&state, board)` | Every command `apply` accepts from the current faction, in a fixed order (tiles ascending; per tile moves, `Upgrade`, `RecruitPawn`, `BuildField`, `BuildTown`; `EndTurn` last); empty once the match is over. For the AI tiers and the UI |
+| `availability(&state, board)` | `Availability { units, capitals }`: units with a legal move or upgrade (R-UI-01) and capitals whose territory has a legal recruit or build (R-UI-02), derived from `legal_commands` |
+| `state.snapshot(board, frequency, seed)` | The `WorldSnapshot` the view reads; `can_act` and `can_build` come from `availability` |
 | `constants` | Every tunable number of the rules, named after its rule id |
 
 ## Invariants
 - `apply` is transactional: on `Err` the state is unchanged (checked by tests that compare before and after).
 - `apply` accepts `MoveUnit { from, to }` exactly when `to` is in `reachable(&state, board, from)` (property test against an exhaustive path search).
+- `legal_commands` lists exactly the commands `apply` accepts, each once (property tests on random positions: every listed command is accepted; every accepted command of a random probe, and of the exhaustive command set, is listed). It reuses `apply`'s purchase checks and `reachable`, so it follows new rules without changes of its own.
+- `legal_commands` is linear in tiles per movable unit: one territory pass, constant-time purchase checks per tile, one bounded search per unit; a test bounds size and time on a board as large as the largest sphere.
 - Every owned tile belongs to exactly one territory. A territory that loses its capital to a capture founds a new one or dissolves (R-CAP-01, R-CAP-02); every territory has exactly one capital after every command once split and merge (R-CAP-03, R-CAP-04) land.
 - Treasuries are keyed by capital tile: a capital that moves takes its treasury with it (`Event::CapitalMoved`).
 - Sea tiles never carry cover, owner or unit.

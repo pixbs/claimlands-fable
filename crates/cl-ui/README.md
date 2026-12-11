@@ -28,6 +28,9 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
   The one piece of state the HUD keeps is whether the debug panels are open, and they start closed.
 - A segment reports a pick only when it differs from the current value, so a click on the pressed
   button does no work.
+- Every HUD area shows in full on the frame it appears, as the prototype's panels do (no CSS
+  transition): no fade-in, so nothing depends on egui's clock advancing. The screenshot harness
+  freezes `performance.now()`, and a fade keyed on it would hold the HUD faint for good (#127).
 - The painting rail is always on screen and the `Click` segment shows the same `ClickMode`: both
   read `HudInfo::settings`, so they never disagree.
 - The victory screen never leaves the screen's 12 px gutters: it is at most 340 px wide and scrolls
@@ -38,13 +41,13 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 The strings (stats rows, tile line, slider label), the slider mapping, the defaults and
 `Settings::apply` are unit tested, and the HUD is driven headless through `egui::Context` with
 synthetic pointer events: the panels start hidden, the toggle opens and closes them, the rail emits
-its modes, an open panel draws without acting on its own, and `covers` reports the panels and
-buttons and nothing else. The victory screen's strings are unit tested, and it is laid out
-headless on desktop and phone screens in both orientations: it stays inside the gutters, each
-button takes a tap along its whole 40 px height and returns its action, the table and the space
-around the panel return none, the HUD under the scrim takes no tap, and a screen too short for it
-scrolls it. Visual review happens on
-the web preview (`?victory`).
+its modes, an open panel draws without acting on its own, `covers` reports the panels and
+buttons and nothing else, and with egui's clock held still every fill, line and text is painted at
+the theme's own strength. The victory screen's strings are unit tested, and it is laid out headless
+on desktop and phone screens in both orientations: it stays inside the gutters, each button takes a
+tap along its whole 40 px height and returns its action, the table and the space around the panel
+return none, the HUD under the scrim takes no tap, and a screen too short for it scrolls it. Visual
+review happens on the web preview (`?victory`).
 
 ## Non-goals
 World visuals, input on the planet, wgpu integration (`cl-app` owns `egui-wgpu`/`egui-winit`).
