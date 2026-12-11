@@ -137,13 +137,42 @@ jobs:
       - name: debug gpu
         if: always()
         run: |
-          ls /usr/lib/x86_64-linux-gnu | grep -i vulkan || true
-          cd xtask/screenshot && node -e "
-          const {chromium}=require('playwright');
-          (async()=>{for (const args of [['--enable-unsafe-webgpu','--use-webgpu-adapter=swiftshader','--enable-features=Vulkan','--use-vulkan=swiftshader','--use-angle=vulkan'],['--enable-unsafe-webgpu','--use-webgpu-adapter=swiftshader','--use-angle=swiftshader'],['--enable-unsafe-webgpu']]){
-          const b=await chromium.launch({args}); const p=await b.newPage();
-          await p.goto('chrome://gpu'); await p.waitForTimeout(3000);
-          console.log('=== '+args.join(' ')); console.log((await p.evaluate(()=>document.body.innerText)).slice(0,4000)); await b.close();}})();"
+          npx --prefix xtask/screenshot playwright install chromium >/dev/null
+          pip install -q pillow
+          mkdir -p /tmp/red && cd /tmp/red
+          cat > index.html <<'HTML'
+          <html><body style="margin:0;background:#030209"><canvas id=c width=200 height=100></canvas><script type=module>
+          const a=await navigator.gpu.requestAdapter(); const d=await a.requestDevice();
+          const ctx=document.getElementById('c').getContext('webgpu'); ctx.configure({device:d,format:navigator.gpu.getPreferredCanvasFormat()});
+          function f(){const e=d.createCommandEncoder(); const p=e.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),loadOp:'clear',clearValue:{r:1,g:0,b:0,a:1},storeOp:'store'}]}); p.end(); d.queue.submit([e.finish()]); requestAnimationFrame(f);} f();
+          </script></body></html>
+          HTML
+          (python3 -m http.server 8799 --bind 127.0.0.1 >/dev/null 2>&1 &)
+          sleep 1
+          cd "$GITHUB_WORKSPACE/xtask/screenshot"
+          cat > /tmp/matrix.cjs <<'JS'
+          const {chromium}=require(process.cwd()+'/node_modules/playwright');
+          const W=['--enable-unsafe-webgpu','--use-webgpu-adapter=swiftshader'];
+          const V={
+           angle_vulkan:[...W,'--enable-features=Vulkan','--use-vulkan=swiftshader','--use-angle=vulkan'],
+           angle_vulkan_nosurf:[...W,'--enable-features=Vulkan','--use-vulkan=swiftshader','--use-angle=vulkan','--disable-vulkan-surface'],
+           angle_ss:[...W,'--use-angle=swiftshader'],
+           angle_ss_unsafe:[...W,'--use-angle=swiftshader','--enable-unsafe-swiftshader'],
+           gl_angle_ss:[...W,'--use-gl=angle','--use-angle=swiftshader-webgl','--enable-unsafe-swiftshader'],
+           plain:['--enable-unsafe-webgpu'],
+           vk_ignore:[...W,'--enable-features=Vulkan','--use-vulkan=swiftshader','--use-angle=vulkan','--ignore-gpu-blocklist','--enable-gpu'],
+          };
+          (async()=>{for (const ch of [undefined,'chromium']) for (const [k,args] of Object.entries(V)) {
+            try { const b=await chromium.launch({channel:ch,args}); const p=await b.newPage({viewport:{width:400,height:200}});
+            await p.goto('http://127.0.0.1:8799/'); await p.waitForTimeout(2000);
+            await p.screenshot({path:`/tmp/m-${ch}-${k}.png`}); console.log('ok',ch,k,b.version()); await b.close(); } catch(e){console.log('err',ch,k,e.message.split('\n')[0]);}
+          }})();
+          JS
+          node /tmp/matrix.cjs
+          python3 -c "
+          import glob
+          from PIL import Image
+          for f in sorted(glob.glob('/tmp/m-*.png')): print(f, Image.open(f).convert('RGBA').getpixel((5,5)))"
       - name: debug dump
         if: always()
         run: for f in target/screenshot/actual/*.png; do echo "BEGIN $f"; base64 -w 0 "$f"; echo; echo "END $f"; done
