@@ -305,11 +305,13 @@ pub(crate) const BAR_PAD: f32 = 8.0;
 
 /// Gap between the status panel and a debug panel it gives way to.
 const STATUS_GAP: f32 = 8.0;
+/// Spacing in the status panel: between a chip and its words, and between its lines.
+const STATUS_SPACING: Vec2 = vec2(6.0, 4.0);
 /// Width of a panel's border line.
 const FRAME_LINE: f32 = 1.0;
 /// Side of the faction colour chip beside a name.
 const CHIP: f32 = 9.0;
-/// Width of the button that starts a match: the level title at the body size.
+/// Width of the button that starts a match: room for a campaign level's title at the body size.
 const PLAY_W: f32 = 132.0;
 /// Type size of a button's title over its price: between the label and body sizes, so the
 /// longest title fits [`ACTION_W`].
@@ -457,7 +459,8 @@ fn status_ui(ctx: &egui::Context, view: &GameView, top: f32, max_w: f32) {
                 .inner_margin(Margin::same(BAR_PAD as i8))
                 .show(ui, |ui| {
                     ui.set_max_width(max_w);
-                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                    ui.spacing_mut().item_spacing = STATUS_SPACING;
+                    // Rows of text, not controls: one line high each, as the readout's are.
                     ui.spacing_mut().interact_size.y = 0.0;
                     ui.horizontal(|ui| {
                         chip(ui, faction_tint(view, view.faction));
