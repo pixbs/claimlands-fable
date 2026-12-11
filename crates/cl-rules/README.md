@@ -13,7 +13,7 @@ the same identifiers.
 |---|---|
 | `GameState` | Tiles, treasuries per capital, settings, stats, turn and current faction; `GameState::new(&snapshot, settings, seed)` |
 | `Command` | `MoveUnit`, `RecruitPawn`, `Upgrade`, `BuildTown`, `BuildField`, `EndTurn` |
-| `Event` | What a command changed, in order; the view layer marks dirty regions from these |
+| `Event` | What a command changed, in order; the view layer marks dirty regions from these (`TownUnfed` marks a town that went hungry under R-ECO-04) |
 | `RuleError` | Why a command was refused; `NotYetImplemented(rule id)` for rules still on the backlog |
 | `apply` | The only entry point that changes a state |
 | `territories(&state, board)` | Connected same-owner components with their capital, recomputed on demand |
@@ -24,6 +24,7 @@ the same identifiers.
 - `apply` is transactional: on `Err` the state is unchanged (checked by tests that compare before and after).
 - Every owned tile belongs to exactly one territory; a territory with tiles has exactly one capital once R-CAP-02 lands.
 - Sea tiles never carry cover, owner or unit.
+- `EndTurn` runs the economy per territory of the ending faction in rule order: income (R-ECO-01..03), then upkeep with starvation (R-UNIT-02/03), then town feeding (R-ECO-04) from the wheat the units left (R-ECO-05). Events follow that order: income `TreasuryChanged`, `UnitDied { cause: Starved }` per starved unit, upkeep `TreasuryChanged`, feeding `TreasuryChanged` and `TownUnfed` per hungry town, then `TurnStarted`.
 - Determinism: same state + same command → same events and state on every platform (`cl_noise::Mulberry32` is the only randomness).
 
 ## Testing

@@ -470,10 +470,30 @@ impl Renderer {
             buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("mesh"),
                 contents: bytemuck::cast_slice(&verts),
-                usage: wgpu::BufferUsages::VERTEX,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             }),
             count: verts.len() as u32,
         }
+    }
+
+    /// Rewrites an uploaded mesh in place from `data`, which must have the same vertex count — a
+    /// change of attributes such as vertex colours, not of shape. The star flicker is a few hundred
+    /// vertex colours every step, so it rewrites the buffer instead of allocating a fresh one.
+    ///
+    /// # Panics
+    /// When `data` does not have exactly as many vertices as `mesh`: a different shape needs
+    /// [`Renderer::upload_mesh`].
+    pub fn rewrite_mesh(&self, queue: &wgpu::Queue, mesh: &Mesh, data: &MeshData) {
+        let verts = vertices(data);
+        assert_eq!(
+            verts.len(),
+            mesh.count as usize,
+            "rewrite_mesh keeps the vertex count; upload a new mesh to change the shape"
+        );
+        if verts.is_empty() {
+            return;
+        }
+        queue.write_buffer(&mesh.buffer, 0, bytemuck::cast_slice(&verts));
     }
 
     /// Uploads a texture with the prototype's wrap and filter settings and no mipmaps.

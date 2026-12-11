@@ -1,9 +1,11 @@
 //! Procedural meshes from a world snapshot: the visible planet as plain `MeshData`.
 #![forbid(unsafe_code)]
 
+mod border;
 mod fields;
 mod forest;
 mod houses;
+mod pick;
 mod poly;
 mod shells;
 mod space;
@@ -12,6 +14,11 @@ mod terrain;
 mod units;
 mod zones;
 
+pub use border::{
+    BARE_LIFT, BORDER_TEXELS, COVER_CLEAR_PX, FIELD_LIFT_PX, FOREST_TOP_PX, HOUSE_TOP_PX,
+    HOVER_COLOR, RING_MIN_LIFT, RING_OVER_BORDER, TERRITORY_COLOR, TERRITORY_TINT, build_border,
+    cover_lift, hover_ring, paint_territory, paint_tile, territory_tint,
+};
 pub use fields::{
     FARM_SPAN, FIELD_MIN_PX2, FIELD_SALT, FIELD_TRIM, Fields, PARCEL_MAX, PARCEL_MIN, POST_CHANCE,
     POST_SIDE, POST_STEP, POST_TALL, POST_TOP, POST_W, SLIVER_PX2, THIN_PX, build_fields,
@@ -28,6 +35,7 @@ pub use houses::{
     RIDGE_CAP_PX, ROOF_LIP, ROOF_OVER, STRIPE_ODDS, STRIPE_PX, VERGE_ODDS, VERGE_PX, WALL_MAX,
     WALL_MIN, WIN_PX, build_houses,
 };
+pub use pick::{Ray, pick};
 pub use poly::{
     Poly, clip_half, clip_to_hull, dedupe, hull_at, mitre_offset, parcel_split, poly_area,
     poly_thickness, trim_convex,
