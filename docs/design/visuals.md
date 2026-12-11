@@ -202,3 +202,30 @@ material in the world pass, so depth, lighting and the pixel-scaled target are t
 The unit mesh is rebuilt and the stars placed again only when a rule event or an edit reaches them
 (`cl-app` `Dirty`); the star mesh is then posed every frame for the camera and `StarClock`
 (`StarPlaces::pose`), rewriting its buffer in place.
+
+### Units in motion (decided, #143)
+
+The prototype has no units, so how they move is the game's decision. The rules apply every command
+at once and so does the scene: territory, cover, stars and the HUD show the new state on the frame
+the command is played, and input, legality, autosave and replay never wait. Only the figures of the
+units a command touched lag behind for a moment, drawn by `cl-app` `motion.rs` from the rule events
+while the static unit mesh leaves their tiles out. The constants live there.
+
+| Question | Decision | Why |
+|---|---|---|
+| Path of a move | the walk the rules measured: `cl_rules::move_path`, the same breadth-first search as `reachable`, through the mover's own tiles and one step out | a straight chord would cross tiles the move never entered; reading the rules' own search keeps the drawn way and the legal range from ever disagreeing |
+| Step | `STEP_MS` = 150 ms per tile, each step starting and ending at rest on a tile centre (smoothstep); the longest move (4 + 1 steps) takes 750 ms | reads as tile by tile rather than a slide, and a human's own move is over before the next tap |
+| Height on the way | each tile's decided floor (`unit_floor`, #34); before crossing into a higher tile the figure rises to its floor by the border, after crossing into a lower one it settles once over it | over every tile the figure is at least that tile's floor, so it never cuts a crown, a roof or a castle |
+| Facing on the way | the #34 facing, square to the ground under the figure: the normal blended between the two tiles' facets | the static rule, applied continuously, so a figure neither turns at a border nor faces anywhere new |
+| Pixel lattice | heights in whole world pixels (`cl_noise::js::round`); each step travels a whole number of world pixels along the line between the two centres, lifted by whole pixels where that line runs below the curved ground (at most 1.5 WP, on `n = 2`) | the static units stand on whole-pixel floors; whole-pixel motion moves a figure pixel by pixel instead of shimmering between them |
+| Recruit | `RECRUIT_MS` = 240 ms: the figure drops onto its floor from `RECRUIT_DROP_WP` = 8 WP above, accelerating | a piece set down on the board; no scaling, which would resample the pixel figure, and nothing rises through the cover |
+| Upgrade | `UPGRADE_MS` = 300 ms: a hop of `UPGRADE_HOP_WP` = 4 WP, the rank changing at the top | the change of rank happens out of the cover and reads as one event; the figure lands as what it now is |
+| Death | `DEATH_MS` = 300 ms: the figure sinks by its floor and its own height, accelerating, out of sight | the ground and the cover hide it as it goes, no fade (the pixel look has no translucency) |
+| Capture | the taken unit (`UnitDied { cause: Captured }`, reported before the taker's `UnitMoved`) stands until the taker arrives, then sinks under it | the rules' event order, shown: the taker removes it by arriving, not before |
+| Stars | a star whose unit is on its way rides with the figure; a recruit's star waits until the recruit drops in | the star belongs to the unit, and a star over an empty tile would point at nothing |
+| Selection and range | the selection ring and the range preview mark the tile the state has the unit on (a moved unit's destination) from the frame the move is played | they show where the next tap acts, and input never waits for a figure to arrive |
+| Interruption | a new command shows the end of the running animations at once, then animates its own; any other change of the world (an edit, an undo, a replay seek, closing the replay, a new world) jumps. Within one batch of several commands (a replay frame that played more than one) a unit arriving on or dropping onto a tile waits until the figure that was there has left it or gone down, and a taker until its victim has arrived | state is never behind, so finishing early loses nothing, and a fast player is never slowed down |
+| Opponent turns | each act plays inside the window the camera follow (R-TURN-04) shows its tile in, from the start of the glide to the end of the pause, shortened to fit; at full speed a stop's window is its glide (250–900 ms, none for a tile already under the camera) and the 450-ms pause, so a move plays whole unless the turn is busy | the animation ends with the follow's per-turn budget (8 s), so a busy turn plays faster, never longer; units that starve at the end of the turn go down after its last stop |
+| Replay | autoplay animates what it plays; seeking, stepping and loading jump | autoplay is watching a match; a seek is navigation |
+| Reduced motion | no animation: every change shows at once, and switching it on mid-animation shows the end | the system's setting, as the clocks and the follow take it |
+

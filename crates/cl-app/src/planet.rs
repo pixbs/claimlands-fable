@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use cl_model::{MeshData, Texture, TileId, WorldSnapshot, hex_rgb};
+use cl_noise::vec::V3;
 use cl_pixelart::{
     DITHER_FLOOR, FOAM_FRAMES, make_cliff_texture, make_cloud_sky, make_field_texture,
     make_foam_texture, palette, sky_seed,
@@ -17,12 +18,16 @@ use cl_render::{
     DrawUniform, FLAG_CLOUD_HOLE, FLAG_TEXTURED, FLAG_VERTEX_COLOR, GpuTexture, Material,
     MaterialDesc, Mesh, Renderer, Topology,
 };
+use cl_rules::Event;
 use cl_scenery::{
-    HOVER_COLOR, TERRITORY_COLOR, build_atmosphere, build_clouds, hole_at, hole_rest,
+    HOVER_COLOR, TERRITORY_COLOR, build_atmosphere, build_clouds, build_units_except, hole_at,
+    hole_rest,
 };
 
 use crate::dirty::Dirty;
-use crate::world::World;
+use crate::follow::Window;
+use crate::motion::{Frame, Motion, Player};
+use crate::world::{World, look};
 
 /// Colour of the debug edge ribbons (`MeshBasicMaterial({color: 0x1b2c22})`).
 pub const EDGE_COLOR: &str = "#1b2c22";
@@ -181,8 +186,21 @@ pub struct Planet {
     /// cover order — and last the castles, which the prototype does not have. Empty where the
     /// world grew no cover at all.
     cover: Vec<Part>,
-    /// The unit figures, flat vertex colour like the castles.
+    /// The unit figures, flat vertex colour like the castles. While a [`Motion`] plays it leaves
+    /// out the units its actors stand for.
     units: Part,
+    /// The figures a [`Motion`] is moving, drawn like the units; empty while nothing moves.
+    actors: Part,
+    /// The animation playing, if any.
+    player: Player,
+    /// The actor mesh on the CPU, posed every frame of an animation into the same allocations.
+    actor_mesh: MeshData,
+    /// Per tile an actor rests on, how far off its place that tile's star rides this frame, or
+    /// `None` to leave it out; empty while nothing moves.
+    shifts: Vec<(TileId, Option<V3>)>,
+    /// The stars must be posed again although the camera and the clock stood still: an animation
+    /// moved one, or ended.
+    stars_moved: bool,
     /// The availability stars, posed for the camera and the star clock every frame.
     stars: Part,
     /// The pose the star mesh was last written for: the mount and the clock reading.
@@ -389,6 +407,14 @@ impl Planet {
             vertex_colored(start),
             None,
         );
+        let actors = Part::upload(
+            renderer,
+            device,
+            &MeshData::default(),
+            MaterialDesc::lambert(),
+            vertex_colored(start),
+            None,
+        );
         let star_pose = StarPose::default();
         let mut star_mesh = MeshData::default();
         world
@@ -419,6 +445,11 @@ impl Planet {
             clouds,
             cover,
             units,
+            actors,
+            player: Player::default(),
+            actor_mesh: MeshData::default(),
+            shifts: Vec::new(),
+            stars_moved: false,
             stars,
             star_pose,
             star_mesh,
@@ -444,6 +475,8 @@ impl Planet {
         dirty: &Dirty,
     ) {
         let rebuilt = self.world.update(snapshot, dirty);
+        // A jump ends whatever was animating: the static units come back whole.
+        let stopped = self.stop_motion(renderer, device);
         if rebuilt.atlas {
             self.atlas_map = renderer.upload_texture(device, queue, &self.world.atlas.texture);
         }
@@ -496,7 +529,7 @@ impl Planet {
                 None,
             );
         }
-        if rebuilt.units {
+        if rebuilt.units || stopped {
             self.units.replace(
                 renderer,
                 device,
@@ -577,6 +610,141 @@ impl Planet {
         };
     }
 
+    /// Moves to `snapshot` at once, as [`Planet::update`] does, and animates the units `events`
+    /// touched on the way there ([`crate::motion`]): the figures lag behind the state for a moment,
+    /// nothing else does. `windows` says when the camera shows each event
+    /// ([`crate::Follow::watch`]). An animation still playing is finished first.
+    ///
+    /// # Panics
+    /// If `snapshot` is of another world, as [`World::update`] does, or `windows` does not have one
+    /// entry per event.
+    #[allow(clippy::too_many_arguments)] // the GPU handles, then what changed and when it shows
+    pub fn animate(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        snapshot: WorldSnapshot,
+        events: &[Event],
+        windows: &[Option<Window>],
+    ) {
+        let motion = Motion::plan(
+            &self.world.snapshot,
+            &snapshot,
+            &self.world.sphere,
+            events,
+            windows,
+            &look(),
+        );
+        let dirty = Dirty::between(&self.world.snapshot, &snapshot);
+        self.update(renderer, device, queue, snapshot, &dirty);
+        self.player.start(motion);
+        let Some(motion) = self.player.motion() else {
+            return;
+        };
+        let units = build_units_except(&self.world.snapshot, &self.world.frames, &look(), |t| {
+            motion.rests().any(|r| r == t)
+        });
+        self.units
+            .replace(renderer, device, &units, MaterialDesc::lambert(), None);
+        self.stars_moved = true;
+    }
+
+    /// Whether an animation is playing.
+    pub fn animating(&self) -> bool {
+        self.player.motion().is_some()
+    }
+
+    /// Poses the animation for the frame at `now`, in milliseconds on the clock that stands still
+    /// while the app is paused. The redraw calls it every frame; with nothing animating it does
+    /// nothing. At the animation's end, or at once under reduced motion, the static units come
+    /// back whole and the actors go.
+    pub fn set_motion(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        now: f64,
+        reduced: bool,
+    ) {
+        let t = match self.player.frame(now, reduced) {
+            Frame::Idle => return,
+            Frame::Done => {
+                self.drop_actors(renderer, device);
+                self.units.replace(
+                    renderer,
+                    device,
+                    &self.world.units,
+                    MaterialDesc::lambert(),
+                    None,
+                );
+                return;
+            }
+            Frame::Pose(t) => t,
+        };
+        let Some(motion) = self.player.motion() else {
+            return;
+        };
+        motion.pose(
+            t,
+            &self.world.frames,
+            &mut self.actor_mesh,
+            &mut self.shifts,
+        );
+        let count = self.actor_mesh.vertex_count();
+        if count > 0 && count == self.actors.mesh.vertex_count() as usize {
+            renderer.rewrite_mesh(queue, &self.actors.mesh, &self.actor_mesh);
+        } else {
+            self.actors.replace(
+                renderer,
+                device,
+                &self.actor_mesh,
+                MaterialDesc::lambert(),
+                None,
+            );
+        }
+        self.stars_moved = true;
+    }
+
+    /// Shows the end of the animation at once, if one plays: the static units whole again, the
+    /// actors gone. For a planet leaving the screen, whose animation would otherwise wait for the
+    /// next frame that shows it.
+    pub fn finish_motion(&mut self, renderer: &mut Renderer, device: &wgpu::Device) {
+        if self.stop_motion(renderer, device) {
+            self.units.replace(
+                renderer,
+                device,
+                &self.world.units,
+                MaterialDesc::lambert(),
+                None,
+            );
+        }
+    }
+
+    /// Ends the animation, if one plays, and drops its actors and star shifts. Returns whether one
+    /// played, in which case the caller uploads the whole static unit mesh again.
+    fn stop_motion(&mut self, renderer: &mut Renderer, device: &wgpu::Device) -> bool {
+        if !self.player.stop() {
+            return false;
+        }
+        self.drop_actors(renderer, device);
+        true
+    }
+
+    /// Empties the actor mesh and the star shifts, so the stars stand on their own tiles again.
+    fn drop_actors(&mut self, renderer: &mut Renderer, device: &wgpu::Device) {
+        self.actor_mesh = MeshData::default();
+        self.shifts.clear();
+        self.actors.replace(
+            renderer,
+            device,
+            &self.actor_mesh,
+            MaterialDesc::lambert(),
+            None,
+        );
+        self.stars_moved = true;
+    }
+
     /// Draws the hover ring around `tile`, or hides it: the prototype's `setRing(hoverRing, …)`.
     /// Rebuilds only when the tile changes, so the redraw can call it every frame.
     pub fn set_hover(
@@ -634,20 +802,46 @@ impl Planet {
         }
     }
 
-    /// Turns the availability stars to `pose`. The redraw calls it every frame: it rewrites the
-    /// uploaded star mesh in place, and only when the pose changed and some star stands.
-    pub fn set_stars(&mut self, renderer: &Renderer, queue: &wgpu::Queue, pose: StarPose) {
-        if pose == self.star_pose {
+    /// Turns the availability stars to `pose`. The redraw calls it every frame, after
+    /// [`Planet::set_motion`]: it rewrites the uploaded star mesh in place, and only when the pose
+    /// changed, or an animation moved a star, and some star stands. A star whose unit an animation
+    /// carries rides with the figure, and is left out while the figure is not on the board.
+    pub fn set_stars(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pose: StarPose,
+    ) {
+        if pose == self.star_pose && !self.stars_moved {
             return;
         }
         self.star_pose = pose;
+        self.stars_moved = false;
         if self.world.stars.is_empty() {
             return;
         }
+        let shifts = &self.shifts;
         self.world
             .stars
-            .pose(pose.mount, pose.seconds, &mut self.star_mesh);
-        renderer.rewrite_mesh(queue, &self.stars.mesh, &self.star_mesh);
+            .pose_with(pose.mount, pose.seconds, &mut self.star_mesh, |tile| {
+                shifts
+                    .iter()
+                    .find(|(t, _)| *t == tile)
+                    .map_or(Some([0.0; 3]), |(_, by)| *by)
+            });
+        if self.star_mesh.vertex_count() == self.stars.mesh.vertex_count() as usize {
+            renderer.rewrite_mesh(queue, &self.stars.mesh, &self.star_mesh);
+        } else {
+            // A star left out, or back: another shape.
+            self.stars.replace(
+                renderer,
+                device,
+                &self.star_mesh,
+                MaterialDesc::lambert(),
+                None,
+            );
+        }
     }
 
     /// Points every layer at the planet's current orientation.
@@ -660,6 +854,7 @@ impl Planet {
             &mut self.air,
             &mut self.border,
             &mut self.units,
+            &mut self.actors,
             &mut self.stars,
         ];
         let ring = self.ring.as_mut().map(|(_, p)| p);
@@ -707,7 +902,7 @@ impl Planet {
             .into_iter()
             .chain(edges)
             .chain(self.cover.iter())
-            .chain([&self.units, &self.stars])
+            .chain([&self.units, &self.actors, &self.stars])
             .chain(air)
             .chain([&self.border, &self.foam])
             // The ring last of the solids: its `renderOrder` is 2. The selection and range rings
