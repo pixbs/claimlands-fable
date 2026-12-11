@@ -161,6 +161,10 @@ pub fn make_cloud_sky(seed: f64) -> Sky {
             wrap_t: Wrap::Clamp,
             filter: Filter::Nearest,
             repeat: [1.0, 1.0],
+            // A `DataTexture` in the prototype, which three.js uploads unflipped: row `j` is
+            // sampled at `v = (j + 0.5) / H`, the latitude it was generated for. Flipping it would
+            // mirror the weather north to south.
+            flip_y: false,
         }
     });
 
