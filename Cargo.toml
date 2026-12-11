@@ -34,7 +34,7 @@ cl-app = { path = "crates/cl-app" }
 # core (deterministic, engine-free)
 libm = "0.2.16"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 thiserror = "2.0.20"
 rand_xoshiro = "0.8.1"
 sha2 = "0.11.0"
