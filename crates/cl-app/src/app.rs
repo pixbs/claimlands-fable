@@ -21,7 +21,7 @@ use crate::camera::{Camera, TAP_SLOP, Trackball, ndc, spread};
 use crate::dirty::Dirty;
 use crate::follow::Follow;
 use crate::lifecycle::{Pacer, Transition};
-use crate::planet::{Layers, Planet, Shared};
+use crate::planet::{Layers, Planet, Shared, StarPose};
 use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
 use crate::space::Backdrop;
 use crate::time::now_ms;
@@ -794,6 +794,20 @@ impl App {
             planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());
             planet.set_camera_distance(&gpu.queue, self.camera.distance());
+            // The stars face the camera from the planet's frame and turn on the star clock.
+            let mount = self
+                .trackball
+                .rotation_to_planet(self.camera.orientation())
+                .to_array()
+                .map(f64::from);
+            planet.set_stars(
+                renderer,
+                &gpu.queue,
+                StarPose {
+                    mount,
+                    seconds: tick.spin,
+                },
+            );
         }
         if let Some(halo) = &mut self.halo {
             // No model matrix from the trackball: the halo belongs to the scene, not the planet.
