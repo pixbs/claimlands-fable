@@ -527,9 +527,7 @@ impl App {
                 // Inert while a replay holds the scene: the tile under the tap is the replay's.
                 // The press that began this tap already stopped the follow, so it never waits on
                 // that.
-                if !replaying
-                    && let Some(Played::Command(_, events)) = game.tap(tile)
-                {
+                if !replaying && let Some(Played::Command(_, events)) = game.tap(tile) {
                     self.played(gpu, &events);
                 }
             } else if let Some(t) = tile {
