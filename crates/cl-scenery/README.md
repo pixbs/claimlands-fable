@@ -4,7 +4,8 @@
 Everything visible on and around the planet as plain `MeshData`, computed from a `WorldSnapshot`,
 the hex sphere and its frames. Each builder is a pure function; the app decides when to rebuild
 which one. Ported from prototype sections 4, 4b, 4c, 4d, the cloud shell, the atmosphere, the
-territory outline and the space pass.
+territory outline and the space pass, plus the unit markers and availability star of the approved
+reference pack (`reference/designs/`).
 
 ## Public API
 | Builder | Prototype | Status |
@@ -18,6 +19,8 @@ territory outline and the space pass.
 | `cover_zones`, `zone_frame`, `ZoneFrame::{to2, to3, to2e, to3e}`, `ring_normal` | `coverZones`, `zoneFrame`, `ringNormal` | ported |
 | `poly`: `clip_half`, `clip_to_hull`, `trim_convex`, `dedupe`, `mitre_offset`, `parcel_split`, `poly_area`, `poly_thickness`, `hull_at` | the 2D convex polygon kit | ported |
 | `build_houses(&sphere, &frames, &snapshot, px, seed)` -> `Option<Houses>` (every house and wing in one mesh, plus zone, tile, house and wing counts) | `buildHouses` | ported |
+| `build_units(&snapshot, &frames, &look)` -> `MeshData`: every unit figure, `face_tile` per triangle; `UnitLook` (pawn look A/B, faction tints), `cover_top`, `unit_floor`, `unit_height`, `subject_top` | `reference/designs/pawn-a.js`, `pawn-b.js`, `warrior.js`, `knight.js` | ported |
+| `build_stars(&snapshot, &frames, &look, mount, seconds)` -> `MeshData`: one star per R-UI-01/R-UI-02 tile, turned for one frame; `StarClock`, `star_spin`, `star_lift` | `reference/designs/star.js` | ported |
 | `build_border`, `hover_ring` | `rebuildBorder`, `setRing` | issue M1 |
 | `build_space(w, h)` -> `Space` (vignette, star quads, `Star` list), `step_stars(&mut colors, &list, t)` | `buildSpace`, `stepStars` | ported |
 | `pick(ray, …)` | raycast to tile via `faceTile` / `wallTile` | issue M1 |
@@ -51,6 +54,19 @@ territory outline and the space pass.
   the camera closes in. Its window (6.0 down to 5.0) sits almost at full zoom-out on purpose — the
   camera opens at 3.3, so the hole is already open on the first frame. A deck with the hole left
   shut reads as a solid blanket, which is what the prototype shows only at the top of the range.
+- Units and stars come from the supplemental reference pack, not the frozen prototype, so they have
+  no fixtures; their dimensions are the pack's world-pixel numbers, scaled by `frames.px` and stood
+  square to the tile's facet, facing the `+y` pole.
+- A unit stands at `ceil(cover_top) + 2` world pixels whatever the cover. `cover_top` is an upper
+  bound read off the cover builders' constants, not a measurement of one world, so every unit on a
+  kind of cover stands at the same height and never cuts into a crown, a chimney or a fence post
+  of its own tile. A crown spilling over from a neighbouring wood is not counted, as in the pack.
+- The star's centre is `ceil(subject_top) + 2 + 3` world pixels up, where the subject is the unit
+  if one stands there (a unit on its own capital tops the stack, so one star shows for either flag)
+  and otherwise the capital, bounded by `CAPITAL_TOP_WP` until #72 builds the castle.
+- The star is the one builder that takes the camera: `mount * rotationY(seconds * 2π / 8)`, rebuilt
+  per frame. Nothing in it reads a clock or a random stream; the app owns `StarClock`, which holds
+  still under reduced motion.
 - The backdrop is the one builder in clip space rather than world space, and the one whose input is
   the render target rather than the world: its stars are quads snapped to the render-pixel lattice,
   so a new target size means a new star field. The prototype's plane is indexed and `MeshData` is
@@ -68,7 +84,13 @@ the scale to the bit, the draw order, the tint, `alphaTest`, the sides and the r
 `(0,0,0)` where the prototype passes `(0,0,1)`, and pinning it would pin the shim. The backdrop is
 compared float for float at both fixture sizes — vignette, star quads, the whole `Star` list, and the
 star colours after two flicker steps. The polygon kit and the zone machinery carry unit tests on
-hand-made shapes, where the expected answer can be read off by hand.
+hand-made shapes, where the expected answer can be read off by hand. Units and stars are tested on
+counts and placement: each figure's approved height and triangle count, Pawn A's cap meeting the
+skin at 6 without overlap, the shield's inward 20-degree turn, a unit's floor and top over every
+cover, the cover bounds against forests, villages and farmland grown for 24 seeds at three
+frequencies, the capital
+star's anchor, R-UI-01/R-UI-02 visibility, and the star's orientation at 0, 2, 4 and 8 seconds on
+two camera mounts.
 
 ## Non-goals
 GPU resources, materials and shaders (`cl-render`), gameplay.
