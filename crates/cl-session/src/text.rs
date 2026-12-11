@@ -19,13 +19,16 @@ pub const RECORDING_TAG: &str = "CLR1";
 /// always one a person can paste back, and the reverse (decision on #140).
 ///
 /// Measured with the tier-1 opponent, a 200-round match on the four-faction campaign maps holds
-/// 11 895 to 13 362 commands, 166 to 189 KB of text: about 14 bytes a command. The cap is about fifteen
-/// times the longest of those, near round 3 000 of such a match, so only a pathological match
-/// reaches it. At 14 bytes a command a recording at the cap is about 2.8 MB, under the 5 MB
-/// `localStorage` quota of the web build the autosave writes to (a match-shaped recording at the
-/// cap measures 2 772 133 bytes), and a native release build replays it in under a second (about
-/// 0.7 s on a four-core container; `tests/recording_cap.rs`, an ignored test). It still bounds
-/// what a pasted page of noise that happens to parse can make the viewer replay and keep.
+/// 11 895 to 13 362 commands, 166 to 189 KB of text: about 14 bytes a command. The cap is about
+/// fifteen times the longest of those, near round 3 000 of such a match, so only a pathological
+/// match reaches it. A match-shaped recording at the cap is 2 772 133 bytes of ASCII text, about
+/// 2.8 M characters. That fits the web build's 5 MB `localStorage` quota in browsers that count
+/// it in characters (Chrome, Firefox), but not in WebKit (Safari, and so every iOS browser), which
+/// counts UTF-16 bytes, about 2.5 M characters: there the autosave stops fitting near 180 000
+/// commands, and reporting the refused write is the autosave's job (#139). A native release build
+/// replays a recording at the cap in under a second (about 0.7 s on a four-core container;
+/// `tests/recording_cap.rs`, an ignored test). The cap still bounds what a pasted page of noise
+/// that happens to parse can make the viewer replay and keep.
 pub const MAX_COMMANDS: usize = 200_000;
 
 /// Longest line one command takes in recording text, line end included: a move between the two
@@ -466,15 +469,23 @@ mod tests {
 
     #[test]
     fn r_stat_02_no_command_line_is_longer_than_max_command_line_bytes() {
+        // Each command kind once, at its widest. The `match` names every variant with no
+        // wildcard, so a new `Command` variant does not compile until it joins the chain.
         let big = TileId(u32::MAX);
-        let commands = [
-            Command::EndTurn,
-            Command::BuildField { at: big },
-            Command::BuildTown { at: big },
-            Command::RecruitPawn { at: big },
-            Command::Upgrade { at: big },
-            Command::MoveUnit { from: big, to: big },
-        ];
+        let after = |previous: &Option<Command>| -> Option<Option<Command>> {
+            let next = match previous {
+                None => Command::EndTurn,
+                Some(Command::EndTurn) => Command::BuildField { at: big },
+                Some(Command::BuildField { .. }) => Command::BuildTown { at: big },
+                Some(Command::BuildTown { .. }) => Command::RecruitPawn { at: big },
+                Some(Command::RecruitPawn { .. }) => Command::Upgrade { at: big },
+                Some(Command::Upgrade { .. }) => Command::MoveUnit { from: big, to: big },
+                Some(Command::MoveUnit { .. }) => return None,
+            };
+            Some(Some(next))
+        };
+        let commands: Vec<Command> = std::iter::successors(Some(None), after).flatten().collect();
+        assert_eq!(commands.len(), 6);
         let longest = Faction::ALL
             .iter()
             .flat_map(|&f| commands.iter().map(move |c| command_line(f, c)))

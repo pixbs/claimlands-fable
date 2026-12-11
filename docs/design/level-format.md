@@ -115,8 +115,12 @@ option 1). The one cap holds on every path that reads a recording back: the repl
 the autosave when CONTINUE resumes it, `Session::replay` and `Replay::load`. Measured with the
 tier-1 opponent, a 200-round match on the four-faction campaign maps holds 11 895 to 13 362
 commands (166 to 189 KB, about 14 bytes a command), so the cap sits near round 3 000 of such a
-match: only a pathological match reaches it. A recording at the cap is about 2.8 MB, under the
-web's 5 MB `localStorage` quota, and replays natively in under a second (about 0.7 s;
+match: only a pathological match reaches it. A match-shaped recording at the cap is 2 772 133
+bytes of ASCII text, about 2.8 M characters. That fits the web's 5 MB `localStorage` quota in
+browsers that count it in characters (Chrome, Firefox), but not in WebKit (Safari, and so every
+iOS browser), which counts UTF-16 bytes, about 2.5 M characters; there the autosave stops fitting
+near 180 000 commands, and reporting the refused write is the autosave's job (#139). A recording at
+the cap replays natively in under a second (about 0.7 s;
 `crates/cl-session/tests/recording_cap.rs`). It still keeps a paste of noise from making the
 viewer replay and keep millions of commands.
 

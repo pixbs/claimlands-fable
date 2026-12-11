@@ -47,9 +47,12 @@ at a chosen speed, and written to or read from text for the clipboard.
 Decided on #140 (option 1): `MAX_COMMANDS` is 200 000, and `Recording::parse`, `Session::replay`
 and `Replay::load` all refuse a recording over it, so a recording the game saved is always one a
 person can paste back. Measured with the tier-1 opponent, a 200-round four-faction match holds
-11 895 to 13 362 commands (166 to 189 KB); the cap is near round 3 000 of such a match. At about
-14 bytes a command a recording at the cap is about 2.8 MB, under the web's 5 MB `localStorage`
-quota, and `tests/recording_cap.rs` (ignored; `cargo test --release -p cl-session --test
+11 895 to 13 362 commands (166 to 189 KB); the cap is near round 3 000 of such a match. A
+match-shaped recording at the cap is 2 772 133 bytes of ASCII text, about 2.8 M characters: it
+fits the web's 5 MB `localStorage` quota in browsers that count characters (Chrome, Firefox), but
+not in WebKit (Safari, every iOS browser), which counts UTF-16 bytes, about 2.5 M characters, so
+there the autosave stops fitting near 180 000 commands; reporting the refused write is the
+autosave's job (#139). `tests/recording_cap.rs` (ignored; `cargo test --release -p cl-session --test
 recording_cap -- --ignored --nocapture`) builds a match-shaped one and replays it natively in
 about 0.7 s. Rejected: a separate, higher cap for the autosave (a saved match could then fail to
 paste back), and a round limit in the rules (it would change the game to fix a storage detail).
