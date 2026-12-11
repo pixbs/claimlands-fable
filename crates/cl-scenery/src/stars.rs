@@ -63,8 +63,12 @@ impl StarClock {
     }
 }
 
-/// The star's turn about its own vertical at `seconds`, in radians, `0..2π`.
+/// The star's turn about its own vertical at `seconds`, in radians, `0..2π`. A time that is not
+/// finite reads as the start of a turn, so a broken frame clock cannot put NaN into the mesh.
 pub fn star_spin(seconds: f64) -> f64 {
+    if !seconds.is_finite() {
+        return 0.0;
+    }
     seconds.rem_euclid(STAR_PERIOD_S) / STAR_PERIOD_S * std::f64::consts::TAU
 }
 
@@ -496,6 +500,9 @@ mod tests {
         assert_eq!(star_spin(8.0), 0.0);
         assert!((star_spin(2.0) - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
         assert!((star_spin(-2.0) - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(star_spin(bad), 0.0, "{bad}");
+        }
         let (sphere, mut snapshot) = land(3);
         snapshot.tiles[0].unit = unit(UnitKind::Pawn, true);
         let frames = compute_tile_frames(&sphere, &snapshot.levels());
