@@ -141,6 +141,16 @@ impl Arc {
     }
 }
 
+/// When the camera shows one stop, in milliseconds after the moment its events were handed to
+/// [`Follow::watch`]: from the start of the glide to it until the end of the pause on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Window {
+    /// The glide toward the stop begins.
+    pub begin: f64,
+    /// The pause on the stop ends.
+    pub end: f64,
+}
+
 /// The tile an event is about, when it is one of the acting faction's moves.
 ///
 /// End-of-turn bookkeeping is not a move and is not followed: treasuries, hungry towns, units that
@@ -301,14 +311,28 @@ impl Follow {
         !self.legs.is_empty()
     }
 
-    /// Queues the moves in `events`, reported by one command or one whole turn.
+    /// Queues the moves in `events`, reported by one command or one whole turn, and returns when
+    /// the camera shows each event: one entry per event, the [`Window`] of the stop that event
+    /// focuses, or `None` for an event the camera does not follow. Animations of the same events
+    /// play inside these windows ([`crate::motion`]), so the scene and the camera stay in step.
     ///
     /// `by_human` is true when a human at this screen made them: the camera never moves for the
     /// human's own turn, and a human acting cuts short whatever was still playing. `current` is the
-    /// planet's orientation now, the start of the path when nothing is queued. Tiles beyond the
-    /// board are skipped. Each `TurnStarted` closes the turn's budget, so a batch spanning several
-    /// factions gives each its own [`TURN_BUDGET_MS`].
-    pub fn watch(&mut self, events: &[Event], sphere: &HexSphere, by_human: bool, current: Quat) {
+    /// planet's orientation now, the start of the path when nothing is queued. `now` is the frame
+    /// time the windows are measured from: the follow's timeline starts with its first
+    /// [`Follow::step`] after an idle spell, which is the next frame, and stops queued behind
+    /// others start where those end. Tiles beyond the board are skipped. Each `TurnStarted` closes
+    /// the turn's budget, so a batch spanning several factions gives each its own
+    /// [`TURN_BUDGET_MS`].
+    pub fn watch(
+        &mut self,
+        events: &[Event],
+        sphere: &HexSphere,
+        by_human: bool,
+        current: Quat,
+        now: f64,
+    ) -> Vec<Option<Window>> {
+        let mut windows = vec![None; events.len()];
         if by_human {
             self.interrupt();
             // The human's `EndTurn` still starts the next faction's turn, with a budget of its own.
@@ -318,20 +342,56 @@ impl Follow {
             {
                 self.spent = 0.0;
             }
-            return;
+            return windows;
         }
+        // Where the follow's timeline stands at `now`: nothing has started while it waits for
+        // its first step.
+        let shift = self.origin.map_or(0.0, |origin| origin - now);
+        let mut first = 0;
         // `TurnStarted` ends each segment, so one segment is (at most) one faction's turn.
         for segment in events.split_inclusive(|e| matches!(e, Event::TurnStarted { .. })) {
-            let centers: Vec<V3> = stops(segment)
-                .into_iter()
-                .filter_map(|tile| sphere.tiles.get(tile.index()))
-                .map(|t| t.center)
+            // Which stop each event of the segment focuses, as `stops` would number them.
+            let mut tiles: Vec<TileId> = Vec::new();
+            let mut stop_of = Vec::with_capacity(segment.len());
+            for event in segment {
+                stop_of.push(focus(event).map(|tile| {
+                    if tiles.last() != Some(&tile) {
+                        tiles.push(tile);
+                    }
+                    tiles.len() - 1
+                }));
+            }
+            // Stops beyond the board get no leg.
+            let on_board: Vec<Option<V3>> = tiles
+                .iter()
+                .map(|t| sphere.tiles.get(t.index()).map(|t| t.center))
                 .collect();
+            let centers: Vec<V3> = on_board.iter().flatten().copied().collect();
+            let queued = self.legs.len();
             self.queue(&centers, current);
+            let mut leg_of = Vec::with_capacity(tiles.len());
+            let mut next = queued;
+            for center in &on_board {
+                leg_of.push(center.map(|_| {
+                    next += 1;
+                    next - 1
+                }));
+            }
+            for (i, stop) in stop_of.into_iter().enumerate() {
+                windows[first + i] = stop
+                    .and_then(|s| leg_of[s])
+                    .and_then(|l| self.legs.get(l))
+                    .map(|leg| Window {
+                        begin: (leg.begin + shift).max(0.0),
+                        end: (leg.end() + shift).max(0.0),
+                    });
+            }
+            first += segment.len();
             if matches!(segment.last(), Some(Event::TurnStarted { .. })) {
                 self.spent = 0.0;
             }
         }
+        windows
     }
 
     /// Plans the stops of one turn after whatever is queued, shrunk into what is left of the budget.
@@ -692,7 +752,7 @@ mod tests {
     fn r_turn_04_no_camera_motion_for_the_humans_own_moves() {
         let s = sphere();
         let mut f = Follow::new(false);
-        f.watch(&[moved(3), moved(20)], &s, true, Quat::IDENTITY);
+        f.watch(&[moved(3), moved(20)], &s, true, Quat::IDENTITY, 0.0);
         assert!(!f.busy());
         assert_eq!(f.step(0.0), None);
     }
@@ -701,9 +761,9 @@ mod tests {
     fn r_turn_04_a_human_acting_cuts_the_follow_short() {
         let s = sphere();
         let mut f = Follow::new(false);
-        f.watch(&[moved(3), moved(20)], &s, false, Quat::IDENTITY);
+        f.watch(&[moved(3), moved(20)], &s, false, Quat::IDENTITY, 0.0);
         assert!(f.step(0.0).is_some());
-        f.watch(&[moved(4)], &s, true, Quat::IDENTITY);
+        f.watch(&[moved(4)], &s, true, Quat::IDENTITY, 0.0);
         assert!(!f.busy());
         assert_eq!(f.step(16.0), None);
     }
@@ -714,7 +774,7 @@ mod tests {
         let mut f = Follow::new(false);
         let tiles = [3u32, 120, 41];
         let events: Vec<Event> = tiles.iter().map(|&t| moved(t)).collect();
-        f.watch(&events, &s, false, Quat::IDENTITY);
+        f.watch(&events, &s, false, Quat::IDENTITY, 0.0);
         let legs: Vec<Leg> = f.legs.iter().copied().collect();
         assert_eq!(legs.len(), 3);
         for (leg, &t) in legs.iter().zip(&tiles) {
@@ -749,7 +809,7 @@ mod tests {
         let s = sphere();
         let current = Quat::from_axis_angle(glam::Vec3::new(0.3, 0.9, 0.1).normalize(), 2.0);
         let mut f = Follow::new(false);
-        f.watch(&[moved(60)], &s, false, current);
+        f.watch(&[moved(60)], &s, false, current, 0.0);
         let q = f.step(1000.0).unwrap();
         assert!(same(q, current), "the first frame does not jump");
     }
@@ -758,7 +818,7 @@ mod tests {
     fn r_turn_04_reduced_motion_jumps_and_still_pauses() {
         let s = sphere();
         let mut f = Follow::new(true);
-        f.watch(&[moved(3), moved(120)], &s, false, Quat::IDENTITY);
+        f.watch(&[moved(3), moved(120)], &s, false, Quat::IDENTITY, 0.0);
         let q = f.step(0.0).unwrap();
         let d = world(q, s.tiles[3].center);
         assert!(
@@ -776,9 +836,9 @@ mod tests {
     fn r_turn_04_a_zero_length_move_only_pauses() {
         let s = sphere();
         let mut f = Follow::new(false);
-        f.watch(&[moved(8)], &s, false, Quat::IDENTITY);
+        f.watch(&[moved(8)], &s, false, Quat::IDENTITY, 0.0);
         let first = f.legs[0].to;
-        f.watch(&[turn_started(), moved(8)], &s, false, Quat::IDENTITY);
+        f.watch(&[turn_started(), moved(8)], &s, false, Quat::IDENTITY, 0.0);
         let second = f.legs[1];
         assert_eq!(second.arc.angle, 0.0);
         assert_eq!(second.glide, 0.0);
@@ -796,7 +856,7 @@ mod tests {
         // Hundreds of stops, alternating sides of the planet: far over the budget unshrunk.
         let events: Vec<Event> = (0..400).map(|i| moved((i * 37) % n)).collect();
         let mut f = Follow::new(false);
-        f.watch(&events, &s, false, Quat::IDENTITY);
+        f.watch(&events, &s, false, Quat::IDENTITY, 0.0);
         let end = f.legs.back().unwrap().end();
         assert!((end - TURN_BUDGET_MS).abs() < 1e-6, "{end}");
         let frames = play(&mut f, 0.0);
@@ -817,7 +877,7 @@ mod tests {
         let mut now = 0.0;
         let mut current = Quat::IDENTITY;
         for i in 0..200 {
-            f.watch(&[moved((i * 53) % n)], &s, false, current);
+            f.watch(&[moved((i * 53) % n)], &s, false, current, 0.0);
             for (t, q) in play(&mut f, now) {
                 (now, current) = (t, q);
             }
@@ -826,12 +886,12 @@ mod tests {
         // Fed one command at a time without waiting, as a session reporting each command would.
         let mut f = Follow::new(false);
         for i in 0..200 {
-            f.watch(&[moved((i * 53) % n)], &s, false, Quat::IDENTITY);
+            f.watch(&[moved((i * 53) % n)], &s, false, Quat::IDENTITY, 0.0);
         }
         let end = f.legs.back().unwrap().end();
         assert!(end <= TURN_BUDGET_MS + 1e-6, "{end}");
         // A new turn opens a fresh budget behind what is queued.
-        f.watch(&[turn_started(), moved(1)], &s, false, Quat::IDENTITY);
+        f.watch(&[turn_started(), moved(1)], &s, false, Quat::IDENTITY, 0.0);
         let leg = *f.legs.back().unwrap();
         assert_eq!(leg.begin, end);
         assert_eq!(leg.pause, PAUSE_MS);
@@ -842,11 +902,11 @@ mod tests {
         let s = sphere();
         let mut f = Follow::new(false);
         let busy: Vec<Event> = (0..40).map(|i| moved((i * 37) % 162)).collect();
-        f.watch(&busy, &s, false, Quat::IDENTITY);
+        f.watch(&busy, &s, false, Quat::IDENTITY, 0.0);
         f.interrupt();
         // The human ends a turn: the next faction's turn starts with all of its budget.
-        f.watch(&[turn_started()], &s, true, Quat::IDENTITY);
-        f.watch(&[moved(5), moved(120)], &s, false, Quat::IDENTITY);
+        f.watch(&[turn_started()], &s, true, Quat::IDENTITY, 0.0);
+        f.watch(&[moved(5), moved(120)], &s, false, Quat::IDENTITY, 0.0);
         let frames = play(&mut f, 0.0);
         let last = frames.last().unwrap().0;
         assert!(last >= 2.0 * PAUSE_MS, "full-speed stops, got {last} ms");
@@ -861,7 +921,7 @@ mod tests {
         events.extend((0..100).map(|i| moved((i * 11) % n)));
         events.push(turn_started());
         let mut f = Follow::new(false);
-        f.watch(&events, &s, false, Quat::IDENTITY);
+        f.watch(&events, &s, false, Quat::IDENTITY, 0.0);
         let end = f.legs.back().unwrap().end();
         assert!((end - 2.0 * TURN_BUDGET_MS).abs() < 1e-6, "{end}");
     }
@@ -870,11 +930,11 @@ mod tests {
     fn r_turn_04_moves_queued_mid_animation_play_after_the_current_ones() {
         let s = sphere();
         let mut f = Follow::new(false);
-        f.watch(&[moved(3)], &s, false, Quat::IDENTITY);
+        f.watch(&[moved(3)], &s, false, Quat::IDENTITY, 0.0);
         f.step(0.0);
         let mid = f.legs[0].glide * 0.5;
         let before = f.step(mid).unwrap();
-        f.watch(&[turn_started(), moved(100)], &s, false, before);
+        f.watch(&[turn_started(), moved(100)], &s, false, before, 0.0);
         // The glide in progress continues unchanged: the new stop starts from the old one's end.
         assert_eq!(f.legs[1].from, f.legs[0].to);
         assert_eq!(f.legs[1].begin, f.legs[0].end());
@@ -889,7 +949,7 @@ mod tests {
     fn r_turn_04_interrupting_leaves_the_planet_where_it_is() {
         let s = sphere();
         let mut f = Follow::new(false);
-        f.watch(&[moved(3), moved(100)], &s, false, Quat::IDENTITY);
+        f.watch(&[moved(3), moved(100)], &s, false, Quat::IDENTITY, 0.0);
         f.step(0.0);
         assert!(f.step(100.0).is_some());
         f.interrupt();
@@ -897,7 +957,7 @@ mod tests {
         assert_eq!(f.step(200.0), None, "the trackball is free again");
         // A later turn starts a fresh timeline from wherever the human left the planet.
         let here = Quat::from_rotation_x(0.7);
-        f.watch(&[moved(5)], &s, false, here);
+        f.watch(&[moved(5)], &s, false, here, 0.0);
         let q = f.step(10_000.0).unwrap();
         assert!(same(q, here));
     }
@@ -911,6 +971,7 @@ mod tests {
             &s,
             false,
             Quat::IDENTITY,
+            0.0,
         );
         let first = f.step(500.0).unwrap();
         assert_eq!(
@@ -929,11 +990,81 @@ mod tests {
     fn r_turn_04_tiles_beyond_the_board_and_empty_batches_are_ignored() {
         let s = sphere();
         let mut f = Follow::new(false);
-        f.watch(&[moved(u32::MAX)], &s, false, Quat::IDENTITY);
+        f.watch(&[moved(u32::MAX)], &s, false, Quat::IDENTITY, 0.0);
         assert!(!f.busy());
-        f.watch(&[], &s, false, Quat::IDENTITY);
-        f.watch(&[turn_started()], &s, false, Quat::IDENTITY);
+        f.watch(&[], &s, false, Quat::IDENTITY, 0.0);
+        f.watch(&[turn_started()], &s, false, Quat::IDENTITY, 0.0);
         assert!(!f.busy());
+    }
+
+    #[test]
+    fn r_turn_04_watch_tells_when_the_camera_shows_each_event() {
+        let s = sphere();
+        let mut f = Follow::new(false);
+        let t = TileId(40);
+        let events = [
+            Event::UnitDied {
+                tile: t,
+                kind: UnitKind::Pawn,
+                cause: DeathCause::Captured,
+            },
+            Event::UnitMoved {
+                from: TileId(0),
+                to: t,
+            },
+            Event::OwnerChanged {
+                tile: t,
+                from: None,
+                to: Some(Faction::Red),
+            },
+            Event::TreasuryChanged {
+                capital: TileId(1),
+                gold: 1,
+                wheat: 0,
+            },
+            moved(90),
+            moved(u32::MAX),
+        ];
+        let windows = f.watch(&events, &s, false, Quat::IDENTITY, 500.0);
+        let legs: Vec<Leg> = f.legs.iter().copied().collect();
+        assert_eq!(legs.len(), 2);
+        let w = |l: &Leg| {
+            Some(Window {
+                begin: l.begin,
+                end: l.end(),
+            })
+        };
+        // One stop for the take, the move and the claim; nothing for the bookkeeping or off the
+        // board. An idle follow starts on its next frame, so the windows count from there.
+        assert_eq!(
+            windows,
+            vec![
+                w(&legs[0]),
+                w(&legs[0]),
+                w(&legs[0]),
+                None,
+                w(&legs[1]),
+                None
+            ]
+        );
+        // Queued behind a stop that has been playing for 300 ms: measured from now, not from the
+        // follow's own start.
+        f.step(1000.0);
+        let more = f.watch(&[moved(3)], &s, false, Quat::IDENTITY, 1300.0);
+        let leg = *f.legs.back().unwrap();
+        assert_eq!(leg.begin, legs[1].end());
+        assert_eq!(
+            more,
+            vec![Some(Window {
+                begin: leg.begin - 300.0,
+                end: leg.end() - 300.0,
+            })]
+        );
+        // The human's own moves are never shown by the camera.
+        assert_eq!(
+            f.watch(&events, &s, true, Quat::IDENTITY, 0.0),
+            vec![None; 6]
+        );
     }
 
     #[test]
@@ -942,7 +1073,7 @@ mod tests {
         let events: Vec<Event> = (0..30).map(|i| moved((i * 29) % 162)).collect();
         let run = || {
             let mut f = Follow::new(false);
-            f.watch(&events, &s, false, Quat::from_rotation_y(0.3));
+            f.watch(&events, &s, false, Quat::from_rotation_y(0.3), 0.0);
             play(&mut f, 0.0)
         };
         assert_eq!(run(), run());

@@ -160,6 +160,21 @@ pub fn subject_top(tile: &TileState, pawn: PawnLook) -> Option<f64> {
 /// # Panics
 /// When `frames` and `snapshot` disagree on the tile count.
 pub fn build_units(snapshot: &WorldSnapshot, frames: &Frames, look: &UnitLook) -> MeshData {
+    build_units_except(snapshot, frames, look, |_| false)
+}
+
+/// [`build_units`] without the units on the tiles `except` names: an animation draws those
+/// itself while it moves them ([`Figure::place`]), and every other unit is exactly where
+/// [`build_units`] puts it.
+///
+/// # Panics
+/// When `frames` and `snapshot` disagree on the tile count.
+pub fn build_units_except(
+    snapshot: &WorldSnapshot,
+    frames: &Frames,
+    look: &UnitLook,
+    except: impl Fn(TileId) -> bool,
+) -> MeshData {
     assert_eq!(
         frames.tiles.len(),
         snapshot.tiles.len(),
@@ -168,14 +183,47 @@ pub fn build_units(snapshot: &WorldSnapshot, frames: &Frames, look: &UnitLook) -
     let mut mesh = MeshData::default();
     for (id, tile) in snapshot.ids().zip(&snapshot.tiles) {
         let Some(unit) = tile.unit else { continue };
-        let model = figure(unit.kind, look.pawn, look.tint(unit.owner));
-        let stand = Stand::on(frames, id);
-        let floor = unit_floor(tile.cover);
-        for t in &model {
-            stand.push(&mut mesh, t, [0.0, floor, 0.0], frames.px, id);
+        if except(id) {
+            continue;
         }
+        Figure::new(unit.kind, look, unit.owner).place(
+            &mut mesh,
+            &Stand::on(frames, id),
+            unit_floor(tile.cover),
+            frames.px,
+            id,
+        );
     }
     mesh
+}
+
+/// One unit figure in its owner's colour, built once in model space and placed as often as
+/// needed: [`build_units`] places each where it stands, an animation wherever it is on its way.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Figure {
+    tris: Vec<Tri>,
+}
+
+impl Figure {
+    /// The figure of `kind` in `look`, tinted for `owner`.
+    pub fn new(kind: UnitKind, look: &UnitLook, owner: Faction) -> Self {
+        Self {
+            tris: figure(kind, look.pawn, look.tint(owner)),
+        }
+    }
+
+    /// Triangles of the figure, each emitted once by [`Figure::place`].
+    pub fn triangles(&self) -> usize {
+        self.tris.len()
+    }
+
+    /// Appends the figure upright on `stand`, its underside `lift` world pixels above the stand's
+    /// ground point, scaled by `px` world units per world pixel, every triangle tagged `tile`.
+    pub fn place(&self, mesh: &mut MeshData, stand: &Stand, lift: f64, px: f64, tile: TileId) {
+        for t in &self.tris {
+            stand.push(mesh, t, [0.0, lift, 0.0], px, tile);
+        }
+    }
 }
 
 /// One flat-shaded triangle in model space, in world pixels.
@@ -189,23 +237,31 @@ pub(crate) struct Tri {
     pub c: [f64; 3],
 }
 
-/// A tile's upright frame: ground point, right, up and forward, orthonormal and right-handed.
-pub(crate) struct Stand {
-    /// Centre of the tile's facet.
+/// An upright frame a unit stands in: ground point, right, up and forward, orthonormal and
+/// right-handed. Model `+z` points toward the planet's `+y` pole, square to the ground, so
+/// neighbouring units face one way wherever they stand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stand {
+    /// The ground point the figure stands on.
     pub g: V3,
     /// Model `+x`.
     pub x: V3,
-    /// Model `+y`: the facet normal.
+    /// Model `+y`: the ground's normal.
     pub up: V3,
-    /// Model `+z`: toward the planet's `+y` pole, so neighbouring units face one way.
+    /// Model `+z`: toward the planet's `+y` pole.
     pub z: V3,
 }
 
 impl Stand {
-    /// The frame standing on tile `id`.
+    /// The frame standing on the centre of tile `id`'s facet.
     pub fn on(frames: &Frames, id: TileId) -> Self {
         let tf = &frames.tiles[id.index()];
-        let up = norm(tf.normal);
+        Self::at(tf.mid, tf.normal)
+    }
+
+    /// The frame standing on the point `g` of ground whose normal is `normal` (any length).
+    pub fn at(g: V3, normal: V3) -> Self {
+        let up = norm(normal);
         let flat = |a: V3| sub(a, mul(up, dot(a, up)));
         let mut fwd = flat([0.0, 1.0, 0.0]);
         if len(fwd) < 1e-6 {
@@ -214,7 +270,7 @@ impl Stand {
         }
         let z = norm(fwd);
         Self {
-            g: tf.mid,
+            g,
             x: cross(up, z),
             up,
             z,
@@ -771,6 +827,64 @@ mod tests {
                 far < 6.0,
                 "tile {i}: the figure stays over its tile centre, {far} WP"
             );
+        }
+    }
+
+    #[test]
+    fn a_figure_placed_on_its_tile_is_what_build_units_draws_and_except_leaves_it_out() {
+        let (sphere, mut snapshot) = land(3);
+        let look = UnitLook::default();
+        let a = TileId(5);
+        let b = TileId(17);
+        snapshot.tile_mut(a).unit = unit(UnitKind::Warrior, Faction::Green, true);
+        snapshot.tile_mut(a).cover = Cover::Forest;
+        snapshot.tile_mut(b).unit = unit(UnitKind::Knight, Faction::Red, false);
+        let frames = compute_tile_frames(&sphere, &snapshot.levels());
+        let all = build_units(&snapshot, &frames, &look);
+        // One figure by hand, the other through `except`: together exactly the full build.
+        let mut by_hand = build_units_except(&snapshot, &frames, &look, |t| t == a);
+        let without_a = by_hand.clone();
+        let figure = Figure::new(UnitKind::Warrior, &look, Faction::Green);
+        let mut alone = MeshData::default();
+        figure.place(
+            &mut alone,
+            &Stand::on(&frames, a),
+            unit_floor(Cover::Forest),
+            frames.px,
+            a,
+        );
+        assert_eq!(alone.face_tile.len(), figure.triangles());
+        assert!(alone.face_tile.iter().all(|&t| t == a));
+        // `build_units` walks the tiles in order, so the figure on `a` comes first.
+        let mut expected = alone.clone();
+        expected.positions.extend(&without_a.positions);
+        expected.normals.extend(&without_a.normals);
+        expected.colors.extend(&without_a.colors);
+        expected.face_tile.extend(&without_a.face_tile);
+        assert_eq!(expected, all);
+        assert!(!without_a.face_tile.contains(&a));
+        // Leaving nothing out is the full build.
+        by_hand = build_units_except(&snapshot, &frames, &look, |_| false);
+        assert_eq!(by_hand, all);
+        assert_eq!(
+            build_units_except(&snapshot, &frames, &look, |_| true),
+            MeshData::default()
+        );
+    }
+
+    #[test]
+    fn a_stand_at_a_tiles_own_point_and_normal_is_the_stand_on_it() {
+        let (sphere, snapshot) = land(4);
+        let frames = compute_tile_frames(&sphere, &snapshot.levels());
+        for id in snapshot.ids() {
+            let tf = &frames.tiles[id.index()];
+            assert_eq!(Stand::at(tf.mid, tf.normal), Stand::on(&frames, id), "{id}");
+            // The normal's length does not matter.
+            let long = Stand::at(tf.mid, mul(tf.normal, 3.0));
+            let on = Stand::on(&frames, id);
+            for (p, q) in [(long.up, on.up), (long.z, on.z), (long.x, on.x)] {
+                assert!(len(sub(p, q)) < 1e-12, "{id}");
+            }
         }
     }
 

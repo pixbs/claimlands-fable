@@ -1,5 +1,5 @@
-//! The implementation of `apply`, `legal_commands`, `price`, `reachable`, `territories` and
-//! `territory_of` before #149 made them cheaper, kept as the oracle that the property test below
+//! The implementation of `apply`, `legal_commands`, `price`, `reachable`, `move_path`,
+//! `territories` and `territory_of` before #149 made them cheaper, kept as the oracle that the property test below
 //! compares the current implementation with. Each function here is the code `main` ran, with
 //! paths adjusted; the rules it shares with the current implementation (capture, R-CAP-01..03
 //! resolution, R-CAP-02 placement, the economy) were not changed by #149.
@@ -369,6 +369,79 @@ fn steps_from(state: &GameState, board: &dyn Board, from: TileId, unit: Unit) ->
         .collect()
 }
 
+/// The tiles a move from `from` to `to` crosses, both ends included, in order.
+pub(crate) fn move_path(
+    board: &dyn Board,
+    from: TileId,
+    to: TileId,
+    own: impl Fn(TileId) -> bool,
+) -> Option<Vec<TileId>> {
+    if from.index() >= board.tile_count() || to.index() >= board.tile_count() {
+        return None;
+    }
+    let walk = Walk::from(board, from, own);
+    let (steps, _) = walk.reach[to.index()]?;
+    let mut path = vec![to];
+    let mut here = to;
+    while here != from {
+        let (_, via) = walk.reach[here.index()]?;
+        path.push(via);
+        here = via;
+    }
+    path.reverse();
+    debug_assert_eq!(path.len() as u32, steps + 1, "one tile per step");
+    Some(path)
+}
+
+/// One breadth-first search of R-UNIT-04 from a tile: per tile, the fewest steps that reach it
+/// and the tile that step came from. Both [`reachable`] and [`move_path`] read it, so the range
+/// and the way drawn can never disagree.
+struct Walk {
+    /// `(steps, previous tile)` per tile id; `None` out of range and for the start itself.
+    reach: Vec<Option<(u32, TileId)>>,
+}
+
+impl Walk {
+    /// The walk from `from`, at most `MOVE_RANGE_OWN` steps through `own` tiles and then one
+    /// step onto any other tile.
+    fn from(board: &dyn Board, from: TileId, own: impl Fn(TileId) -> bool) -> Self {
+        let n = board.tile_count();
+        // Breadth-first through the territory: tiles leave the queue in non-decreasing step
+        // order, so the first step count written for a tile is its minimum.
+        let mut inside: Vec<Option<(u32, TileId)>> = vec![None; n];
+        let mut claim: Vec<Option<(u32, TileId)>> = vec![None; n];
+        inside[from.index()] = Some((0, from));
+        let mut queue = VecDeque::from([from]);
+        while let Some(id) = queue.pop_front() {
+            let (walked, _) = inside[id.index()].expect("queued tiles have a step count");
+            for &next in board.neighbors(id) {
+                let k = next.index();
+                if own(next) {
+                    if inside[k].is_none() && walked < MOVE_RANGE_OWN {
+                        inside[k] = Some((walked + 1, id));
+                        queue.push_back(next);
+                    }
+                } else if claim[k].is_none() {
+                    claim[k] = Some((walked + MOVE_RANGE_CLAIM, id));
+                }
+            }
+        }
+        let reach = (0..n)
+            .map(|k| {
+                let id = TileId(k as u32);
+                if id == from {
+                    None
+                } else if own(id) {
+                    inside[k]
+                } else {
+                    claim[k]
+                }
+            })
+            .collect();
+        Self { reach }
+    }
+}
+
 // --- crates/cl-rules/src/territory.rs ---------------------------------------------------------
 
 fn settle_claim(
@@ -577,6 +650,20 @@ mod tests {
                     id
                 );
             }
+            // Every unit's paths, walked through its owner's land, as a view draws them.
+            if let Some(unit) = state.tiles.get(id.index()).and_then(|t| t.unit) {
+                let own = |t: TileId| state.tile(t).owner == Some(unit.owner);
+                for to in (0..PROBE_IDS).map(TileId) {
+                    prop_assert_eq!(
+                        crate::move_path(board, id, to, own),
+                        move_path(board, id, to, own),
+                        "step {}, path {} → {}",
+                        step,
+                        id,
+                        to
+                    );
+                }
+            }
         }
         for cmd in candidates(state, &legal) {
             prop_assert_eq!(
@@ -622,9 +709,10 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(CASES))]
 
         /// #149: on random games of the invariant test's generators, the current `apply`,
-        /// `legal_commands`, `price`, `reachable`, `territories` and `territory_of` give exactly
-        /// what the implementation before #149 gives, state and events alike, for every legal
-        /// command, every purchase and every move of the current faction's units.
+        /// `legal_commands`, `price`, `reachable`, `move_path`, `territories` and
+        /// `territory_of` give exactly what the implementation before #149 gives, state and
+        /// events alike, for every legal command, every purchase and every move of the current
+        /// faction's units.
         #[test]
         fn the_current_implementation_gives_the_results_of_the_old_one(
             setup in arb_setup(),
