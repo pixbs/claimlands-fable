@@ -81,12 +81,12 @@ make no difference against tier 1, which seldom threatens a capital; constructed
 ### Budget
 
 A whole tier-2 turn on Last Stand (frequency 8, 642 tiles, four factions) takes at most 50 ms in the
-web build, so playing it on the main thread stalls the view for at most three frames. Measured over a 146-turn all-tier-2
-match on Last Stand, release build: slowest turn 12 ms and mean 3 ms natively, slowest 17 ms and mean
-5 ms as `wasm32` under Node; tier 2 against three tier-1 opponents, which lets it grow to most of the
-planet, peaked at 17 ms in `wasm32`. The most commands any of those turns issued was 15, far below
-the cap of 64. Re-measure with `cargo test --release -p cl-session --test ai_strength -- --ignored
---nocapture`.
+web build, so playing it on the main thread stalls the view for at most three frames. Measured with
+forest growth (R-FOR-03) over a 136-turn all-tier-2 match on Last Stand, release build: slowest turn
+13–16 ms and mean 3 ms natively, slowest 20 ms and mean 4 ms as `wasm32` under Node; tier 2 against
+three tier-1 opponents, which lets it grow to most of the planet, peaked at 14 ms in `wasm32`. The
+most commands any of those turns issued was 18, far below the cap of 64. Re-measure with
+`cargo test --release -p cl-session --test ai_strength -- --ignored --nocapture`.
 
 ## Hostility
 
