@@ -980,6 +980,25 @@ mod tests {
     }
 
     #[test]
+    fn the_territory_outline_clears_every_castle() {
+        // On small tiles a texel is shorter than the global world pixel the castle is built in, so
+        // the village's 14 + 1.5 texels would sink the outline below a tall pole.
+        for n in cl_model::world::MIN_FREQUENCY..=cl_model::world::MAX_FREQUENCY {
+            let (sphere, frames, snap) = world(n, 63352, &all(n));
+            let caps = build_capitals(&sphere, &frames, &snap, frames.px).unwrap();
+            for c in &caps.castles {
+                let lift = crate::cover_lift(&frames, &snap, c.tile) / frames.px;
+                assert!(
+                    lift >= c.plan.flag.top() + 1.0,
+                    "n{n} tile {}: outline at {lift} WP, pole top {}",
+                    c.tile.0,
+                    c.plan.flag.top()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn r_ui_02_star_anchors_follow_can_build() {
         let (sphere, frames, mut snap) = world(4, 31676, &[3, 17, 40]);
         let caps = build_capitals(&sphere, &frames, &snap, frames.px).unwrap();

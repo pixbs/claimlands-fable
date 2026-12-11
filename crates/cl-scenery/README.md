@@ -57,7 +57,8 @@ territory outline and the space pass, plus the capital castle of the approved su
 - A claimed tile is outlined only where its neighbour has a different owner (or none), so one
   faction's connected land reads as one shape; where two factions meet, both draw their side. The
   outline rides `cover_lift` above the facet, the hover ring 15 % higher still (at least 0.4 % of
-  the radius). A capital lifts like a village until its castle mesh exists (#72).
+  the radius). A capital lifts over its castle: `CASTLE_TOP_MAX_WP` world pixels (in the global `px`,
+  which outgrows a small tile's texel) plus the usual 1.5 texels of headroom.
 - Territory never rebuilds the terrain: `paint_tile` rewrites one tile's ground vertex colours in
   place through `vertex_start` / `vertex_count`, and only the border mesh is rebuilt. A rebuilt
   terrain comes out white, so `paint_territory` repaints every tile after it.
