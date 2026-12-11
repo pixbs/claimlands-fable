@@ -165,7 +165,8 @@ pub struct Planet {
     ring: Option<(TileId, Part)>,
     clouds: CloudStack,
     /// Field tops and sides, the fence posts, the crowns, then the villages — the prototype's
-    /// cover order. Empty where the world grew no cover at all.
+    /// cover order — and last the castles, which the prototype does not have. Empty where the
+    /// world grew no cover at all.
     cover: Vec<Part>,
 }
 
@@ -401,7 +402,7 @@ impl Planet {
                 None,
             );
         }
-        if rebuilt.cover {
+        if rebuilt.cover || rebuilt.capitals {
             let model = self.ground.uniform.model;
             self.cover = cover_parts(renderer, device, &self.world, &self.shared.field, model);
         }
@@ -543,7 +544,7 @@ impl Planet {
 }
 
 /// The cover layers' parts, in the prototype's cover order: field tops and sides, the fence posts,
-/// the crowns, then the villages. Empty where the world grew no cover at all. `model` is the
+/// the crowns, then the villages; the castles come last. Empty where the world grew no cover at all. `model` is the
 /// orientation the parts start with, so a rebuild mid-drag does not flash the unspun planet.
 fn cover_parts(
     renderer: &mut Renderer,
@@ -603,6 +604,21 @@ fn cover_parts(
             renderer,
             device,
             &h.surface,
+            MaterialDesc::lambert(),
+            DrawUniform {
+                flags: FLAG_VERTEX_COLOR,
+                model,
+                ..DrawUniform::default()
+            },
+            None,
+        ));
+    }
+    // Castles: stone, openings, pole and banner, flat vertex colour like the villages.
+    if let Some(c) = &world.capitals {
+        cover.push(Part::upload(
+            renderer,
+            device,
+            &c.surface,
             MaterialDesc::lambert(),
             DrawUniform {
                 flags: FLAG_VERTEX_COLOR,

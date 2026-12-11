@@ -36,7 +36,7 @@ enum Cmd {
     Test,
     /// Repository lints: crate dependency graph, prose, unreferenced work markers, banned words, crate READMEs.
     LintRepo,
-    /// Regenerate `fixtures/` from the frozen prototype (`--full` also dumps complete arrays).
+    /// Regenerate `fixtures/` from the frozen prototype and the capital design (`--full` also dumps complete arrays).
     Fixtures {
         /// Also write complete arrays to reference/harness/out (gitignored).
         #[arg(long)]
@@ -139,7 +139,8 @@ fn main() -> Result<()> {
             if full {
                 args.push("--full");
             }
-            Ok(cmd!(sh, "node {args...}").run()?)
+            cmd!(sh, "node {args...}").run()?;
+            Ok(cmd!(sh, "node reference/harness/designs.mjs").run()?)
         }
         Cmd::Web { debug } => web::build(&sh, !debug),
         Cmd::Serve { port, dir } => web::serve(&dir, port),
