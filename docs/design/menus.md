@@ -15,6 +15,11 @@ HUD, the replay viewer, the victory screen) joins as a variant.
 | `Settings` | PIXEL SIZE 1×–4×, the readout's control | main menu |
 | `Game` | the match; a MENU button under the debug toggle (left of it is the REPLAY button's place) | main menu |
 
+The victory screen (#133) is drawn over `Game`. A decided match closes any menu, so the screen is
+seen at once, and while it is up the menu is not drawn and Escape does nothing: REPLAY opens the
+viewer on the match, NEW MATCH ends it and opens the main menu without CONTINUE. Starting a level
+clears the screen.
+
 Starting a level, from the list or the field, replaces the match in memory without asking. A replay
 on screen is closed first and its worlds put back, and while a menu is open the replay viewer
 counts as closed (it stops playing and hands the scene back to the live world), so the planet
