@@ -9,7 +9,7 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 | Id | Rule | Status |
 |---|---|---|
 | R-TURN-01 | Turn order is Red, Yellow, Green, Blue among factions that still own a capital. | done |
-| R-TURN-02 | `EndTurn` pays the ending faction's income (R-ECO), then applies upkeep (R-UNIT-02/03), town feeding (R-ECO-04), forest growth (R-FOR-03) and the victory check (R-VIC), then passes the turn; a full round increments the turn counter. The economy stages run per territory of the ending faction; a territory without a capital has no treasury and skips them. | income, upkeep, town feeding and victory check done, forest growth open; decided (capital-less territories skip; the victory check runs after forest growth, and a winning `EndTurn` passes no turn) |
+| R-TURN-02 | `EndTurn` pays the ending faction's income (R-ECO), then applies upkeep (R-UNIT-02/03), town feeding (R-ECO-04), forest growth (R-FOR-03) and the victory check (R-VIC), then passes the turn; a full round increments the turn counter. The economy stages run per territory of the ending faction; a territory without a capital has no treasury and skips them. | done; decided (capital-less territories skip; the victory check runs after forest growth, and a winning `EndTurn` passes no turn) |
 | R-TURN-03 | Any command of the current turn can be undone until `EndTurn`; undo replays from the turn start (`cl-session`). | done |
 | R-TURN-04 | The camera of a watching human follows the acting faction's moves: each tile a move acts on glides to the point under the camera, then rests there. The human's own moves never move the camera, and a press on the planet stops the follow where it is. End-of-turn bookkeeping (income, upkeep, starvation, forest growth) is not followed. One faction's turn holds the camera for at most 8 s; a busier turn plays faster. | done (`cl_app::follow`); decided (which events are followed, timings, budget) |
 
@@ -38,7 +38,7 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 |---|---|---|
 | R-FOR-01 | A forest tile yields nothing and cannot be built on. | done |
 | R-FOR-02 | A unit entering a forest tile clears it to empty, inside or outside its territory. | done |
-| R-FOR-03 | Each turn, each forest tile has an `N %` chance (level default 10) to seed one random adjacent empty tile, owned or not; never fields, towns or capitals. | open, decided (owned tiles included) |
+| R-FOR-03 | Once per full round (in the `EndTurn` that completes it, before the turn counter advances), each forest tile has an `N %` chance (level default 10) to seed one random adjacent empty tile, owned or not; never fields, towns, capitals, sea or a tile with a unit. Forests are visited in tile-id order, each rolls the match RNG once and, on success, rolls again to pick among its seedable neighbours; a tile seeded this round seeds from the next round on. | done, decided (owned tiles included, #51; occupied tiles and roll order, #27) |
 
 ## Units
 
