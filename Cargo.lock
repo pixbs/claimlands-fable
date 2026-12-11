@@ -556,6 +556,7 @@ dependencies = [
  "cl-level",
  "cl-model",
  "cl-rules",
+ "proptest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

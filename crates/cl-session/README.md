@@ -12,7 +12,8 @@ whole match as a `Recording` (level string + commands) that replays deterministi
 | `Session::start(level)` | New match from a `Level`; capitals from the level get the starting treasury |
 | `Session::apply(cmd)` | Applies for the current faction, logs on success, snapshots the turn on `EndTurn` |
 | `Session::undo()` | Removes the last command of the current turn by replaying from the turn start |
-| `Session::play_ai()` | Lets an AI faction take its whole turn; returns the events |
+| `Session::play_ai()` | Lets an AI faction take its whole turn and returns the events; `None` on a human's turn or once the match is over |
+| `MAX_AI_COMMANDS_PER_TURN` | Commands an AI turn may issue before the session ends the turn for it |
 | `Session::snapshot()` | `WorldSnapshot` for the view |
 | `Session::recording()` / `Session::replay(&Recording)` | Save and reproduce a match |
 | `PlayerKind` | `Human` or `Ai(Profile)` per faction |
@@ -21,9 +22,16 @@ whole match as a `Recording` (level string + commands) that replays deterministi
 - `undo()` restores exactly the state before the undone command (tested by comparison).
 - `replay(recording())` reproduces the current state (tested by comparison).
 - The log only contains accepted commands.
+- An AI turn always ends: after the policy's `EndTurn`, or after `MAX_AI_COMMANDS_PER_TURN`
+  commands or a refused proposal, when the session ends it; only a command that wins the match
+  leaves it open.
 
 ## Testing
 Unit tests on tiny levels (`seed=0` plus explicit tiles) for undo, replay and AI turns.
+`tests/ai_match.rs` plays whole tier-1 matches on random generated levels (property test): every
+command is accepted, every AI turn ends, `play_ai` logs exactly what the policies chose, the same
+level gives the same recording, and replay reproduces the state; a session rebuilt from a recording
+plays on like the original.
 
 ## Non-goals
 Rendering, input, networking (multiplayer arrives later as another command source).
