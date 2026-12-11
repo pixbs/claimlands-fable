@@ -27,6 +27,7 @@ and the web bundle, so it is its own command rather than part of `check`.
 | `pixelart/` | PNGs of every texture the prototype draws, plus sampler settings | texel-exact |
 | `scenery/` | per builder: attribute lengths, `sha256` of the `f32` bytes, first 64 floats, a stride sample | exact hash |
 | `constants.json` | every top-level prototype constant | exact |
+| `designs/` | capital plans and castle parts from the approved design pack (`reference/harness/designs.mjs`) | exact |
 
 Rules: never edit fixtures by hand; regenerate with `cargo xtask fixtures` only when the harness
 changed; a fixture diff in a PR needs the `visual-change` label and a reason. The reference file is

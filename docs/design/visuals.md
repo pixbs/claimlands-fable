@@ -27,6 +27,7 @@ constant of the prototype) and in the crate that ports them; tests compare the t
 | edges (debug) | unlit `#1b2c22`, double-sided | ribbons inset half a world pixel |
 | fields | Lambert, field strip, vertex colour (shade 0.94–1.06) | `RepeatWrapping` u, clamp v |
 | posts, forest, houses | Lambert, vertex colours | flat shading, per-facet jitter |
+| capitals | Lambert, vertex colours | flat shading; banner colour per owner, rewritten in place on capture |
 | clouds ×3 | Lambert, deck tint, Bayer alpha, `alphaTest 0.03`, double-sided, render order k | see-through hole in the fragment shader |
 | atmosphere | unlit `#c3e3f6`, reversed winding | rim only |
 | halo | unlit radial gradient, transparent, no depth write, render order −1, linear filter | quad behind the planet scaled to the atmosphere |
@@ -105,6 +106,21 @@ fixed castle compositions. These supplemental designs extend the frozen prototyp
 objects; they do not revise its scenery or fixtures. Issue #34 owns Rust units/stars, #72 owns
 Rust procedural capital meshes, and #11 remains the exact prototype village port.
 
+### Capital castles (#72, decided)
+
+`cl-scenery::build_capitals` ports the design pack's castle. These choices were left open by the
+pack and are decided here:
+
+| Question | Decision | Why |
+|---|---|---|
+| Seed string | `"<world seed>:<tile id>"`, then `"<world seed>:<tile id>:<k>"` for `k = 1..63` until a plan stands 0.5 WP inside the tile's own outline; if none does, the one crossing it least | The planet's hexagons are irregular (apothem 7.2–9.8 WP at `n = 12`) and twelve tiles are pentagons; the reference only guarantees its regular hex. For world seed 63352 every tile of every frequency `n = 2…12` fits; most take the first string. The reference generator runs unchanged for each string. |
+| Banner colours | Red `#b44e36`, Yellow `#d7b543`, Green `#4c813a`, Blue `#4c92b2` (the reference viewer's choices); an unowned capital flies the blue | The prototype has no faction colours. |
+| Orientation | Plan `x` along the tile's first corner, `y` along the facet normal, `z = x × y`, then the plan's turn | Right-handed, so castles are not mirrored; the reference hex's corners fall on the tile's corners. |
+| Star anchor | The #34 star (`build_stars`, given the `Capitals`), on the tile axis, centre `ceil(pole top) + 5` WP above the facet, the pole top from `Capitals::top` | The pack's rule: the subject top includes the castle pole, then 2 WP clearance plus the 3-WP radius. Without castles it falls back to the 14-WP bound. |
+| Forest next to a capital | Stray bushes never root on a capital tile; crowns rooted in the wood keep the prototype's spill over the hex border, as they do over villages | A castle fills its tile to 0.5 WP of the border, so a stray there grows through a wall. The prototype has no capitals, so its woods and fixtures are unchanged. |
+| Territory outline over a capital | `14 px + 1.5 texels` above the facet (`CASTLE_TOP_MAX_WP`) instead of the village's `15.5 texels` | The castle is built in the global world pixel; on small tiles a texel is shorter, and a village lift sank up to 3 WP below a tall pole. |
+| Ground paint | Not drawn by the castle mesh | The pack paints the entrance path into its viewer's ground texture; the game's ground atlas already walks a capital tile bare like a village. |
+
 ### Units and stars in the game (decided, #34)
 
 The reference pack settles the figures and the star; these choices settle what it leaves to the
@@ -115,7 +131,7 @@ game. `cl-scenery/src/units.rs` and `stars.rs` hold the constants.
 | Which pawn look | `UnitLook::pawn`, A by default, one look for every pawn | Pawn A/B are one unit kind; the snapshot has no per-unit look, and a look rolled per tile would change a pawn's hat whenever it moves |
 | Faction colours | `FACTION_TINTS`: red `#b44e36`, yellow `#d7b543`, green `#4c813a`, blue `#4c92b2`; a parameter in `UnitLook::tints` | the four faction choices of the reference pack's pages, blue its default; the capital banners fly the same four |
 | Cover top under a unit | an upper bound per cover kind from the cover builders' constants: none 0, field 3, forest 15.432, town 8.439, capital 14 WP | every unit on a kind of cover stands at one height, and the 2-WP gap holds against the tallest crown or chimney the builders can grow on the unit's own tile; a test grows each cover for 24 seeds at three frequencies against it |
-| Capital top before #72 | `CAPITAL_TOP_WP` = 14: keep at most 8, one merlon course, pole at most 5 | the star must clear the banner of any layout the pack can generate |
+| Capital top | the castle's own pole top for the star (`Capitals::top`); `CAPITAL_TOP_WP` = `CASTLE_TOP_MAX_WP` = 14 for a unit's floor and when no castles are given: keep at most 8, one merlon course, pole at most 5 | the star clears its own castle's banner as the pack places it; the bound keeps every unit on a capital at one height and is tested tight over 2,000 seeds per family |
 | Unit facing | model `+z` toward the planet's `+y` pole, square to the tile's facet | neighbouring units face one way instead of a per-tile random heading |
 | Unit and capital on one tile | one star, above the unit, shown for either flag | the unit stands over the castle; two stars would stack into each other |
 | Star mount | `build_stars` takes the camera's orientation in the planet's frame as a quaternion and rebuilds the star mesh per frame | the planet turns under a fixed camera, so the mount must be expressed in the frame the mesh is drawn in |
