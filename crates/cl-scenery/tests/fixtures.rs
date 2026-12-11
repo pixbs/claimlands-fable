@@ -6,20 +6,21 @@ use std::fs;
 use std::path::PathBuf;
 
 use cl_hexsphere::{HexSphere, compute_tile_frames};
-use cl_model::{Cover, Terrain, TileId, TileState, WorldSnapshot};
+use cl_model::{Cover, Faction, Terrain, TileId, TileState, WorldSnapshot};
 use cl_noise::js::cos;
 use cl_pixelart::{CLOUD_DECKS, CLOUD_TEX_W, DITHER_FLOOR, build_terrain_atlas, make_cloud_sky};
 use cl_scenery::{
     ARM_DIM, BUSH_CHANCE, BUSH_MARGIN_PX, CANOPY_BODY, CANOPY_ZONE_F, CANOPY_ZONES, CHIM_ODDS,
     CHIM_PX, CHIM_RISE_MAX, CHIM_RISE_MIN, CROWN_JIT, CROWN_PX, CROWN_STEP, DOOR_H, DOOR_W,
     FLICKER_LEVELS, FLICKER_MS, FLICKER_SHARE, FLOOR_GROW, FLOOR_LIFT_PX, FLOOR_R_MIN, FLOOR_SHADE,
-    FOREST_SPAN, HOLE_REST_IN, HOLE_REST_OPEN, HOLE_REST_OUT, HOUSE_LEN_MAX, HOUSE_LEN_MIN,
-    HOUSE_ODDS, HOUSE_OPEN, HOUSE_ROOF, HOUSE_ROT_JIT, HOUSE_SINK, HOUSE_SPAN, HOUSE_SPAN_MAX,
-    HOUSE_SPAN_MIN, HOUSE_TURNS, HOUSE_WALLS, L_CHANCE, PLOT_JIT, PLOT_PX, PLUS_SHARE,
-    RIDGE_CAP_PX, ROOF_LIP, ROOF_OVER, SKY_CORE, SKY_RIM, STAR_DENSITY, STAR_INSET, STAR_TONES,
-    STRIPE_ODDS, STRIPE_PX, TREE_H_PX, TREE_MAX, TREE_MIN, TREE_SINK_PX, VERGE_ODDS, VERGE_PX,
-    VIGOUR_F, WALL_MAX, WALL_MIN, WIN_PX, build_atmosphere, build_cloud_shell, build_clouds,
-    build_fields, build_forest, build_houses, build_space, build_terrain, step_stars,
+    FOREST_SPAN, FOREST_TOP_PX, HOLE_REST_IN, HOLE_REST_OPEN, HOLE_REST_OUT, HOUSE_LEN_MAX,
+    HOUSE_LEN_MIN, HOUSE_ODDS, HOUSE_OPEN, HOUSE_ROOF, HOUSE_ROT_JIT, HOUSE_SINK, HOUSE_SPAN,
+    HOUSE_SPAN_MAX, HOUSE_SPAN_MIN, HOUSE_TOP_PX, HOUSE_TURNS, HOUSE_WALLS, L_CHANCE, PLOT_JIT,
+    PLOT_PX, PLUS_SHARE, RIDGE_CAP_PX, ROOF_LIP, ROOF_OVER, SKY_CORE, SKY_RIM, STAR_DENSITY,
+    STAR_INSET, STAR_TONES, STRIPE_ODDS, STRIPE_PX, TERRITORY_COLOR, TREE_H_PX, TREE_MAX, TREE_MIN,
+    TREE_SINK_PX, VERGE_ODDS, VERGE_PX, VIGOUR_F, WALL_MAX, WALL_MIN, WIN_PX, build_atmosphere,
+    build_border, build_cloud_shell, build_clouds, build_fields, build_forest, build_houses,
+    build_space, build_terrain, cover_lift, hover_ring, step_stars,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -761,4 +762,131 @@ fn space_constants_match_prototype() {
     ] {
         assert_eq!(c[name].as_f64().unwrap(), value, "{name}");
     }
+}
+
+/// The owned land the border fixture was taken with, in `tag`'s world: land tiles below id 60.
+fn owned_land(tag: &str) -> Vec<u64> {
+    let (sphere, snapshot) = world(tag);
+    sphere
+        .tiles
+        .iter()
+        .filter(|t| snapshot.tile(t.id).terrain.is_land() && t.id.0 < 60)
+        .map(|t| u64::from(t.id.0))
+        .collect()
+}
+
+/// The territory fixtures are taken in the world their name says. The prototype keeps one world per
+/// frequency, so a harness that builds `n4-s1234` last and then calls `rebuild(4)` takes them in
+/// that world instead; the two worlds' land differs below id 60, so this catches it.
+#[test]
+fn territory_fixtures_are_taken_in_their_own_world() {
+    let f = fixture("n4-s31676-border.json");
+    let want: Vec<u64> = f["owned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        owned_land("n4-s31676"),
+        want,
+        "owned = land tiles below id 60"
+    );
+    assert_ne!(owned_land("n4-s1234"), want, "the worlds tell apart");
+}
+
+#[test]
+fn territory_border_matches_prototype() {
+    let tag = "n4-s31676";
+    let f = fixture(&format!("{tag}-border.json"));
+    let (sphere, mut snapshot) = world(tag);
+    let frames = compute_tile_frames(&sphere, &snapshot.levels());
+
+    // The harness's `coverLift` runs on the unclaimed world; ownership does not enter it.
+    let want: Vec<f64> = f["coverLift"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    assert_eq!(want.len(), sphere.len(), "{tag} coverLift per tile");
+    let mut wrong = Vec::new();
+    for t in &sphere.tiles {
+        let got = cover_lift(&frames, &snapshot, t.id);
+        if got.to_bits() != want[t.id.index()].to_bits() {
+            wrong.push((t.id.0, got, want[t.id.index()]));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{tag} coverLift (tile, got, want): {wrong:?}"
+    );
+
+    for v in f["owned"].as_array().unwrap() {
+        snapshot.tiles[v.as_u64().unwrap() as usize].owner = Some(Faction::Red);
+    }
+    let border = build_border(&sphere, &frames, &snapshot);
+    check_attribute(
+        &format!("{tag} border.position"),
+        &border.positions,
+        &f["position"],
+    );
+    assert_eq!(
+        border.vertex_count() as u64,
+        f["position"]["count"].as_u64().unwrap(),
+        "{tag} border vertices"
+    );
+    assert!(border.normals.is_empty() && border.colors.is_empty());
+    assert!(border.validate().is_ok(), "{:?}", border.validate());
+
+    let m = &f["material"];
+    assert_eq!(m["color"].as_u64().unwrap(), u64::from(TERRITORY_COLOR));
+    assert_eq!(m["side"], "DoubleSide");
+}
+
+#[test]
+fn territory_constants_match_prototype() {
+    let path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "..", "..", "fixtures"]
+        .iter()
+        .collect();
+    let c: Value =
+        serde_json::from_str(&fs::read_to_string(path.join("constants.json")).unwrap()).unwrap();
+    assert_eq!(c["FOREST_TOP_PX"].as_f64().unwrap(), FOREST_TOP_PX);
+    assert_eq!(c["HOUSE_TOP_PX"].as_f64().unwrap(), HOUSE_TOP_PX);
+    assert_eq!(
+        c["TERRITORY_COLOR"].as_u64().unwrap(),
+        u64::from(TERRITORY_COLOR)
+    );
+}
+
+#[test]
+fn hover_ring_matches_prototype() {
+    let tag = "n4-s31676";
+    let f = fixture(&format!("{tag}-ring.json"));
+    let (sphere, snapshot) = world(tag);
+    let frames = compute_tile_frames(&sphere, &snapshot.levels());
+    let rings = f.as_object().unwrap();
+    assert_eq!(rings.len(), 2, "a pentagon and a wooded tile");
+    for (id, want) in rings {
+        let id = TileId(id.parse().unwrap());
+        let ring = hover_ring(&sphere, &frames, &snapshot, id);
+        let range = want["drawRange"].as_array().unwrap();
+        assert_eq!(range[0].as_u64().unwrap(), 0, "tile {} draw start", id.0);
+        assert_eq!(
+            range[1].as_u64().unwrap() as usize,
+            ring.len(),
+            "tile {} draw count",
+            id.0
+        );
+        let got: Vec<f32> = ring.iter().flatten().copied().collect();
+        let all = floats(&want["position"]);
+        assert_eq!(got, all[..got.len()], "tile {} ring corners", id.0);
+    }
+    // The fixture covers the pentagon at tile 0 and the first wood, so both lift rules are hit.
+    assert_eq!(snapshot.tile(TileId(0)).cover, Cover::None);
+    assert!(
+        rings
+            .keys()
+            .any(|k| snapshot.tiles[k.parse::<usize>().unwrap()].cover == Cover::Forest)
+    );
 }

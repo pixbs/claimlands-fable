@@ -19,6 +19,7 @@ swapchain is sRGB the blit converts once so the hardware encode cancels it.
 | `Frame::scene_pass(clear_color, clear_depth)` | A pass on the target and its depth buffer; the prototype draws space, clears depth, then the planet | ported |
 | `Renderer::new(device, queue, format)` | Shader, layouts, scene uniform and the pipeline cache | ported |
 | `Renderer::upload_mesh`, `Renderer::upload_texture` | `MeshData` and `cl_model::Texture` onto the GPU, wrap and filter as the prototype sets them | ported |
+| `Renderer::rewrite_mesh` | Rewrite an uploaded mesh's vertices in place, same count (the star flicker) | ported |
 | `Renderer::material(desc, uniform, map)`, `Renderer::draw` | One material, one draw | ported |
 | `MaterialDesc` presets: `lambert`, `lambert_double_sided`, `cloud`, `unlit`, `unlit_double_sided`, `border`, `halo`, `space` | the rows of the materials table | ported |
 | Cloud sky texture and the halo image | `cl-pixelart`, issue M1 | issue M1 |

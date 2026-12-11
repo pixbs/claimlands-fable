@@ -34,7 +34,8 @@ pub enum Command {
         /// Target tile.
         at: TileId,
     },
-    /// Finish the turn (R-TURN-02): income, upkeep, growth, victory check, next faction.
+    /// Finish the turn (R-TURN-02): income, upkeep, town feeding, growth, victory check, next
+    /// faction.
     EndTurn,
 }
 
@@ -48,7 +49,7 @@ pub enum Event {
         /// Full rounds completed so far.
         turn: u32,
     },
-    /// A territory's treasury changed by income or upkeep.
+    /// A territory's treasury changed by income, upkeep or town feeding.
     TreasuryChanged {
         /// Capital of the territory.
         capital: TileId,
@@ -56,6 +57,11 @@ pub enum Event {
         gold: i64,
         /// Wheat delta.
         wheat: i64,
+    },
+    /// A town went hungry this turn and yielded no gold (R-ECO-04).
+    TownUnfed {
+        /// The town's tile.
+        tile: TileId,
     },
     /// A tile changed owner.
     OwnerChanged {
