@@ -1,5 +1,5 @@
 //! Legal-command enumeration for the AI tiers (`docs/design/ai.md`) and the availability stars
-//! (R-UI-01, R-UI-02).
+//! (R-UI-01, R-UI-02), and the price of a purchase for the HUD's buttons.
 //!
 //! Nothing here restates a rule. Purchases are checked by the same `purchase` function `apply`
 //! runs, and moves come from [`reachable`], the search `apply` validates moves with, so the list
@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use cl_model::{Board, TileId};
 
 use crate::apply::{Request, TerritoryIndex, purchase};
-use crate::command::Command;
+use crate::command::{Command, RuleError};
 use crate::movement::reachable;
 use crate::state::GameState;
 
@@ -27,6 +27,24 @@ pub fn legal_commands(state: &GameState, board: &dyn Board) -> Vec<Command> {
         .into_iter()
         .map(|legal| legal.command)
         .collect()
+}
+
+/// The gold `command` costs the current faction now: what `apply` takes from the paying
+/// treasury for it, whether or not that treasury holds as much (R-BLD-01, R-BLD-02, R-UNIT-01,
+/// R-UNIT-08, R-UNIT-09).
+///
+/// `None` when `command` is not a purchase (a move, `EndTurn`) or fails a check other than its
+/// cost: the tile, the unit on it, the territory. The price comes from the same `purchase` check
+/// `apply` runs, so a view can show it on a button that is off only because the territory cannot
+/// pay. Whether the command is legal is [`legal_commands`]' answer, not this one's: the match
+/// being over is not checked here.
+pub fn price(state: &GameState, board: &dyn Board, command: Command) -> Option<i64> {
+    let (request, at) = Request::of(command)?;
+    match purchase(state, &TerritoryIndex::new(state, board), at, request) {
+        Ok(order) => Some(order.cost),
+        Err(RuleError::CannotAfford { needed, .. }) => Some(needed),
+        Err(_) => None,
+    }
 }
 
 /// What the availability stars show for the current faction, derived from [`legal_commands`].
@@ -109,7 +127,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{Settings, Tile, Treasury, Unit, apply};
+    use crate::{Event, Settings, Tile, Treasury, Unit, apply};
 
     /// A `w × w` rhombus of hexagons in axial coordinates, wrapped at both edges: every tile has
     /// six neighbours and there is no rim, as on the sphere. Tile `q + w·r` sits at `(q, r)`.
@@ -350,7 +368,7 @@ mod tests {
         for cmd in every_command(&state) {
             assert_eq!(
                 apply(&mut state.clone(), &board, cmd),
-                Err(crate::RuleError::GameOver),
+                Err(RuleError::GameOver),
                 "{cmd:?}"
             );
         }
@@ -445,6 +463,81 @@ mod tests {
         // The star moves with the turn.
         apply(&mut state, &board, Command::EndTurn).unwrap();
         assert_eq!(availability(&state, &board).capitals, set(&[5]));
+    }
+
+    #[test]
+    fn r_bld_01_r_bld_02_r_unit_01_08_09_price_is_the_cost_affordable_or_not() {
+        // Red: capital 0, a town on 2, a field on 3, a warrior on 1 and a pawn on 2; tile 4 is
+        // empty and free. Yellow owns 5 and 6 with its capital on 5.
+        let board = GraphBoard::flower();
+        let mut state = land(&board);
+        own(&mut state, Faction::Red, &[0, 1, 2, 3, 4]);
+        own(&mut state, Faction::Yellow, &[5, 6]);
+        capital(&mut state, 0, 0);
+        capital(&mut state, 5, 9);
+        state.tile_mut(TileId(2)).cover = Cover::Town;
+        state.tile_mut(TileId(3)).cover = Cover::Field;
+        put(&mut state, 1, UnitKind::Warrior, Faction::Red);
+        put(&mut state, 2, UnitKind::Pawn, Faction::Red);
+        let at = TileId;
+        let price = |state: &GameState, cmd| price(state, &board, cmd);
+        // No gold at all: every price is still known.
+        assert_eq!(price(&state, Command::BuildTown { at: at(4) }), Some(3));
+        assert_eq!(price(&state, Command::BuildField { at: at(4) }), Some(2));
+        assert_eq!(price(&state, Command::RecruitPawn { at: at(4) }), Some(3));
+        assert_eq!(price(&state, Command::Upgrade { at: at(2) }), Some(2));
+        assert_eq!(price(&state, Command::Upgrade { at: at(1) }), Some(2));
+        assert!(
+            legal_commands(&state, &board)
+                .iter()
+                .all(|c| Request::of(*c).is_none()),
+            "nothing is affordable"
+        );
+        // Checks other than the cost still apply.
+        assert_eq!(
+            price(&state, Command::BuildTown { at: at(3) }),
+            None,
+            "a field"
+        );
+        assert_eq!(
+            price(&state, Command::RecruitPawn { at: at(1) }),
+            None,
+            "a unit"
+        );
+        assert_eq!(
+            price(&state, Command::Upgrade { at: at(4) }),
+            None,
+            "no unit"
+        );
+        assert_eq!(
+            price(&state, Command::BuildField { at: at(6) }),
+            None,
+            "Yellow's"
+        );
+        assert_eq!(
+            price(&state, Command::BuildField { at: at(9) }),
+            None,
+            "no tile"
+        );
+        assert_eq!(price(&state, Command::EndTurn), None);
+        assert_eq!(price(&state, mv(1, 4)), None);
+        // With the gold, the price is what `apply` takes.
+        state.treasuries.get_mut(&TileId(0)).unwrap().gold = 3;
+        let cmd = Command::BuildTown { at: at(4) };
+        let events = apply(&mut state, &board, cmd).unwrap();
+        assert_eq!(
+            events[0],
+            Event::TreasuryChanged {
+                capital: at(0),
+                gold: -3,
+                wheat: 0
+            }
+        );
+        assert_eq!(
+            price(&state, Command::BuildTown { at: at(4) }),
+            None,
+            "built"
+        );
     }
 
     #[test]
@@ -646,6 +739,28 @@ mod tests {
             probes in prop::collection::vec(arb_probe(), 64),
         ) {
             check(&state, &torus(SIDE), &probes)?;
+        }
+
+        /// `price` is the gold `apply` takes for an accepted purchase and the gold it asks for
+        /// when it refuses one as unaffordable; `None` for everything else.
+        #[test]
+        fn price_matches_what_apply_takes_or_asks(
+            state in arb_state(),
+            probes in prop::collection::vec(arb_probe(), 64),
+        ) {
+            let board = torus(SIDE);
+            for cmd in probes {
+                let mut after = state.clone();
+                let expected = match apply(&mut after, &board, cmd) {
+                    Ok(events) if Request::of(cmd).is_some() => match events[0] {
+                        Event::TreasuryChanged { gold, .. } => Some(-gold),
+                        other => panic!("a purchase pays first: {other:?}"),
+                    },
+                    Err(RuleError::CannotAfford { needed, .. }) => Some(needed),
+                    Ok(_) | Err(_) => None,
+                };
+                prop_assert_eq!(price(&state, &board, cmd), expected, "{:?}", cmd);
+            }
         }
 
         /// The same on every command over the board, not only a sample.

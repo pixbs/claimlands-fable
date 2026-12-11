@@ -8,6 +8,7 @@ pub mod clocks;
 pub mod dirty;
 pub mod edits;
 pub mod follow;
+pub mod game;
 pub mod glow;
 pub mod lifecycle;
 pub mod planet;

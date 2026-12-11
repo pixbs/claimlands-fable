@@ -5,6 +5,8 @@
 use cl_model::world::tile_count;
 use cl_model::{Cover, TileId};
 
+use crate::game::{GameAction, MatchInfo};
+
 /// What a tap on a tile does: the prototype's `clickMode`. Declaration order is the order of the
 /// debug panel's `Click` segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -113,7 +115,8 @@ impl Settings {
             HudAction::SetFrequency(_)
             | HudAction::NewContinents
             | HudAction::ClearTerritory
-            | HudAction::ClearCover => return false,
+            | HudAction::ClearCover
+            | HudAction::Game(_) => return false,
         }
         true
     }
@@ -142,6 +145,8 @@ pub enum HudAction {
     ClearTerritory,
     /// Strip every tile of its cover.
     ClearCover,
+    /// A game button: a command for the current faction, or undo.
+    Game(GameAction),
 }
 
 /// Farmland counts, present when any field grows.
@@ -333,6 +338,8 @@ pub struct HudInfo {
     pub build: &'static str,
     /// The panel's toggles and modes.
     pub settings: Settings,
+    /// The game HUD's content: nothing, the offer to start a match, or the match.
+    pub game: MatchInfo,
 }
 
 impl Default for HudInfo {
@@ -345,6 +352,7 @@ impl Default for HudInfo {
             target: (0, 0),
             build: "",
             settings: Settings::default(),
+            game: MatchInfo::None,
         }
     }
 }
@@ -405,6 +413,7 @@ mod tests {
             HudAction::NewContinents,
             HudAction::ClearTerritory,
             HudAction::ClearCover,
+            HudAction::Game(GameAction::EndTurn),
         ] {
             assert!(!s.apply(a), "{a:?} is not a setting");
             assert_eq!(s, expected, "{a:?} changed a setting");
