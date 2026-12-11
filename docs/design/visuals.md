@@ -89,7 +89,7 @@ Decided where the prototype gives no answer:
 
 The prototype has no match, so nothing here ports; the panel uses its theme (`cl_ui::theme`). It
 opens by itself when the command that decides the match (R-VIC-01/02) is applied, centred on the
-screen over the planet, and shows:
+screen over a dimmed planet, and shows:
 
 | Block | Content |
 |---|---|
@@ -97,7 +97,7 @@ screen over the planet, and shows:
 | Winner | the winner's colour swatch and `<Faction> wins`, gold, 16 px |
 | Condition | R-VIC-01: `Last capital standing`; R-VIC-02: `Held at least <percent>% of the land for <turns> own turns`, with the level's numbers |
 | Turns | `Stats::turns`, completed rounds (R-STAT-01) |
-| Table | one row per faction: swatch and name, `KILLED`, `LOST`, `GOLD` (all-time); the winner's name in the text colour, the others muted |
+| Table | one row per faction: swatch and name, `KILLED`, `LOST`, `GOLD` (all-time), four equal columns; the winner's name in the text colour, the others muted |
 | Buttons | `REPLAY` and `NEW MATCH`, side by side |
 
 | Question | Decision | Why |
@@ -107,7 +107,7 @@ screen over the planet, and shows:
 | Faction colours | the swatches use `cl_scenery::FACTION_TINTS`, the tunic and banner colours; all text stays in the theme's colours | one colour per faction across planet and UI; the tints are too dark for text on the panel |
 | Size | at most 340 px wide, the screen less the 12 px gutters on a phone; buttons 40 px tall and at least as wide; the panel scrolls when the screen is shorter than it | touch targets of 40 px, as the painting rail's; fits a 320 × 568 phone in both orientations without scrolling |
 | Leaving | no close button: `NEW MATCH` leaves the screen (to the main menu once #40 lands), `REPLAY` opens the replay viewer once #44 lands; until then it is a no-op that keeps the screen | a finished match has nothing else to do; the game HUD (#33) must keep the screen reachable once it can be dismissed |
-| Behind the panel | the planet still turns and zooms; taps on the panel never reach it (`cl_ui::covers`) | the final board stays visible |
+| Behind the panel | a scrim of the page background at 160/255 covers the whole screen: the final board shows through, and no tap or drag reaches the planet or the HUD (`cl_ui::covers` reports the whole screen) | the match is over, so a tap has nothing to do; on a phone the panel would otherwise sit over half the painting rail |
 | Before the game loop | the web build's `?victory` query plays a scripted match (`cl_app::victory::SCRIPTED_LEVEL`) to a real R-VIC-01 win and opens its screen over the opening planet | the panel can be reviewed in a browser and on a phone before a match can be played |
 
 ## Fidelity checks

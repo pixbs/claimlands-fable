@@ -31,7 +31,8 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 - The painting rail is always on screen and the `Click` segment shows the same `ClickMode`: both
   read `HudInfo::settings`, so they never disagree.
 - The victory screen never leaves the screen's 12 px gutters: it is at most 340 px wide and scrolls
-  when the screen is shorter than it. Its buttons are 40 px tall and at least as wide.
+  when the screen is shorter than it. Its buttons are 40 px tall and at least as wide. While it is
+  up, its scrim covers the whole screen above the HUD, so only its own buttons act.
 
 ## Testing
 The strings (stats rows, tile line, slider label), the slider mapping, the defaults and
@@ -41,7 +42,8 @@ its modes, an open panel draws without acting on its own, and `covers` reports t
 buttons and nothing else. The victory screen's strings are unit tested, and it is laid out
 headless on desktop and phone screens in both orientations: it stays inside the gutters, each
 button takes a tap along its whole 40 px height and returns its action, the table and the space
-around the panel return none, and a screen too short for it scrolls it. Visual review happens on
+around the panel return none, the HUD under the scrim takes no tap, and a screen too short for it
+scrolls it. Visual review happens on
 the web preview (`?victory`).
 
 ## Non-goals

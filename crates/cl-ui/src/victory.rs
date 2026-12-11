@@ -26,6 +26,9 @@ const GAP: f32 = 8.0;
 const BLOCK_GAP: f32 = 10.0;
 /// The table's `gap`: columns, rows.
 const TABLE_GAP: [f32; 2] = [14.0, 4.0];
+/// Opacity of the scrim over the planet and the HUD while the screen is up: the page background,
+/// dark enough that the panel reads first, light enough that the final board shows through.
+const SCRIM_ALPHA: u8 = 160;
 
 /// The victory rule that decided the match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +166,8 @@ pub fn panel_width(screen_w: f32) -> f32 {
 }
 
 /// Draws the victory panel in the middle of the screen and returns what the player picked this
-/// frame. The panel scrolls when the screen is too short for it, so it fits any phone.
+/// frame. The panel scrolls when the screen is too short for it, so it fits any phone. A scrim
+/// over the whole screen keeps the planet and the HUD from taking a tap while it is up.
 pub fn victory_ui(ctx: &egui::Context, info: &VictoryInfo) -> Option<VictoryAction> {
     let screen = ctx.content_rect();
     // The frame's border and padding sit outside the content.
@@ -171,7 +175,23 @@ pub fn victory_ui(ctx: &egui::Context, info: &VictoryInfo) -> Option<VictoryActi
     let inner_w = (panel_width(screen.width()) - frame).max(0.0);
     let inner_h = (screen.height() - 2.0 * EDGE - frame).max(0.0);
     let mut picked = None;
-    egui::Area::new(Id::unique("victory"))
+    let scrim = egui::Area::new(Id::unique("victory-scrim"))
+        .order(Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
+            ui.painter().rect_filled(
+                rect,
+                0.0,
+                Color32::from_rgba_unmultiplied(
+                    theme::DEEP.r(),
+                    theme::DEEP.g(),
+                    theme::DEEP.b(),
+                    SCRIM_ALPHA,
+                ),
+            );
+        });
+    let panel_area = egui::Area::new(Id::unique("victory"))
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .show(ctx, |ui| {
@@ -188,6 +208,9 @@ pub fn victory_ui(ctx: &egui::Context, info: &VictoryInfo) -> Option<VictoryActi
                     });
             });
         });
+    // Above the HUD, which shares the foreground order, the panel above its scrim.
+    ctx.move_to_top(scrim.response.layer_id);
+    ctx.move_to_top(panel_area.response.layer_id);
     picked
 }
 
@@ -218,9 +241,12 @@ fn contents(ui: &mut Ui, info: &VictoryInfo, width: f32) -> Option<VictoryAction
         );
     });
     ui.add_space(BLOCK_GAP);
+    let columns = COLUMNS.len() as f32;
     egui::Grid::new("victory-stats")
         .num_columns(COLUMNS.len())
         .spacing(TABLE_GAP)
+        // Equal columns across the panel, so the numbers do not crowd the names.
+        .min_col_width(((width - (columns - 1.0) * TABLE_GAP[0]) / columns).max(0.0))
         .show(ui, |ui| {
             for (i, c) in COLUMNS.iter().enumerate() {
                 if i == 0 {
@@ -415,6 +441,12 @@ mod tests {
                 "{rect:?} on {screen:?}"
             );
             assert!(crate::covers(&ctx, rect.center()), "{screen:?}");
+            for corner in [screen.left_top(), screen.right_bottom() - vec2(1.0, 1.0)] {
+                assert!(
+                    crate::covers(&ctx, corner),
+                    "the scrim takes {corner:?} on {screen:?}"
+                );
+            }
             // The button row is the last block, inside the padding and the border.
             let inner = rect.shrink(f32::from(PAD) + BORDER);
             let half = (inner.width() - GAP) / 2.0;
@@ -463,6 +495,47 @@ mod tests {
                 "off the panel on {screen:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_hud_under_the_screen_takes_no_tap() {
+        let info = info();
+        let ctx = context();
+        let mut hud = crate::Hud::default();
+        let hud_info = crate::HudInfo::default();
+        let mut run = |events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(PHONE),
+                events,
+                ..RawInput::default()
+            };
+            let mut out = (Vec::new(), None);
+            let mut output = ctx.run_ui(input, |ctx| {
+                out.0 = hud.ui(ctx, &hud_info);
+                out.1 = victory_ui(ctx, &info);
+            });
+            output.textures_delta.clear();
+            out
+        };
+        for _ in 0..3 {
+            run(vec![]);
+        }
+        // The debug toggle (top right) and the painting rail (left middle) as the HUD lays them.
+        let toggle = pos2(PHONE.right() - EDGE - 14.0, EDGE + 14.0);
+        let rail = pos2(EDGE + 20.0, PHONE.center().y - 48.0);
+        for at in [toggle, rail] {
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (a, v) = run(vec![Event::PointerMoved(at), button(true)]);
+            let (b, w) = run(vec![button(false)]);
+            assert!(a.is_empty() && b.is_empty(), "the HUD acted at {at:?}");
+            assert_eq!(v.or(w), None, "{at:?}");
+        }
+        assert!(!hud.debug, "the toggle stayed closed under the scrim");
     }
 
     #[test]
