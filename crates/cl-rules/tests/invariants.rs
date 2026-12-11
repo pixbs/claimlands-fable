@@ -176,7 +176,7 @@ impl Setup {
             let stray = (self.covers[k] / 8) as usize;
             let owner = match tile.owner {
                 Some(owner) => Some(owner),
-                None if stray % 4 == 0 => Some(placed[stray / 4 % placed.len()]),
+                None if stray.is_multiple_of(4) => Some(placed[stray / 4 % placed.len()]),
                 None => None,
             };
             if let (Some(owner), Some(kind)) = (owner, self.units[k]) {
