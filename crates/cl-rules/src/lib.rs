@@ -12,10 +12,17 @@ mod feeding;
 mod forest;
 mod legal;
 mod movement;
+#[cfg(test)]
+mod reference;
 mod state;
 mod territory;
 mod upkeep;
 mod victory;
+
+/// Random starting positions and command streams, shared with `tests/invariants.rs`.
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
 
 pub use apply::apply;
 pub use capture::{enters_buildings, takes_unit};

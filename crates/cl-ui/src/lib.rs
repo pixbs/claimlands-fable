@@ -28,7 +28,7 @@ pub use info::{
     ClickMode, FieldCount, HudAction, HudInfo, PIXEL_SCALES, Readout, Settings, Span, TileLine,
     TownCount, WoodCount, cover_label, tile_line, tiles_label,
 };
-pub use replay::{ReplayAction, ReplayInfo, ReplayPanel};
+pub use replay::{ReplayAction, ReplayInfo, ReplayPanel, TextSummary};
 pub use victory::{
     COLUMNS, FactionTally, NextStep, TOUCH, VictoryAction, VictoryCondition, VictoryInfo,
     panel_width, victory_ui,

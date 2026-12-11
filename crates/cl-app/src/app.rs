@@ -13,11 +13,11 @@ use cl_render::{Gpu, Renderer, SceneUniform};
 use cl_rules::Event;
 use cl_session::{Recording, Session};
 use cl_ui::{
-    GameAction, Hud, HudAction, HudInfo, LevelChoice, MatchInfo, Menu, MenuAction, Screen,
-    Settings, VictoryAction, VictoryInfo,
+    GameAction, Hud, HudAction, HudInfo, LevelChoice, MatchInfo, Menu, MenuAction, ReplayAction,
+    ReplayInfo, Screen, Settings, VictoryAction, VictoryInfo,
 };
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
@@ -134,17 +134,49 @@ fn key_action(key: &Key, modifiers: ModifiersState) -> Option<GameAction> {
     }
 }
 
-/// egui state bound to one window and one surface format.
+/// Whether `event` is one [`App::pointer_event`] handles: the pointer, never the keyboard or the
+/// wheel.
+fn is_pointer_event(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::Touch(_)
+    )
+}
+
+/// egui's window and GPU side: the event translation bound to one window, and the renderer bound
+/// to one surface format. The context they serve is [`App::ui`], which exists from the start.
 struct EguiLayer {
-    ctx: egui::Context,
     state: egui_winit::State,
     renderer: egui_wgpu::Renderer,
+}
+
+/// What the HUD, the replay window, the victory screen and the menu asked for in one frame, in the
+/// order the app carries it out.
+///
+/// egui may run a frame's UI more than once: a pass that lays out something new, such as a grid,
+/// asks for its output to be discarded and the frame to be run again. Only the first pass sees the
+/// frame's input, so a click that landed in that frame is reported by the first pass alone. Every
+/// pass therefore adds to this rather than replacing it, or the second pass would wipe out the
+/// click. What a pass reports without new input (a slider still held) is a setting to the value it
+/// already has, which is harmless to apply twice.
+#[derive(Debug, Default, PartialEq)]
+struct UiOutcome {
+    actions: Vec<HudAction>,
+    replay: Vec<ReplayAction>,
+    victory: Vec<VictoryAction>,
+    menu: Vec<MenuAction>,
 }
 
 /// Application state shared with the asynchronous GPU start-up on the web.
 pub struct App {
     window: Option<Arc<Window>>,
     gpu: Rc<RefCell<Option<Gpu>>>,
+    /// The egui context of the HUD and the menus. It exists before the window does, so the layout
+    /// a pointer event is routed by and the frame's UI pass never wait on the window or the GPU.
+    ui: egui::Context,
     egui: Option<EguiLayer>,
     hud: Hud,
     settings: Settings,
@@ -193,6 +225,9 @@ pub struct App {
     /// egui took a press or release that its next pass has yet to see, so a HUD action may be
     /// waiting on it.
     hud_input: bool,
+    /// egui held the pointer at its last pass (a slider being dragged, a button held down) and no
+    /// release has come since: until one does, the pointer is egui's wherever it goes.
+    ui_holds_pointer: bool,
     /// The cursor moved since the hover was last picked.
     hover_stale: bool,
     /// The cursor is over the window rather than outside it.
@@ -323,6 +358,8 @@ impl App {
     pub fn new(attributes: WindowAttributes, storage: Box<dyn Storage>) -> Self {
         let motion = ReducedMotion::new();
         let campaign = Level::campaign();
+        let ui = egui::Context::default();
+        cl_ui::theme::apply(&ui);
         let storage = SharedStorage::new(storage);
         let mut autosave = Autosave::new(Box::new(storage.clone()));
         let resumable = autosave.restore();
@@ -338,6 +375,7 @@ impl App {
         Self {
             window: None,
             gpu: Rc::new(RefCell::new(None)),
+            ui,
             egui: None,
             hud: Hud::default(),
             settings,
@@ -369,6 +407,7 @@ impl App {
             cursor: (0.0, 0.0),
             taps: Vec::new(),
             hud_input: false,
+            ui_holds_pointer: false,
             hover_stale: false,
             cursor_in: false,
             hovered: None,
@@ -423,7 +462,7 @@ impl App {
                 self.hud.debug = true;
                 self.hud.replay.open = true;
                 self.viewer.act(
-                    cl_ui::ReplayAction::Load(finished.recording.to_string()),
+                    ReplayAction::Load(finished.recording.to_string()),
                     &mut self.hud.replay,
                 );
             }
@@ -499,7 +538,8 @@ impl App {
         self.follow.busy()
     }
 
-    fn hud_info(&self, gpu: &Gpu) -> HudInfo {
+    /// What the HUD shows, for a render target of `target` texels.
+    fn hud_info(&self, target: (u32, u32)) -> HudInfo {
         let world = self.planets.get(&self.active).map(Planet::world);
         // In a match the readout's tile is the selection, which a tap can also clear.
         let picked = match &self.game {
@@ -513,7 +553,7 @@ impl App {
                 .and_then(|(w, t)| w.tile_line(t)),
             frequency: self.active,
             seed: world.map_or(0, |w| w.snapshot.seed),
-            target: gpu.target_extent(),
+            target,
             build: crate::BUILD,
             settings: self.settings,
             game: match &self.game {
@@ -527,10 +567,8 @@ impl App {
         if self.egui.is_some() {
             return;
         }
-        let ctx = egui::Context::default();
-        cl_ui::theme::apply(&ctx);
         let mut state = egui_winit::State::new(
-            ctx.clone(),
+            self.ui.clone(),
             egui::ViewportId::ROOT,
             window,
             Some(window.scale_factor() as f32),
@@ -546,11 +584,7 @@ impl App {
             gpu.surface_format(),
             egui_wgpu::RendererOptions::default(),
         );
-        self.egui = Some(EguiLayer {
-            ctx,
-            state,
-            renderer,
-        });
+        self.egui = Some(EguiLayer { state, renderer });
     }
 
     /// Physical pixels to the logical (CSS) pixels the prototype measures drags in.
@@ -565,9 +599,7 @@ impl App {
     /// with no hover before it, and a quick click can arrive before the frame that would have seen
     /// the pointer move.
     fn over_hud(&self, at: (f32, f32)) -> bool {
-        self.egui
-            .as_ref()
-            .is_some_and(|e| cl_ui::covers(&e.ctx, egui::pos2(at.0, at.1)))
+        cl_ui::covers(&self.ui, egui::pos2(at.0, at.1))
     }
 
     fn pointer_pressed(&mut self, id: u64, at: (f32, f32)) {
@@ -596,6 +628,112 @@ impl App {
             self.trackball.drag(dx, dy);
         }
     }
+
+    /// The app's side of a pointer event — a cursor move or exit, a mouse button, a touch — which
+    /// egui-winit has already queued for the frame's UI pass.
+    ///
+    /// Whether the event is the HUD's is decided here, as it arrives, and not by egui-winit: its
+    /// answer comes from egui's pointer as of the last pass, and several events can come between
+    /// two passes. A touch lands with no hover before it, a quick click can come before the frame
+    /// that would have seen the pointer move, and a release can come in the same frame as the next
+    /// press, so that answer can be stale either way: a tap on a button would also edit the tile
+    /// under it, and a tap on the planet just after a click on a panel would be lost. A press or a
+    /// release is the HUD's when it lands on a panel as laid out last frame, which is also what
+    /// egui hit-tests it against, or while egui holds the pointer (a slider drag) until its
+    /// release. The cursor is followed whoever takes a move, so a press is routed by where it is
+    /// now.
+    ///
+    /// A press the HUD takes reaches only egui, which acts on it in the next UI pass together with
+    /// its release, even when both came within one frame.
+    fn pointer_event(&mut self, event: &WindowEvent) {
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = self.to_logical(position.x, position.y);
+                self.cursor_in = true;
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor_in = false;
+                self.hover_stale = true;
+                return;
+            }
+            _ => {}
+        }
+        let at = match event {
+            WindowEvent::MouseInput { .. } => Some(self.cursor),
+            WindowEvent::Touch(touch) if touch.phase != TouchPhase::Moved => {
+                Some(self.to_logical(touch.location.x, touch.location.y))
+            }
+            _ => None,
+        };
+        let held = self.ui_holds_pointer;
+        let released = match event {
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => Some(MOUSE),
+            WindowEvent::Touch(touch)
+                if matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled) =>
+            {
+                Some(touch.id)
+            }
+            _ => None,
+        };
+        if released.is_some() {
+            self.ui_holds_pointer = false;
+        }
+        let consumed = held || at.is_some_and(|at| self.over_hud(at));
+        if consumed {
+            if matches!(
+                event,
+                WindowEvent::MouseInput { .. } | WindowEvent::Touch(_)
+            ) {
+                self.hud_input = true;
+            }
+            // A gesture that began on the planet still ends when its pointer lifts over a panel;
+            // only the tap it might have been is egui's.
+            if let Some(id) = released {
+                self.input.release(id);
+            }
+            return;
+        }
+        match *event {
+            WindowEvent::CursorMoved { .. } => {
+                self.hover_stale = true;
+                self.pointer_moved(MOUSE, self.cursor);
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => match state {
+                ElementState::Pressed => self.pointer_pressed(MOUSE, self.cursor),
+                ElementState::Released => {
+                    let tap = self.input.release(MOUSE);
+                    self.queue_tap(tap);
+                    self.hover_stale = true;
+                }
+            },
+            WindowEvent::Touch(touch) => {
+                let at = self.to_logical(touch.location.x, touch.location.y);
+                let id = touch.id;
+                match touch.phase {
+                    TouchPhase::Started => self.pointer_pressed(id, at),
+                    TouchPhase::Moved => self.pointer_moved(id, at),
+                    TouchPhase::Ended => {
+                        let tap = self.input.release(id);
+                        self.queue_tap(tap);
+                    }
+                    // A cancelled touch is never a tap (`pointercancel`).
+                    TouchPhase::Cancelled => {
+                        self.input.release(id);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Builds the renderer, the shared textures and the opening world, once the GPU exists.
     fn ensure_scene(&mut self, gpu: &Gpu) {
         if self.renderer.is_some() {
@@ -881,14 +1019,21 @@ impl App {
     /// Held while the camera still follows an opponent's moves, so the human's turn never starts
     /// mid-glide (R-TURN-04), and inert while the match is paused (a menu or a replay on screen).
     fn act(&mut self, gpu: &Gpu, action: GameAction) {
-        if self.follow.busy() || self.paused() {
-            return;
+        if let Some(events) = self.play(action) {
+            self.played(gpu, &events);
         }
-        match self.game.as_mut().and_then(|g| g.act(action)) {
-            Some(Played::Command(_, events)) => self.played(gpu, &events),
-            // An undo has no events; the snapshots' difference is what it changed.
-            Some(Played::Undo(_)) => self.played(gpu, &[]),
-            None => {}
+    }
+
+    /// The match's side of [`App::act`]: the events of what `action` played, or `None` when it
+    /// was held, inert or refused. An undo has no events; the snapshots' difference is what it
+    /// changed.
+    fn play(&mut self, action: GameAction) -> Option<Vec<Event>> {
+        if self.follow.busy() || self.paused() {
+            return None;
+        }
+        match self.game.as_mut()?.act(action)? {
+            Played::Command(_, events) => Some(events),
+            Played::Undo(_) => Some(Vec::new()),
         }
     }
 
@@ -1054,9 +1199,9 @@ impl App {
 
     /// Carries out a replay control. PASTE needs the platform's clipboard, which egui-winit holds
     /// natively; everything else is the viewer's.
-    fn replay_action(&mut self, action: cl_ui::ReplayAction) {
+    fn replay_action(&mut self, action: ReplayAction) {
         match action {
-            cl_ui::ReplayAction::Paste => {
+            ReplayAction::Paste => {
                 if let Some(egui) = self.egui.as_mut() {
                     crate::platform::read_clipboard(&mut egui.state, &self.viewer.clipboard_slot());
                 }
@@ -1141,6 +1286,59 @@ impl App {
         }
     }
 
+    /// Runs the frame's UI on `raw_input`: the HUD, the replay window and the victory screen over
+    /// a match or the sandbox, and the menu unless the victory screen is up. Returns egui's output
+    /// and what every pass asked for ([`UiOutcome`]). The press and release of a click that came
+    /// within one frame both arrive here, in order, and egui reports the click in this one pass.
+    fn ui_pass(
+        &mut self,
+        raw_input: egui::RawInput,
+        info: &HudInfo,
+        replay_info: Option<&ReplayInfo>,
+    ) -> (egui::FullOutput, UiOutcome) {
+        let (hud, menu) = (&mut self.hud, &mut self.menu);
+        let victory = self.victory.as_ref();
+        let mut outcome = UiOutcome::default();
+        let output = self.ui.run_ui(raw_input, |ctx| {
+            if menu.screen() == Screen::Game {
+                outcome.actions.extend(hud.ui(ctx, info));
+                outcome.replay.extend(hud.replay_ui(ctx, replay_info));
+                outcome
+                    .victory
+                    .extend(victory.and_then(|v| cl_ui::victory_ui(ctx, &v.info)));
+            }
+            // The victory screen is left only by its own buttons: its scrim covers the MENU
+            // button, and Escape must not hide it either.
+            if victory.is_none() {
+                match menu.ui(ctx, info.settings.pixel_scale) {
+                    MenuAction::None => {}
+                    action => outcome.menu.push(action),
+                }
+            }
+        });
+        // The presses and releases the HUD took have now been seen by egui, and whether it holds
+        // the pointer is known again.
+        self.hud_input = false;
+        self.ui_holds_pointer = self.ui.egui_is_using_pointer();
+        (output, outcome)
+    }
+
+    /// Carries out what the frame's UI asked for, in the order the panels were drawn.
+    fn apply_outcome(&mut self, gpu: &mut Gpu, outcome: UiOutcome) {
+        self.apply_actions(gpu, outcome.actions);
+        for action in outcome.replay {
+            self.replay_action(action);
+        }
+        for action in outcome.victory {
+            if let Some(choice) = self.apply_victory_action(action) {
+                self.start_level(gpu, &choice);
+            }
+        }
+        for action in outcome.menu {
+            self.apply_menu(gpu, action);
+        }
+    }
+
     fn redraw(&mut self) {
         let Some(window) = self.window.clone() else {
             return;
@@ -1186,7 +1384,7 @@ impl App {
         self.step_opponents(gpu);
         let over_ui = self.over_hud(self.cursor);
         self.update_hover(gpu, over_ui);
-        let info = self.hud_info(gpu);
+        let info = self.hud_info(gpu.target_extent());
 
         if self.input.dragging {
             // A finger or button on the planet takes it back from the follow, where it is.
@@ -1320,26 +1518,8 @@ impl App {
                 .retain(|e| !matches!(e, egui::Event::Paste(_)));
         }
         self.deliver_pasted(&mut raw_input);
+        let (output, outcome) = self.ui_pass(raw_input, &info, replay_info.as_ref());
         let egui = self.egui.as_mut().expect("created above");
-        let (hud, menu) = (&mut self.hud, &mut self.menu);
-        let victory = self.victory.as_ref();
-        let mut actions = Vec::new();
-        let mut menu_action = MenuAction::None;
-        let mut replay_action = None;
-        let mut victory_action = None;
-        let output = egui.ctx.run_ui(raw_input, |ctx| {
-            if menu.screen() == Screen::Game {
-                actions = hud.ui(ctx, &info);
-                replay_action = hud.replay_ui(ctx, replay_info.as_ref());
-                victory_action = victory.and_then(|v| cl_ui::victory_ui(ctx, &v.info));
-            }
-            // The victory screen is left only by its own buttons: its scrim covers the MENU
-            // button, and Escape must not hide it either.
-            if victory.is_none() {
-                menu_action = menu.ui(ctx, info.settings.pixel_scale);
-            }
-        });
-        self.hud_input = false;
         for command in &output.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command {
                 crate::platform::write_clipboard(text, &self.viewer.clipboard_slot());
@@ -1347,7 +1527,7 @@ impl App {
         }
         egui.state
             .handle_platform_output(&window, output.platform_output);
-        let clipped = egui.ctx.tessellate(output.shapes, output.pixels_per_point);
+        let clipped = self.ui.tessellate(output.shapes, output.pixels_per_point);
         let (w, h) = gpu.surface_size();
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [w, h],
@@ -1395,14 +1575,7 @@ impl App {
         gpu.queue.submit(extra);
         frame.finish();
 
-        self.apply_actions(gpu, actions);
-        if let Some(action) = replay_action {
-            self.replay_action(action);
-        }
-        if let Some(choice) = victory_action.and_then(|a| self.apply_victory_action(a)) {
-            self.start_level(gpu, &choice);
-        }
-        self.apply_menu(gpu, menu_action);
+        self.apply_outcome(gpu, outcome);
         // CONTINUE (or Escape) on the title screen opened the game: the saved match goes on
         // screen, as a started one does.
         if self.menu.screen() == Screen::Game
@@ -1416,11 +1589,7 @@ impl App {
         // world is on screen, so the slider never waits on a size it has not seen. Like the
         // prototype's `requestIdleCallback`, only while nothing is being dragged: a build takes a
         // frame's worth of time and more at the larger sizes.
-        let busy = self.input.dragging
-            || self
-                .egui
-                .as_ref()
-                .is_some_and(|e| e.ctx.egui_is_using_pointer());
+        let busy = self.input.dragging || self.ui.egui_is_using_pointer();
         if !busy {
             self.warm_one(gpu);
         }
@@ -1556,10 +1725,7 @@ impl ApplicationHandler for App {
                         key.physical_key,
                         self.modifiers,
                     )
-                    && self
-                        .egui
-                        .as_ref()
-                        .is_some_and(|e| e.ctx.egui_wants_keyboard_input()) =>
+                    && self.ui.egui_wants_keyboard_input() =>
             {
                 if let Some(egui) = self.egui.as_mut() {
                     crate::platform::read_clipboard(&mut egui.state, &self.shortcut_paste);
@@ -1567,65 +1733,25 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+        let mut egui_consumed = false;
         if let (Some(window), Some(egui)) = (self.window.as_ref(), self.egui.as_mut()) {
+            // egui-winit queues the event for the frame's UI pass whatever the app does with it.
             let response = egui.state.on_window_event(window, &event);
             // egui asks for a repaint after every event, `RedrawRequested` included, so honouring
             // it while paused would keep the loop going by itself.
             if response.repaint && self.pacer.running() {
                 window.request_redraw();
             }
-            // Whether a press or a release is the HUD's is decided here, by where it lands, and not
-            // by egui-winit: its answer comes from egui's pointer as of the last pass. A touch lands
-            // with no hover before it, and a quick click can come before the frame that would have
-            // seen the pointer move, so that answer can be stale either way: a tap on a button
-            // would also edit the tile under it, and a tap on the planet just after a click on a
-            // panel would be lost. A pointer egui is still using (a slider drag) stays egui's.
-            let at = match &event {
-                WindowEvent::MouseInput { .. } => Some(self.cursor),
-                WindowEvent::Touch(touch) if touch.phase != winit::event::TouchPhase::Moved => {
-                    Some(self.to_logical(touch.location.x, touch.location.y))
-                }
-                _ => None,
-            };
-            let consumed = match at {
-                Some(at) => {
-                    self.over_hud(at)
-                        || self
-                            .egui
-                            .as_ref()
-                            .is_some_and(|e| e.ctx.egui_is_using_pointer())
-                }
-                None => response.consumed,
-            };
-            if consumed {
-                if matches!(
-                    event,
-                    WindowEvent::MouseInput { .. } | WindowEvent::Touch(_)
-                ) {
-                    self.hud_input = true;
-                }
-                // A gesture that began on the planet still ends when its pointer lifts over a
-                // panel; only the tap it might have been is egui's.
-                match &event {
-                    WindowEvent::MouseInput {
-                        state: ElementState::Released,
-                        button: winit::event::MouseButton::Left,
-                        ..
-                    } => {
-                        self.input.release(MOUSE);
-                    }
-                    WindowEvent::Touch(touch)
-                        if matches!(
-                            touch.phase,
-                            winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled
-                        ) =>
-                    {
-                        self.input.release(touch.id);
-                    }
-                    _ => {}
-                }
-                return;
-            }
+            egui_consumed = response.consumed;
+        }
+        // The pointer is routed by the app itself (`pointer_event`); egui-winit's verdict on it
+        // is as of the last pass.
+        if is_pointer_event(&event) {
+            self.pointer_event(&event);
+            return;
+        }
+        if egui_consumed {
+            return;
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -1644,28 +1770,6 @@ impl ApplicationHandler for App {
                     gpu.resize(size.width, size.height, scale_factor);
                 }
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                let logical = self.to_logical(position.x, position.y);
-                self.cursor_in = true;
-                self.hover_stale = true;
-                self.pointer_moved(MOUSE, logical);
-            }
-            WindowEvent::CursorLeft { .. } => {
-                self.cursor_in = false;
-                self.hover_stale = true;
-            }
-            WindowEvent::MouseInput { state, button, .. } => {
-                if button == winit::event::MouseButton::Left {
-                    match state {
-                        ElementState::Pressed => self.pointer_pressed(MOUSE, self.cursor),
-                        ElementState::Released => {
-                            let tap = self.input.release(MOUSE);
-                            self.queue_tap(tap);
-                            self.hover_stale = true;
-                        }
-                    }
-                }
-            }
             WindowEvent::MouseWheel { delta, .. } => {
                 // Only the sign counts, as in the prototype, and winit's positive y is a scroll
                 // away from the user where the DOM's is toward it.
@@ -1674,22 +1778,6 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32,
                 };
                 self.camera.wheel(-y);
-            }
-            WindowEvent::Touch(touch) => {
-                let at = self.to_logical(touch.location.x, touch.location.y);
-                let id = touch.id;
-                match touch.phase {
-                    winit::event::TouchPhase::Started => self.pointer_pressed(id, at),
-                    winit::event::TouchPhase::Moved => self.pointer_moved(id, at),
-                    winit::event::TouchPhase::Ended => {
-                        let tap = self.input.release(id);
-                        self.queue_tap(tap);
-                    }
-                    // A cancelled touch is never a tap (`pointercancel`).
-                    winit::event::TouchPhase::Cancelled => {
-                        self.input.release(id);
-                    }
-                }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } => {
@@ -1716,6 +1804,523 @@ impl ApplicationHandler for App {
 #[allow(clippy::pedantic)]
 mod tests {
     use super::*;
+    use egui::{Pos2, Role, pos2};
+    use winit::dpi::PhysicalPosition;
+    use winit::event::{DeviceId, Touch};
+
+    /// The window the input tests lay the UI out in, in logical pixels at a scale factor of 1.
+    const SCREEN: egui::Rect = egui::Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0));
+    /// The render target behind it, in texels, at the default pixel scale of 3.
+    const TARGET: (u32, u32) = (427, 267);
+
+    /// The app as `window_event` and `redraw` feed it, without a window or a GPU: every winit event
+    /// goes to egui as egui-winit queues it for the frame (a mouse at a scale factor of 1) and then
+    /// to [`App::pointer_event`], and [`Driver::frame`] runs the frame's UI pass on what was queued.
+    struct Driver {
+        app: App,
+        /// What egui-winit has queued for the next pass.
+        queued: Vec<egui::Event>,
+        /// egui-winit's idea of where the mouse is.
+        mouse: Option<Pos2>,
+        /// How many passes egui ran in the last frame.
+        passes: usize,
+    }
+
+    impl Driver {
+        /// A freshly opened app on its main menu, laid out once.
+        fn new() -> Self {
+            Self::with_storage(MemoryStorage::default())
+        }
+
+        /// A freshly opened app on its main menu, keeping its match in `storage`, laid out once.
+        fn with_storage(storage: MemoryStorage) -> Self {
+            let mut driver = Self {
+                app: App::new(WindowAttributes::default(), Box::new(storage)),
+                queued: Vec::new(),
+                mouse: None,
+                passes: 0,
+            };
+            driver.frame();
+            driver
+        }
+
+        /// One window event, as `window_event` hands it on.
+        fn send(&mut self, event: WindowEvent) {
+            match &event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    let at = pos2(position.x as f32, position.y as f32);
+                    self.mouse = Some(at);
+                    self.queued.push(egui::Event::PointerMoved(at));
+                }
+                WindowEvent::MouseInput { state, .. } => {
+                    let pos = self.mouse.expect("the mouse moved onto the window first");
+                    self.queued.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: *state == ElementState::Pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                WindowEvent::Touch(touch) => {
+                    // egui-winit turns the first finger into the mouse pointer as well.
+                    let pos = pos2(touch.location.x as f32, touch.location.y as f32);
+                    self.queued.push(egui::Event::PointerMoved(pos));
+                    match touch.phase {
+                        TouchPhase::Started | TouchPhase::Ended => {
+                            self.queued.push(egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: touch.phase == TouchPhase::Started,
+                                modifiers: egui::Modifiers::NONE,
+                            });
+                        }
+                        TouchPhase::Moved | TouchPhase::Cancelled => {}
+                    }
+                    if matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                        self.queued.push(egui::Event::PointerGone);
+                    }
+                }
+                _ => panic!("not a pointer event: {event:?}"),
+            }
+            self.app.pointer_event(&event);
+        }
+
+        fn mouse_to(&mut self, at: Pos2) {
+            self.send(WindowEvent::CursorMoved {
+                device_id: DeviceId::dummy(),
+                position: PhysicalPosition::new(f64::from(at.x), f64::from(at.y)),
+            });
+        }
+
+        fn button(&mut self, state: ElementState) {
+            self.send(WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state,
+                button: MouseButton::Left,
+            });
+        }
+
+        fn touch(&mut self, phase: TouchPhase, at: Pos2) {
+            self.send(WindowEvent::Touch(Touch {
+                device_id: DeviceId::dummy(),
+                phase,
+                location: PhysicalPosition::new(f64::from(at.x), f64::from(at.y)),
+                force: None,
+                id: 0,
+            }));
+        }
+
+        /// A mouse click on `at`: the move there, the press and the release all before the next
+        /// frame, as a quick click on a slow frame arrives. Then that frame's UI pass.
+        fn click(&mut self, at: Pos2) -> UiOutcome {
+            self.mouse_to(at);
+            self.button(ElementState::Pressed);
+            self.button(ElementState::Released);
+            self.frame()
+        }
+
+        /// A tap on `at` started and ended before the next frame, then that frame's UI pass.
+        fn tap(&mut self, at: Pos2) -> UiOutcome {
+            self.touch(TouchPhase::Started, at);
+            self.touch(TouchPhase::Ended, at);
+            self.frame()
+        }
+
+        /// One frame's UI pass on what was queued since the last, as `redraw` runs it.
+        fn frame(&mut self) -> UiOutcome {
+            let raw = egui::RawInput {
+                screen_rect: Some(SCREEN),
+                events: std::mem::take(&mut self.queued),
+                ..egui::RawInput::default()
+            };
+            let info = self.app.hud_info(TARGET);
+            let replay = self.app.viewer.info();
+            let (mut output, outcome) = self.app.ui_pass(raw, &info, replay.as_ref());
+            self.passes = output.platform_output.num_completed_passes;
+            // No renderer takes the font atlas here.
+            output.textures_delta.clear();
+            outcome
+        }
+
+        /// The middle of the button labelled `label` as the last frame laid it out, which is what
+        /// a click is hit-tested against.
+        fn find(&self, label: &str) -> Pos2 {
+            self.find_where(|l| l == label).unwrap_or_else(|| {
+                panic!(
+                    "no button {label:?} on screen (egui records button labels only with \
+                         debug assertions on)"
+                )
+            })
+        }
+
+        fn find_where(&self, matches: impl Fn(&str) -> bool) -> Option<Pos2> {
+            self.app.ui.viewport(|vp| {
+                let widgets = &vp.prev_pass.widgets;
+                widgets
+                    .layers()
+                    .flat_map(|(_, rects)| rects)
+                    .find(|w| {
+                        widgets.info(w.id).is_some_and(|info| {
+                            info.role == Role::Button && info.label.as_deref().is_some_and(&matches)
+                        })
+                    })
+                    .map(|w| w.interact_rect.center())
+            })
+        }
+
+        /// Starts Quiet Shore as `App::start_level` does, less the planet, which needs the GPU,
+        /// and lays the match's HUD out.
+        fn start_quiet_shore(&mut self) {
+            let session = start_match(&self.app.campaign, &LevelChoice::Campaign(0)).unwrap();
+            assert_eq!(session.level().name.as_deref(), Some("Quiet_Shore"));
+            self.app.game = Some(Game::new(session));
+            self.app.menu.started();
+            self.settle();
+        }
+
+        /// Two frames: enough for a panel shown for the first time, which egui sizes in an invisible
+        /// pass that takes no clicks before it draws it.
+        fn settle(&mut self) {
+            self.frame();
+            self.frame();
+        }
+
+        /// The faction on turn and the turn counter of the match.
+        fn turn(&self) -> (cl_model::Faction, u32) {
+            let view = self.app.game.as_ref().expect("a match").view();
+            (view.faction, view.turn)
+        }
+    }
+
+    /// egui records the names of buttons only while it shows its interactive-widget overlay, and
+    /// only in a build with debug assertions, as the test profile is; [`Driver::find`] reads them.
+    fn label_buttons(driver: &mut Driver) {
+        driver
+            .app
+            .ui
+            .global_style_mut(|s| s.debug.show_interactive_widgets = true);
+        driver.frame();
+    }
+
+    fn driver() -> Driver {
+        let mut driver = Driver::new();
+        label_buttons(&mut driver);
+        driver
+    }
+
+    #[test]
+    fn a_click_within_one_frame_starts_a_campaign_level_from_the_main_menu() {
+        let mut d = driver();
+        assert!(d.app.game.is_none());
+        let campaign = d.find("CAMPAIGN");
+        assert_eq!(d.click(campaign), UiOutcome::default());
+        assert_eq!(d.app.menu.screen(), Screen::LevelSelect);
+        d.settle();
+        let quiet_shore = d
+            .find_where(|l| l.contains("Quiet Shore"))
+            .expect("the campaign lists Quiet Shore");
+        let outcome = d.click(quiet_shore);
+        assert_eq!(
+            outcome.menu,
+            [MenuAction::Start(LevelChoice::Campaign(0))],
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_click_within_one_frame_on_continue_resumes_the_match() {
+        let mut d = driver();
+        d.start_quiet_shore();
+        assert!(!d.app.paused());
+        let menu = d.find("MENU");
+        assert_eq!(d.click(menu), UiOutcome::default());
+        assert_eq!(d.app.menu.screen(), Screen::MainMenu);
+        assert!(d.app.paused(), "the menu holds the match");
+        // The menu is on screen from the next frame: the first moment it can be clicked.
+        d.frame();
+        let resume = d.find("CONTINUE");
+        assert_eq!(d.click(resume), UiOutcome::default());
+        assert_eq!(d.app.menu.screen(), Screen::Game);
+        assert!(!d.app.paused(), "the match runs again");
+    }
+
+    #[test]
+    fn a_click_within_one_frame_on_continue_resumes_a_saved_match() {
+        // No match is installed: CONTINUE on the title screen offers the saved one, which the
+        // frame puts on screen once the menu has closed (`redraw`, which needs the GPU).
+        let saved = tiny().recording().to_string();
+        let mut storage = MemoryStorage::default();
+        storage.store(MATCH_SLOT, &saved).unwrap();
+        let mut d = Driver::with_storage(storage);
+        label_buttons(&mut d);
+        assert!(d.app.game.is_none());
+        assert!(d.app.resumable.is_some());
+        let resume = d.find("CONTINUE");
+        assert_eq!(d.click(resume), UiOutcome::default());
+        assert_eq!(d.app.menu.screen(), Screen::Game, "the menu closed");
+        assert!(
+            d.app.resumable.is_some(),
+            "the saved match goes on screen next"
+        );
+    }
+
+    #[test]
+    fn a_click_within_one_frame_starts_a_level_over_a_match() {
+        let mut d = driver();
+        d.start_quiet_shore();
+        let menu = d.find("MENU");
+        d.click(menu);
+        d.frame();
+        let campaign = d.find("CAMPAIGN");
+        d.click(campaign);
+        assert_eq!(d.app.menu.screen(), Screen::LevelSelect);
+        d.settle();
+        let second = d
+            .find_where(|l| l.contains("Green Hills"))
+            .expect("the campaign lists Green Hills");
+        let outcome = d.click(second);
+        assert_eq!(
+            outcome.menu,
+            [MenuAction::Start(LevelChoice::Campaign(1))],
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_click_within_one_frame_on_end_turn_passes_the_turn() {
+        let mut d = driver();
+        d.start_quiet_shore();
+        let (faction, turn) = d.turn();
+        let end_turn = d.find(GameAction::EndTurn.label());
+        let outcome = d.click(end_turn);
+        assert_eq!(
+            outcome.actions,
+            [HudAction::Game(GameAction::EndTurn)],
+            "{outcome:?}"
+        );
+        assert!(
+            d.app.taps.is_empty(),
+            "the tile under the button is not tapped"
+        );
+        // `apply_actions` hands it to `act`, which brings the planet up to date after `play`.
+        assert!(d.app.play(GameAction::EndTurn).is_some());
+        assert_ne!(d.turn(), (faction, turn), "the turn passed");
+    }
+
+    #[test]
+    fn a_tap_within_one_frame_on_end_turn_passes_the_turn() {
+        let mut d = driver();
+        d.start_quiet_shore();
+        let end_turn = d.find(GameAction::EndTurn.label());
+        let outcome = d.tap(end_turn);
+        assert_eq!(
+            outcome.actions,
+            [HudAction::Game(GameAction::EndTurn)],
+            "{outcome:?}"
+        );
+        assert!(
+            d.app.taps.is_empty(),
+            "the tile under the button is not tapped"
+        );
+    }
+
+    #[test]
+    fn a_click_within_one_frame_leaves_the_victory_screen() {
+        for (label, action) in [
+            ("New match", VictoryAction::NewMatch),
+            ("Replay", VictoryAction::Replay),
+        ] {
+            let mut d = driver();
+            d.start_quiet_shore();
+            d.app.show_scripted_victory();
+            d.settle();
+            let button = d.find(label);
+            let outcome = d.click(button);
+            assert_eq!(outcome.victory, [action], "{label}: {outcome:?}");
+            assert!(
+                outcome.menu.is_empty() && outcome.actions.is_empty(),
+                "{label}"
+            );
+            assert_eq!(d.app.apply_victory_action(action), None, "{label}");
+            assert!(d.app.victory.is_none(), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_click_within_one_frame_on_next_level_or_retry_names_the_level_to_start() {
+        use crate::test_levels::{LOSABLE, WINNABLE, campaign_of, decided};
+        for (played, label, action, choice) in [
+            (
+                WINNABLE,
+                "Next level",
+                VictoryAction::NextLevel,
+                LevelChoice::Campaign(1),
+            ),
+            (
+                LOSABLE,
+                "Retry",
+                VictoryAction::Retry,
+                LevelChoice::Campaign(1),
+            ),
+        ] {
+            let mut d = driver();
+            d.app.campaign = campaign_of(&[WINNABLE, LOSABLE]);
+            d.app.game = Some(Game::new(decided(played)));
+            d.app.menu.started();
+            d.app.show_match_victory();
+            d.settle();
+            let button = d.find(label);
+            let outcome = d.click(button);
+            assert_eq!(outcome.victory, [action], "{label}: {outcome:?}");
+            assert_eq!(d.app.apply_victory_action(action), Some(choice), "{label}");
+            assert!(d.app.victory.is_none(), "{label}");
+        }
+    }
+
+    /// Has egui run the next frame twice, as it does when a pass lays out something it must
+    /// measure first (a grid shown for the first time, a window sizing itself).
+    struct RunNextFrameTwice(Arc<std::sync::atomic::AtomicBool>);
+
+    impl egui::Plugin for RunNextFrameTwice {
+        fn debug_name(&self) -> &'static str {
+            "run next frame twice"
+        }
+
+        fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+            if self.0.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                ui.ctx().request_discard("measured something new");
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_in_a_frame_egui_runs_twice_still_acts() {
+        // Only the first pass sees the frame's input, so only it reports the click.
+        let twice = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut d = driver();
+        d.app.ui.add_plugin(RunNextFrameTwice(Arc::clone(&twice)));
+        d.start_quiet_shore();
+        let end_turn = d.find(GameAction::EndTurn.label());
+        twice.store(true, std::sync::atomic::Ordering::Relaxed);
+        let outcome = d.click(end_turn);
+        assert_eq!(d.passes, 2, "the frame ran twice");
+        assert_eq!(
+            outcome.actions,
+            [HudAction::Game(GameAction::EndTurn)],
+            "{outcome:?}"
+        );
+
+        let menu = d.find("MENU");
+        d.click(menu);
+        d.frame();
+        let campaign = d.find("CAMPAIGN");
+        d.click(campaign);
+        d.settle();
+        let quiet_shore = d.find_where(|l| l.contains("Quiet Shore")).unwrap();
+        twice.store(true, std::sync::atomic::Ordering::Relaxed);
+        let outcome = d.click(quiet_shore);
+        assert_eq!(d.passes, 2, "the frame ran twice");
+        assert_eq!(
+            outcome.menu,
+            [MenuAction::Start(LevelChoice::Campaign(0))],
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_click_on_the_planet_with_no_ui_under_it_is_a_tap() {
+        let mut d = driver();
+        d.start_quiet_shore();
+        let planet = SCREEN.center();
+        assert!(!d.app.over_hud((planet.x, planet.y)), "no panel there");
+        assert_eq!(d.click(planet), UiOutcome::default());
+        assert_eq!(
+            d.app.taps,
+            [Tap {
+                at: (planet.x, planet.y),
+                after_hud: false
+            }]
+        );
+        d.app.taps.clear();
+        assert_eq!(d.tap(planet), UiOutcome::default());
+        assert_eq!(d.app.taps.len(), 1, "a finger taps as the mouse does");
+        // A press held on the planet over a frame is still the planet's: the move drags it.
+        d.app.taps.clear();
+        d.mouse_to(planet);
+        d.button(ElementState::Pressed);
+        d.frame();
+        assert!(!d.app.ui_holds_pointer, "egui holds nothing");
+        d.mouse_to(planet + egui::vec2(40.0, 0.0));
+        assert!(d.app.input.dragging);
+        assert!(d.app.input.moved >= 40.0, "the planet is dragged");
+        d.button(ElementState::Released);
+        assert!(d.app.taps.is_empty(), "a drag is no tap");
+    }
+
+    #[test]
+    fn a_tap_on_the_planet_right_after_a_held_button_is_released_is_not_lost() {
+        // egui holds the pointer from the pass that saw the press on END TURN. The release, the
+        // move to the planet and a click there all come before the next pass, so egui's own idea
+        // of the pointer is still the held button.
+        let mut d = driver();
+        d.start_quiet_shore();
+        let end_turn = d.find(GameAction::EndTurn.label());
+        d.mouse_to(end_turn);
+        d.button(ElementState::Pressed);
+        d.frame();
+        assert!(d.app.ui.egui_is_using_pointer(), "the button is held");
+        d.button(ElementState::Released);
+        let planet = SCREEN.center();
+        d.mouse_to(planet);
+        d.button(ElementState::Pressed);
+        d.button(ElementState::Released);
+        assert_eq!(d.app.cursor, (planet.x, planet.y));
+        let outcome = d.frame();
+        assert_eq!(outcome.actions, [HudAction::Game(GameAction::EndTurn)]);
+        assert_eq!(
+            d.app.taps,
+            [Tap {
+                at: (planet.x, planet.y),
+                after_hud: true
+            }],
+            "the tap waits for the END TURN it came after"
+        );
+    }
+
+    #[test]
+    fn a_drag_on_a_held_slider_stays_the_sliders_until_its_release() {
+        let mut d = driver();
+        d.app.menu.started();
+        d.app.hud.debug = true;
+        d.frame();
+        d.frame();
+        // The size slider, a press on it held while the pointer leaves for the planet.
+        let slider = d
+            .app
+            .ui
+            .viewport(|vp| {
+                vp.prev_pass
+                    .widgets
+                    .layers()
+                    .flat_map(|(_, rects)| rects)
+                    .find(|w| w.sense.senses_drag() && w.rect.width() > 2.0 * w.rect.height())
+                    .map(|w| w.interact_rect.center())
+            })
+            .expect("a slider on the debug panel");
+        d.mouse_to(slider);
+        d.button(ElementState::Pressed);
+        d.frame();
+        assert!(d.app.ui.egui_is_using_pointer());
+        d.mouse_to(SCREEN.center());
+        assert!(!d.app.input.dragging, "the planet is not dragged");
+        d.button(ElementState::Released);
+        assert!(d.app.taps.is_empty(), "the release is the slider's");
+        d.frame();
+        // Free again: the next click on the planet is a tap.
+        d.click(SCREEN.center());
+        assert_eq!(d.app.taps.len(), 1);
+    }
+
     use crate::save::{MATCH_SLOT, MemoryStorage};
 
     /// Red (human) and Yellow (passive AI) on 42 tiles.

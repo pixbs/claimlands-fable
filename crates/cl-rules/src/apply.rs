@@ -3,7 +3,7 @@
 //! recruit, upgrade) live in [`purchase`], which [`crate::legal_commands`] calls too, so the
 //! enumeration of legal commands and `apply` cannot disagree.
 
-use cl_model::{Board, Cover, TileId, UnitKind};
+use cl_model::{Board, Cover, Faction, TileId, UnitKind};
 
 use crate::command::{Command, Event, RuleError};
 use crate::constants::{
@@ -14,7 +14,7 @@ use crate::constants::{
 use crate::feeding::feed_towns;
 use crate::forest::grow_forests;
 use crate::movement::move_unit;
-use crate::state::{GameState, Treasury, Unit, territories};
+use crate::state::{GameState, Treasury, Unit, flood, territories};
 use crate::upkeep::pay_upkeep;
 use crate::victory::check_victory;
 
@@ -44,7 +44,12 @@ fn checked_buy(
     at: TileId,
     request: Request,
 ) -> Result<Vec<Event>, RuleError> {
-    let order = purchase(state, &TerritoryIndex::new(state, board), at, request)?;
+    let order = purchase(
+        state,
+        || TerritorySummary::of(state, board, at),
+        at,
+        request,
+    )?;
     Ok(buy(state, order))
 }
 
@@ -60,9 +65,10 @@ pub(crate) fn check_tile(state: &GameState, id: TileId) -> Result<(), RuleError>
 
 /// What the purchase rules read about one territory, counted once per command (or once per
 /// enumeration) instead of once per tile.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TerritorySummary {
-    /// The capital that pays, if the territory has one.
+    /// The capital that pays, if the territory has one: its lowest-id capital, as
+    /// [`crate::territories`] reports it.
     pub(crate) capital: Option<TileId>,
     /// Towns in the territory (R-BLD-01).
     towns: i64,
@@ -76,39 +82,115 @@ pub(crate) struct TerritorySummary {
     knights: i64,
 }
 
-/// Every territory of the board, summarised, and which one each tile belongs to. Built in one
-/// pass over [`territories`], so asking about every tile of the board stays linear.
+impl TerritorySummary {
+    /// Counts the territory holding `start`, an owned tile not yet marked in `seen`, marking
+    /// its tiles in `seen` and handing each to `visit`. Neither collects nor sorts the tiles: a
+    /// purchase reads only these counts.
+    fn flood(
+        state: &GameState,
+        board: &dyn Board,
+        start: TileId,
+        seen: &mut [bool],
+        mut visit: impl FnMut(TileId),
+    ) -> Self {
+        let mut summary = Self {
+            capital: None,
+            towns: 0,
+            fields: 0,
+            units: 0,
+            veterans: 0,
+            knights: 0,
+        };
+        flood(state, board, start, seen, |id| {
+            visit(id);
+            let tile = state.tile(id);
+            match tile.cover {
+                Cover::Town => summary.towns += 1,
+                Cover::Field => summary.fields += 1,
+                Cover::Capital if summary.capital.is_none_or(|c| id < c) => {
+                    summary.capital = Some(id);
+                }
+                Cover::Capital | Cover::None | Cover::Forest => {}
+            }
+            if let Some(unit) = tile.unit {
+                summary.units += 1;
+                if unit.kind != UnitKind::Pawn {
+                    summary.veterans += 1;
+                }
+                if unit.kind == UnitKind::Knight {
+                    summary.knights += 1;
+                }
+            }
+        });
+        summary
+    }
+
+    /// The summary of `territory`, counted from its tile list: what the index summarised before
+    /// #149, kept for the oracle of `crate::reference`.
+    #[cfg(test)]
+    pub(crate) fn of_territory(state: &GameState, territory: &crate::Territory) -> Self {
+        let count = |n: usize| i64::try_from(n).expect("tile counts fit in i64");
+        Self {
+            capital: territory.capital,
+            towns: count(territory.count_cover(state, Cover::Town)),
+            fields: count(territory.count_cover(state, Cover::Field)),
+            units: count(territory.count_units(state, |_| true)),
+            veterans: count(territory.count_units(state, |k| k != UnitKind::Pawn)),
+            knights: count(territory.count_units(state, |k| k == UnitKind::Knight)),
+        }
+    }
+
+    /// The territory holding `at`, summarised; `None` for unowned tiles and ids beyond the
+    /// board. Floods that territory only, so one purchase costs its own territory, not the
+    /// board.
+    pub(crate) fn of(state: &GameState, board: &dyn Board, at: TileId) -> Option<Self> {
+        state.tiles.get(at.index())?.owner?;
+        let mut seen = vec![false; state.tiles.len()];
+        Some(Self::flood(state, board, at, &mut seen, |_| {}))
+    }
+}
+
+/// Marks a tile outside every territory of a [`TerritoryIndex`].
+const NO_TERRITORY: u32 = u32::MAX;
+
+/// The territories of one faction, summarised, and which one each of its tiles belongs to.
+/// Built in one pass over that faction's tiles, so asking about every tile of the board stays
+/// linear and the other factions' land costs nothing.
 #[derive(Debug, Clone)]
 pub(crate) struct TerritoryIndex {
-    of: Vec<Option<usize>>,
+    /// Per tile id: the position of its territory in `summaries`, or [`NO_TERRITORY`].
+    of: Vec<u32>,
     summaries: Vec<TerritorySummary>,
 }
 
 impl TerritoryIndex {
-    pub(crate) fn new(state: &GameState, board: &dyn Board) -> Self {
-        let mut of = vec![None; state.tiles.len()];
+    /// Every territory of `owner`.
+    pub(crate) fn new(state: &GameState, board: &dyn Board, owner: Faction) -> Self {
+        let n = state.tiles.len();
+        let mut seen = vec![false; n];
+        let mut of = vec![NO_TERRITORY; n];
         let mut summaries = Vec::new();
-        for (i, territory) in territories(state, board).into_iter().enumerate() {
-            for &id in &territory.tiles {
-                of[id.index()] = Some(i);
+        for start in state.ids() {
+            if seen[start.index()] || state.tile(start).owner != Some(owner) {
+                continue;
             }
-            let count = |n: usize| i64::try_from(n).expect("tile counts fit in i64");
-            summaries.push(TerritorySummary {
-                capital: territory.capital,
-                towns: count(territory.count_cover(state, Cover::Town)),
-                fields: count(territory.count_cover(state, Cover::Field)),
-                units: count(territory.count_units(state, |_| true)),
-                veterans: count(territory.count_units(state, |k| k != UnitKind::Pawn)),
-                knights: count(territory.count_units(state, |k| k == UnitKind::Knight)),
-            });
+            let i = u32::try_from(summaries.len()).expect("territories fit a u32");
+            summaries.push(TerritorySummary::flood(
+                state,
+                board,
+                start,
+                &mut seen,
+                |id| of[id.index()] = i,
+            ));
         }
         Self { of, summaries }
     }
 
-    /// The territory of an owned tile; `None` for unowned tiles and ids beyond the board.
-    pub(crate) fn get(&self, id: TileId) -> Option<&TerritorySummary> {
-        let i = (*self.of.get(id.index())?)?;
-        Some(&self.summaries[i])
+    /// The territory of a tile of the index's faction; `None` for other tiles and ids beyond
+    /// the board.
+    pub(crate) fn get(&self, id: TileId) -> Option<TerritorySummary> {
+        let &i = self.of.get(id.index())?;
+        (i != NO_TERRITORY).then(|| self.summaries[i as usize])
     }
 }
 
@@ -179,11 +261,12 @@ pub(crate) struct Purchase {
 }
 
 /// Checks a purchase on `at` for the current faction without touching the state; `apply`
-/// carries out exactly the purchases this accepts. `index` must describe `state`. The match
-/// being over is `apply`'s check, not this one's.
+/// carries out exactly the purchases this accepts. `territory` summarises the territory of `at`
+/// in `state` (`None` if the tile has none); it is asked only once `at` is known to be a land
+/// tile of the current faction. The match being over is `apply`'s check, not this one's.
 pub(crate) fn purchase(
     state: &GameState,
-    index: &TerritoryIndex,
+    territory: impl FnOnce() -> Option<TerritorySummary>,
     at: TileId,
     request: Request,
 ) -> Result<Purchase, RuleError> {
@@ -191,7 +274,7 @@ pub(crate) fn purchase(
     if state.tile(at).owner != Some(state.current) {
         return Err(RuleError::NotOwned(at));
     }
-    let territory = index.get(at).ok_or(RuleError::NotOwned(at))?;
+    let territory = territory().ok_or(RuleError::NotOwned(at))?;
     let capital = territory.capital.ok_or(RuleError::NoCapital(at))?;
     let (goods, cost) = match request {
         // R-BLD-01 / R-BLD-02: on an owned empty tile; each building of the kind already in the
@@ -256,7 +339,7 @@ pub(crate) fn purchase(
 
 /// Carries out a purchase that [`purchase`] accepted on this state: pays, then builds, recruits
 /// or upgrades. An upgraded unit has used its action.
-fn buy(state: &mut GameState, order: Purchase) -> Vec<Event> {
+pub(crate) fn buy(state: &mut GameState, order: Purchase) -> Vec<Event> {
     let Purchase {
         at,
         goods,

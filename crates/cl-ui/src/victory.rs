@@ -174,6 +174,8 @@ fn swatched(ui: &mut Ui, rgb: [u8; 3], text: &str, size: f32, color: Color32) {
 /// sees the same height.
 fn touch_button(ui: &mut Ui, text: &str, width: f32) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(width, TOUCH), Sense::click());
+    // Named as a button for assistive technology, as egui's own buttons are.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     let (line, ink) = if response.is_pointer_button_down_on() {
         (theme::GOLD, theme::GOLD)
     } else if response.hovered() {
