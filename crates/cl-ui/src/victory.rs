@@ -3,7 +3,7 @@
 //! everything here is presentation.
 
 use cl_model::Faction;
-use egui::{Align, Align2, Color32, Id, Layout, Margin, Order, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Align, Align2, Color32, Layout, Margin, Order, RichText, Sense, Stroke, Ui, vec2};
 
 use crate::{BODY_PX, EDGE, hud_area, label, panel, theme};
 
@@ -175,7 +175,7 @@ pub fn victory_ui(ctx: &egui::Context, info: &VictoryInfo) -> Option<VictoryActi
     let inner_w = (panel_width(screen.width()) - frame).max(0.0);
     let inner_h = (screen.height() - 2.0 * EDGE - frame).max(0.0);
     let mut picked = None;
-    let scrim = hud_area(Id::unique("victory-scrim"))
+    let scrim = hud_area("victory-scrim")
         .order(Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
@@ -191,7 +191,7 @@ pub fn victory_ui(ctx: &egui::Context, info: &VictoryInfo) -> Option<VictoryActi
                 ),
             );
         });
-    let panel_area = hud_area(Id::unique("victory"))
+    let panel_area = hud_area("victory")
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .show(ctx, |ui| {

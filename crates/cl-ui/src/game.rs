@@ -166,14 +166,12 @@ impl GameView {
     }
 }
 
-/// The game part of the HUD: nothing, an offer to start a match, or the running match.
+/// The game part of the HUD: nothing, or the running match.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum MatchInfo {
     /// No game HUD.
     #[default]
     None,
-    /// No match is running; a button starts one on the level with this title.
-    Ready(String),
     /// A match is running.
     Playing(Box<GameView>),
 }
@@ -311,8 +309,6 @@ const STATUS_SPACING: Vec2 = vec2(6.0, 4.0);
 const FRAME_LINE: f32 = 1.0;
 /// Side of the faction colour chip beside a name.
 const CHIP: f32 = 9.0;
-/// Width of the button that starts a match: room for a campaign level's title at the body size.
-const PLAY_W: f32 = 132.0;
 /// Type size of a button's title over its price: between the label and body sizes, so the
 /// longest title fits [`ACTION_W`].
 const BUTTON_TITLE_PX: f32 = 10.0;
@@ -321,13 +317,16 @@ pub(crate) const DISABLED_ALPHA: f32 = 0.45;
 
 /// Area of the status panel.
 pub(crate) fn status_id() -> Id {
-    Id::unique("game-status")
+    Id::unique(STATUS_AREA)
 }
+const STATUS_AREA: &str = "game-status";
 
 /// Area of the action bar.
+#[cfg(test)]
 pub(crate) fn bar_id() -> Id {
-    Id::unique("game-bar")
+    Id::unique(BAR_AREA)
 }
+const BAR_AREA: &str = "game-bar";
 
 /// Draws the game HUD for `info`. `above` is the top of the lowest debug panel and `below` the
 /// rect of the highest one this frame, when they are open, so the game panels sit clear of them.
@@ -341,20 +340,13 @@ pub(crate) fn game_ui(
     let screen = ctx.content_rect();
     match info {
         MatchInfo::None => {}
-        MatchInfo::Ready(title) => {
-            let size = vec2(PLAY_W, ACTION_H);
-            let placed = place(screen, None, size, above, below);
-            if let Some(bar) = placed.bar {
-                play_ui(ctx, title, bar.min, actions);
-            }
-        }
         MatchInfo::Playing(view) => {
             let rows = bar_rows(screen.width() - 2.0 * EDGE);
             // Its height is known from its last frame; before that it is placed as a line.
             let status_size = ctx
                 .memory(|m| m.area_rect(status_id()))
                 .map_or(vec2(status_max_width(screen), 0.0), |r| r.size());
-            let placed = place(screen, Some(status_size), bar_size(&rows), above, below);
+            let placed = place(screen, status_size, bar_size(&rows), above, below);
             if let Some(status) = placed.status {
                 status_ui(ctx, view, status.top(), status_max_width(screen));
             }
@@ -365,8 +357,8 @@ pub(crate) fn game_ui(
     }
 }
 
-/// Where the game panels go this frame: the status panel centred at the top, the action bar (or
-/// the play button) centred at the bottom.
+/// Where the game panels go this frame: the status panel centred at the top, the action bar
+/// centred at the bottom.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Placement {
     /// The status panel, or `None` when it has no room.
@@ -379,10 +371,10 @@ pub(crate) struct Placement {
 /// readout (`below`) when they would meet, the bar above the controls (whose top is `above`). A
 /// panel that cannot sit clear of them is left out until the debug panel closes, which is the case
 /// only on screens too short for both, such as a phone held sideways. `status` is the status
-/// panel's size as last laid out, unknown before its first frame; `None` lays out no status panel.
+/// panel's size as last laid out (before its first frame, a line as wide as it may grow).
 pub(crate) fn place(
     screen: Rect,
-    status: Option<Vec2>,
+    status: Vec2,
     bar: Vec2,
     above: Option<f32>,
     below: Option<Rect>,
@@ -393,19 +385,15 @@ pub(crate) fn place(
     });
     let bar_rect = Rect::from_min_size(pos2(screen.center().x - bar.x / 2.0, floor - bar.y), bar);
     let bar = (bar_rect.top() >= screen.top() + EDGE && clear(bar_rect)).then_some(bar_rect);
-    let status = status.map(|size| {
-        let at = |top: f32| Rect::from_min_size(pos2(screen.center().x - size.x / 2.0, top), size);
-        let top = at(screen.top() + EDGE);
-        if clear(top) {
-            top
-        } else {
-            at(below.map_or(top.top(), |b| b.bottom() + STATUS_GAP))
-        }
-    });
-    let status = status.filter(|r| {
-        let limit = bar.map_or(floor, |b| b.top() - STATUS_GAP);
-        r.bottom() <= limit
-    });
+    let at = |top: f32| Rect::from_min_size(pos2(screen.center().x - status.x / 2.0, top), status);
+    let top = at(screen.top() + EDGE);
+    let status = if clear(top) {
+        top
+    } else {
+        at(below.map_or(top.top(), |b| b.bottom() + STATUS_GAP))
+    };
+    let limit = bar.map_or(floor, |b| b.top() - STATUS_GAP);
+    let status = (status.bottom() <= limit).then_some(status);
     Placement { status, bar }
 }
 
@@ -451,7 +439,7 @@ fn chip(ui: &mut Ui, color: Color32) {
 /// selected tile.
 fn status_ui(ctx: &egui::Context, view: &GameView, top: f32, max_w: f32) {
     let screen = ctx.content_rect();
-    crate::hud_area(status_id())
+    crate::hud_area(STATUS_AREA)
         .order(Order::Foreground)
         .anchor(Align2::CENTER_TOP, vec2(0.0, top - screen.top()))
         .show(ctx, |ui| {
@@ -509,7 +497,7 @@ fn bar_ui(
     actions: &mut Vec<HudAction>,
 ) {
     let width = rows.iter().map(|r| row_width(r)).fold(0.0, f32::max);
-    crate::hud_area(bar_id())
+    crate::hud_area(BAR_AREA)
         .order(Order::Foreground)
         .fixed_pos(at)
         .show(ctx, |ui| {
@@ -548,22 +536,8 @@ fn bar_ui(
         });
 }
 
-/// The offer to start a match at `at`, where the action bar will be.
-fn play_ui(ctx: &egui::Context, title: &str, at: Pos2, actions: &mut Vec<HudAction>) {
-    crate::hud_area(bar_id())
-        .order(Order::Foreground)
-        .fixed_pos(at)
-        .show(ctx, |ui| {
-            let response = game_button(ui, PLAY_W, "Play", title, true, true)
-                .on_hover_text("Start a match on this level");
-            if response.clicked() {
-                actions.push(HudAction::StartMatch);
-            }
-        });
-}
-
 /// A game button: a title and a second line in a box at least [`MIN_TOUCH`] high. A disabled
-/// button takes no clicks and fades; the primary one (end turn, play) is gold while enabled.
+/// button takes no clicks and fades; the primary one (end turn) is gold while enabled.
 fn game_button(
     ui: &mut Ui,
     width: f32,
@@ -795,16 +769,16 @@ mod tests {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(390.0, 844.0));
         let status = vec2(250.0, 60.0);
         let bar = vec2(300.0, 110.0);
-        let free = place(screen, Some(status), bar, None, None);
+        let free = place(screen, status, bar, None, None);
         assert_eq!(free.status.unwrap().top(), EDGE);
         assert_eq!(free.bar.unwrap().bottom(), screen.bottom() - EDGE);
         // The readout in the top left and the controls along the bottom.
         let readout = Rect::from_min_size(pos2(EDGE, EDGE), vec2(260.0, 230.0));
-        let placed = place(screen, Some(status), bar, Some(600.0), Some(readout));
+        let placed = place(screen, status, bar, Some(600.0), Some(readout));
         assert_eq!(placed.status.unwrap().top(), readout.bottom() + STATUS_GAP);
         assert_eq!(placed.bar.unwrap().bottom(), 600.0 - STATUS_GAP);
         // Too short for all of it: the bar would run into the readout, the status into the bar.
-        let cramped = place(screen, Some(status), bar, Some(300.0), Some(readout));
+        let cramped = place(screen, status, bar, Some(300.0), Some(readout));
         assert_eq!(
             cramped,
             Placement {
@@ -812,8 +786,6 @@ mod tests {
                 bar: None
             }
         );
-        // No status panel asked for: the play button alone.
-        assert_eq!(place(screen, None, bar, None, None).status, None);
     }
 
     #[test]

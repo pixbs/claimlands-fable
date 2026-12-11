@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use cl_app::game::{Game, Played, opening};
+use cl_app::game::{Game, Played};
 use cl_level::Level;
 use cl_model::{Cover, Faction, TileId, UnitKind};
 use cl_rules::{Command, Event, GameState, legal_commands, reachable};
@@ -354,7 +354,12 @@ fn play_turn(game: &mut Game, human: Faction) {
 
 #[test]
 fn a_whole_campaign_match_is_won_against_the_tier_0_opponent() {
-    let (_, level) = opening();
+    // The first campaign level, which the menu lists first.
+    let level = Level::campaign()
+        .into_iter()
+        .next()
+        .expect("the campaign has levels")
+        .level;
     assert!(
         level
             .factions()

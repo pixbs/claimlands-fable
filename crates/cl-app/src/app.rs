@@ -5,13 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use cl_level::{CampaignLevel, Level};
 use cl_model::TileId;
 use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
 use cl_noise::Mulberry32;
 use cl_render::{Gpu, Renderer, SceneUniform};
 use cl_rules::Event;
 use cl_session::{Recording, Session};
-use cl_ui::{GameAction, Hud, HudAction, HudInfo, MatchInfo, Settings, VictoryAction, VictoryInfo};
+use cl_ui::{
+    GameAction, Hud, HudAction, HudInfo, LevelChoice, MatchInfo, Menu, MenuAction, Screen,
+    Settings, VictoryAction, VictoryInfo,
+};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
@@ -26,8 +30,9 @@ use crate::lifecycle::{Pacer, Transition};
 use crate::planet::{Layers, Planet, Shared, StarPose};
 use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
 use crate::space::Backdrop;
+use crate::start::{level_entries, start_match};
 use crate::time::now_ms;
-use crate::viewer::Viewer;
+use crate::viewer::{ClipboardSlot, Viewer};
 use crate::world::World;
 
 /// The prototype's clear colour behind the space pass ([`cl_scenery::SKY_RIM`]), as raw 0–1 values.
@@ -131,6 +136,12 @@ pub struct App {
     egui: Option<EguiLayer>,
     hud: Hud,
     settings: Settings,
+    menu: Menu,
+    /// The campaign, parsed once: the menu lists it and a pick starts from it.
+    campaign: Vec<CampaignLevel>,
+    /// The match in play, kept while the menu is open so CONTINUE can resume it. While it runs, a
+    /// tap selects a tile instead of painting it and the planet on show is the match's world.
+    game: Option<Game>,
     attributes: WindowAttributes,
     renderer: Option<Renderer>,
     shared: Option<Rc<Shared>>,
@@ -167,17 +178,14 @@ pub struct App {
     /// The tile under the mouse, and the last tile tapped.
     hovered: Option<TileId>,
     picked: Option<TileId>,
-    /// The match being played, once the HUD's play button started one. While it runs, a tap
-    /// selects a tile (or moves the selected unit) instead of painting it, and the planet on show
-    /// is the match's world, kept in the cache under its size.
-    game: Option<Game>,
-    /// The level the play button starts, and its title, until the menu offers a choice.
-    opening: (String, cl_level::Level),
     /// What the keys pressed since the last frame ask of the match, applied in the frame that
     /// follows, where the GPU is at hand.
     keys: Vec<Intent>,
-    /// The modifier keys held now.
     modifiers: ModifiersState,
+    /// Where a read for the menu's PASTE lands.
+    menu_paste: ClipboardSlot,
+    /// Where a read for the paste shortcut lands, to be typed into the focused field.
+    shortcut_paste: ClipboardSlot,
     /// The victory screen of the match that just ended, with that match's recording, on show until
     /// the player leaves it. It opens by itself when the match reports its winner, and in a match
     /// it is up whenever the finished match is on screen (`show_match_victory`).
@@ -281,12 +289,16 @@ impl App {
     /// An app showing the default world (`n = 8`, the prototype's default seed for that size).
     pub fn new(attributes: WindowAttributes) -> Self {
         let motion = ReducedMotion::new();
+        let campaign = Level::campaign();
         Self {
             window: None,
             gpu: Rc::new(RefCell::new(None)),
             egui: None,
             hud: Hud::default(),
             settings: Settings::default(),
+            menu: Menu::new(level_entries(&campaign)),
+            campaign,
+            game: None,
             attributes,
             renderer: None,
             shared: None,
@@ -312,10 +324,10 @@ impl App {
             cursor_in: false,
             hovered: None,
             picked: None,
-            game: None,
-            opening: crate::game::opening(),
             keys: Vec::new(),
             modifiers: ModifiersState::empty(),
+            menu_paste: ClipboardSlot::default(),
+            shortcut_paste: ClipboardSlot::default(),
             viewer: Viewer::default(),
             live: None,
             victory: None,
@@ -327,6 +339,10 @@ impl App {
     pub fn observe(&mut self, session: &Session, events: &[Event]) {
         if crate::victory::decides(events) {
             self.victory = Finished::of(session);
+            if self.victory.is_some() {
+                // The screen is drawn over the match, like the HUD, so a menu in front gives way.
+                self.menu.close();
+            }
         }
     }
 
@@ -354,9 +370,11 @@ impl App {
                     &mut self.hud.replay,
                 );
             }
-            // TODO(#40): go to the main menu to set up the next match. Until then the finished
-            // match is left, and the play button offers the opening level again.
-            VictoryAction::NewMatch => self.game = None,
+            // The decided match is over: the main menu sets up the next, without CONTINUE.
+            VictoryAction::NewMatch => {
+                self.game = None;
+                self.menu.ended();
+            }
         }
     }
 
@@ -401,7 +419,7 @@ impl App {
             settings: self.settings,
             game: match &self.game {
                 Some(game) => MatchInfo::Playing(Box::new(game.view().clone())),
-                None => MatchInfo::Ready(self.opening.0.clone()),
+                None => MatchInfo::None,
             },
         }
     }
@@ -412,7 +430,7 @@ impl App {
         }
         let ctx = egui::Context::default();
         cl_ui::theme::apply(&ctx);
-        let state = egui_winit::State::new(
+        let mut state = egui_winit::State::new(
             ctx.clone(),
             egui::ViewportId::ROOT,
             window,
@@ -420,6 +438,10 @@ impl App {
             None,
             None,
         );
+        // The window reports its focus once, when it is created, and the GPU start-up that comes
+        // before this layer exists swallows that event. Without it egui takes the window to be
+        // unfocused and draws no keyboard focus, so the menu would look dead to the keyboard.
+        state.egui_input_mut().focused = window.has_focus();
         let renderer = egui_wgpu::Renderer::new(
             &gpu.device,
             gpu.surface_format(),
@@ -545,6 +567,81 @@ impl App {
         }
     }
 
+    /// Puts a started match on screen: its world replaces the cached one of its size, which is
+    /// then shown, and the session is kept for CONTINUE.
+    fn install(&mut self, gpu: &Gpu, session: Session) {
+        let n = session.level().frequency;
+        if let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref()) {
+            let world = World::build(session.board().clone(), session.snapshot());
+            let planet = Planet::new(renderer, &gpu.device, &gpu.queue, Rc::clone(shared), world);
+            self.planets.insert(n, planet);
+        }
+        self.show(gpu, n);
+        self.game = Some(Game::new(session));
+        // Keys and moves queued for the match left behind mean nothing in this one, and a follow
+        // still turning would hold this match's first orders.
+        self.keys.clear();
+        self.follow.interrupt();
+    }
+
+    /// Does what the menu asked once the frame is out.
+    fn apply_menu(&mut self, gpu: &mut Gpu, action: MenuAction) {
+        match action {
+            MenuAction::None => {}
+            MenuAction::SetPixelScale(s) => {
+                self.apply_actions(gpu, vec![HudAction::SetPixelScale(s)])
+            }
+            MenuAction::Paste => {
+                if let Some(egui) = self.egui.as_mut() {
+                    crate::platform::read_clipboard(&mut egui.state, &self.menu_paste);
+                }
+            }
+            MenuAction::Start(choice) => self.start_level(gpu, &choice),
+        }
+    }
+
+    /// The one way a match starts: builds the session for `choice` through `cl-level` and
+    /// `cl-session`, puts its world on screen and closes the menu, or shows on the menu why the
+    /// level was refused. A replay on screen is closed first and its worlds put back, so neither
+    /// its playback nor its later restore can overwrite the new match's world.
+    pub(crate) fn start_level(&mut self, gpu: &Gpu, choice: &LevelChoice) {
+        match start_match(&self.campaign, choice) {
+            Ok(session) => {
+                self.victory = None;
+                self.close_replay(gpu);
+                self.install(gpu, session);
+                self.menu.started();
+            }
+            Err(message) => self.menu.reject(message),
+        }
+    }
+
+    /// Closes the replay window, as its toggle does, and hands the scene back to the live world
+    /// now rather than on the next frame.
+    fn close_replay(&mut self, gpu: &Gpu) {
+        self.hud.replay.open = false;
+        self.viewer.pause();
+        if self.live.is_some() {
+            self.leave_replay(gpu);
+            self.viewer.reshow();
+        }
+    }
+
+    /// Hands finished clipboard reads on: the shortcut's to egui as a paste into the focused
+    /// field, the menu's PASTE to the level-string field.
+    fn deliver_pasted(&mut self, input: &mut egui::RawInput) {
+        match self.shortcut_paste.borrow_mut().take() {
+            Some(Ok(text)) => input.events.push(egui::Event::Paste(text)),
+            Some(Err(e)) => log::warn!("{e}"),
+            None => {}
+        }
+        match self.menu_paste.borrow_mut().take() {
+            Some(Ok(text)) => self.menu.paste(&text),
+            Some(Err(e)) => self.menu.reject(e),
+            None => {}
+        }
+    }
+
     /// The prototype's `regenTerrain`: the current size regrown from a new seed. Its edits do not
     /// survive.
     fn reroll(&mut self, gpu: &Gpu) {
@@ -584,12 +681,12 @@ impl App {
         let mode = self.settings.mode;
         for Tap { at, .. } in self.take_taps(after_hud) {
             let tile = self.pick(gpu, at);
-            let replaying = self.replaying();
+            let paused = self.paused();
             if let Some(game) = self.game.as_mut() {
-                // Inert while a replay holds the scene: the tile under the tap is the replay's.
+                // Inert while the match is paused: under a menu or a replay the tile is not the match's.
                 // The press that began this tap already stopped the follow, so it never waits on
                 // that.
-                if !replaying && let Some(Played::Command(_, events)) = game.tap(tile) {
+                if !paused && let Some(Played::Command(_, events)) = game.tap(tile) {
                     self.played(gpu, &events);
                 }
             } else if let Some(t) = tile {
@@ -612,8 +709,12 @@ impl App {
         now
     }
 
-    /// Queues a tap for the next frame, noting whether HUD input came before it.
+    /// Queues a tap for the next frame, noting whether HUD input came before it. While a menu is
+    /// open the planet behind it can still be spun, but a tap edits nothing.
     fn queue_tap(&mut self, tap: Option<(f32, f32)>) {
+        if self.menu.screen().is_menu() {
+            return;
+        }
         if let Some(at) = tap {
             self.taps.push(Tap {
                 at,
@@ -644,63 +745,30 @@ impl App {
         }
     }
 
-    /// Whether the replay viewer is on screen, or its world still is. The match, if one runs,
-    /// stands still meanwhile: the computer does not play, taps do not select, and the game HUD
-    /// is hidden, since the scene shows the replay's world rather than the match's.
-    fn replaying(&self) -> bool {
-        self.hud.replay_open() || self.live.is_some()
+    /// Whether the match, if one runs, stands still: a menu is open (CONTINUE resumes it), or the
+    /// replay viewer or its world is on screen. Meanwhile the computer does not play, taps do not
+    /// select, the game HUD's presses are ignored and its ring leaves the selected tile; the HUD
+    /// itself is hidden, since the screen shows a menu or the replay's world.
+    fn paused(&self) -> bool {
+        self.menu.screen().is_menu() || self.hud.replay_open() || self.live.is_some()
     }
 
     /// Keeps a finished match's victory screen up whenever the match is on screen: it opens on the
     /// frame after the deciding command (the human's or the computer's), and comes back when the
-    /// replay its `REPLAY` opened is closed, so only `NEW MATCH` leaves a finished match.
+    /// replay its `REPLAY` opened is closed or a menu gives way to the match again, so only
+    /// `NEW MATCH` leaves a finished match.
     fn show_match_victory(&mut self) {
-        if self.victory.is_some() || self.replaying() {
+        if self.victory.is_some() || self.paused() {
             return;
         }
         self.victory = self.game.as_ref().and_then(|g| Finished::of(g.session()));
     }
 
-    /// Starts a match on the opening level and puts its world on show, replacing the cached world
-    /// of its size as "New continents" does. Not while a replay holds the scene: closing the
-    /// viewer puts back the world the replay replaced, which would swap the match's out again.
-    fn start_match(&mut self, gpu: &Gpu) {
-        if self.game.is_some() || self.live.is_some() {
-            return;
-        }
-        let game = match Game::start(self.opening.1.clone()) {
-            Ok(game) => game,
-            Err(e) => {
-                log::error!("the opening level does not start: {e}");
-                return;
-            }
-        };
-        let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref()) else {
-            return;
-        };
-        let session = game.session();
-        let snapshot = session.snapshot();
-        let n = snapshot.frequency;
-        let planet = Planet::new(
-            renderer,
-            &gpu.device,
-            &gpu.queue,
-            Rc::clone(shared),
-            World::build(session.board().clone(), snapshot),
-        );
-        self.planets.insert(n, planet);
-        self.show(gpu, n);
-        self.game = Some(game);
-        self.keys.clear();
-        // Moves queued for the world left behind mean nothing on this one.
-        self.follow.interrupt();
-    }
-
     /// A game button or key: [`Game::act`], then the planet and the camera brought up to date.
     /// Held while the camera still follows an opponent's moves, so the human's turn never starts
-    /// mid-glide (R-TURN-04), and inert while a replay holds the scene.
+    /// mid-glide (R-TURN-04), and inert while the match is paused (a menu or a replay on screen).
     fn act(&mut self, gpu: &Gpu, action: GameAction) {
-        if self.follow.busy() || self.replaying() {
+        if self.follow.busy() || self.paused() {
             return;
         }
         match self.game.as_mut().and_then(|g| g.act(action)) {
@@ -713,9 +781,9 @@ impl App {
 
     /// Lets the next computer opponent take its turn once the camera has followed the last one
     /// (R-TURN-04), so each turn is watched on its own and the human's turn comes back only when
-    /// the planet is still. Held while a replay holds the scene.
+    /// the planet is still. Held while the match is paused.
     fn step_opponents(&mut self, gpu: &Gpu) {
-        if self.follow.busy() || self.replaying() {
+        if self.follow.busy() || self.paused() {
             return;
         }
         if let Some(events) = self.game.as_mut().and_then(Game::advance) {
@@ -729,7 +797,7 @@ impl App {
         for intent in std::mem::take(&mut self.keys) {
             match intent {
                 Intent::Deselect => {
-                    if !self.replaying()
+                    if !self.paused()
                         && let Some(game) = self.game.as_mut()
                     {
                         game.select(None);
@@ -911,8 +979,7 @@ impl App {
             match action {
                 // The HUD hides the game panels over a replay; a press that raced the window
                 // opening must not act on a match the screen does not show.
-                HudAction::StartMatch | HudAction::Game(_) if self.replaying() => {}
-                HudAction::StartMatch => self.start_match(gpu),
+                HudAction::Game(_) if self.paused() => {}
                 HudAction::Game(a) => self.act(gpu, a),
                 // The world tools are the sandbox's; the HUD turns them off during a match, and a
                 // stray one must not swap the match's world for another.
@@ -956,7 +1023,9 @@ impl App {
         self.ensure_egui(&window, gpu);
         self.ensure_scene(gpu);
         self.viewer.poll_clipboard(&mut self.hud.replay);
-        if self.hud.replay_open() {
+        // A menu hides the replay window, and a hidden viewer counts as closed: the live world is
+        // what the menu is drawn over, and what a level started from it replaces.
+        if self.hud.replay_open() && self.menu.screen() == Screen::Game {
             // Autoplay runs on the clock that stands still while the app is paused, as the follow
             // does, so a replay left playing in a hidden tab resumes where it stood.
             self.viewer.tick(paced.shown_ms);
@@ -1008,7 +1077,7 @@ impl App {
                 },
             );
         }
-        let replaying = self.replaying();
+        let paused = self.paused();
         if let (Some(planet), Some(renderer)) =
             (self.planets.get_mut(&self.active), self.renderer.as_mut())
         {
@@ -1018,7 +1087,7 @@ impl App {
             // replay holds the scene.
             let empty = BTreeSet::new();
             let (selected, reach) = match &self.game {
-                Some(game) if !replaying => (game.selected(), game.reach()),
+                Some(game) if !paused => (game.selected(), game.reach()),
                 _ => (None, &empty),
             };
             planet.set_marks(renderer, &gpu.device, selected, reach);
@@ -1093,17 +1162,38 @@ impl App {
         }
         frame.blit();
 
+        let mut raw_input = self
+            .egui
+            .as_mut()
+            .expect("created above")
+            .state
+            .take_egui_input(&window);
+        if crate::clipboard::INTERCEPT_SHORTCUT {
+            // Text egui-winit pastes comes from its in-game fallback clipboard, not the system's;
+            // the shortcut asked the system clipboard instead (`window_event`).
+            raw_input
+                .events
+                .retain(|e| !matches!(e, egui::Event::Paste(_)));
+        }
+        self.deliver_pasted(&mut raw_input);
         let egui = self.egui.as_mut().expect("created above");
-        let raw_input = egui.state.take_egui_input(&window);
-        let hud = &mut self.hud;
+        let (hud, menu) = (&mut self.hud, &mut self.menu);
         let victory = self.victory.as_ref();
         let mut actions = Vec::new();
+        let mut menu_action = MenuAction::None;
         let mut replay_action = None;
         let mut victory_action = None;
         let output = egui.ctx.run_ui(raw_input, |ctx| {
-            actions = hud.ui(ctx, &info);
-            replay_action = hud.replay_ui(ctx, replay_info.as_ref());
-            victory_action = victory.and_then(|v| cl_ui::victory_ui(ctx, &v.info));
+            if menu.screen() == Screen::Game {
+                actions = hud.ui(ctx, &info);
+                replay_action = hud.replay_ui(ctx, replay_info.as_ref());
+                victory_action = victory.and_then(|v| cl_ui::victory_ui(ctx, &v.info));
+            }
+            // The victory screen is left only by its own buttons: its scrim covers the MENU
+            // button, and Escape must not hide it either.
+            if victory.is_none() {
+                menu_action = menu.ui(ctx, info.settings.pixel_scale);
+            }
         });
         self.hud_input = false;
         for command in &output.platform_output.commands {
@@ -1168,6 +1258,7 @@ impl App {
         if let Some(action) = victory_action {
             self.apply_victory_action(action);
         }
+        self.apply_menu(gpu, menu_action);
         self.apply_taps(gpu, true);
         // Sizes not yet shown are built in the background, one a frame and only once the opening
         // world is on screen, so the slider never waits on a size it has not seen. Like the
@@ -1277,6 +1368,27 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match &event {
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event: key, .. }
+                if crate::clipboard::INTERCEPT_SHORTCUT
+                    && key.state == ElementState::Pressed
+                    && crate::clipboard::is_paste_shortcut(
+                        &key.logical_key,
+                        key.physical_key,
+                        self.modifiers,
+                    )
+                    && self
+                        .egui
+                        .as_ref()
+                        .is_some_and(|e| e.ctx.egui_wants_keyboard_input()) =>
+            {
+                if let Some(egui) = self.egui.as_mut() {
+                    crate::platform::read_clipboard(&mut egui.state, &self.shortcut_paste);
+                }
+            }
+            _ => {}
+        }
         if let (Some(window), Some(egui)) = (self.window.as_ref(), self.egui.as_mut()) {
             let response = egui.state.on_window_event(window, &event);
             // egui asks for a repaint after every event, `RedrawRequested` included, so honouring
@@ -1493,11 +1605,28 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_on_the_planet_behind_a_menu_edits_nothing() {
+        let mut app = App::new(WindowAttributes::default());
+        assert!(
+            app.menu.screen().is_menu(),
+            "the app opens on the main menu"
+        );
+        app.queue_tap(Some((1.0, 1.0)));
+        assert!(app.taps.is_empty());
+        app.menu.started();
+        app.queue_tap(Some((1.0, 1.0)));
+        assert_eq!(app.taps.len(), 1, "in a match the tap is queued");
+        app.menu.back();
+        app.queue_tap(Some((2.0, 2.0)));
+        assert_eq!(app.taps.len(), 1, "the paused menu takes no taps either");
+    }
+
+    #[test]
     fn r_stat_01_the_victory_screen_opens_when_the_match_is_decided() {
         let mut app = App::new(WindowAttributes::default());
         let shown = |app: &App| app.victory.as_ref().map(|f| f.info.clone());
         assert_eq!(shown(&app), None, "no match has ended");
-        let level = cl_level::Level::parse(crate::victory::SCRIPTED_LEVEL).unwrap();
+        let level = Level::parse(crate::victory::SCRIPTED_LEVEL).unwrap();
         let mut session = Session::start(level).unwrap();
         // An ordinary turn leaves the screen closed.
         let events = session.apply(cl_rules::Command::EndTurn).unwrap();
@@ -1509,10 +1638,19 @@ mod tests {
         assert_eq!(shown(&app), crate::victory::victory_info(won.state()));
         assert!(shown(&app).is_some());
         assert_eq!(app.victory.as_ref().unwrap().recording, won.recording());
-        // A new match leaves the screen (the main menu is #40's).
+        assert_eq!(
+            app.menu.screen(),
+            Screen::Game,
+            "the screen shows over the match, not behind a menu"
+        );
+        // A new match leaves the screen for the main menu, where the ended match cannot be
+        // continued.
         app.apply_victory_action(VictoryAction::NewMatch);
         assert_eq!(shown(&app), None);
         assert!(!app.hud.debug, "a new match opens no panel");
+        assert_eq!(app.menu.screen(), Screen::MainMenu);
+        assert!(!app.menu.can_continue());
+        assert!(app.game.is_none());
         app.show_scripted_victory();
         assert_eq!(shown(&app), crate::victory::victory_info(won.state()));
     }
@@ -1520,12 +1658,13 @@ mod tests {
     #[test]
     fn r_stat_01_a_won_match_keeps_its_victory_screen_until_new_match() {
         // Red alone owns a capital, so the human's first `EndTurn` decides the match (R-VIC-01).
-        let level = cl_level::Level::parse(
-            "CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER",
-        )
-        .unwrap();
+        let level =
+            Level::parse("CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER")
+                .unwrap();
         let mut app = App::new(WindowAttributes::default());
+        // As `App::install` does for a level the menu started.
         app.game = Some(Game::start(level).unwrap());
+        app.menu.started();
         app.show_match_victory();
         assert!(app.victory.is_none(), "the match runs");
         let game = app.game.as_mut().unwrap();
@@ -1549,10 +1688,20 @@ mod tests {
         app.hud.replay.open = false;
         app.show_match_victory();
         assert!(app.victory.is_some(), "back on the finished match");
-        // NEW MATCH leaves the match: the play button offers the opening level again.
+        // A menu over the finished match hides the screen; CONTINUE brings it back.
+        app.victory = None;
+        app.menu.back();
+        assert!(app.menu.screen().is_menu());
+        app.show_match_victory();
+        assert!(app.victory.is_none(), "the menu is in front");
+        app.menu.started();
+        app.show_match_victory();
+        assert!(app.victory.is_some());
+        // NEW MATCH leaves the match for the main menu.
         app.apply_victory_action(VictoryAction::NewMatch);
         app.show_match_victory();
         assert!(app.game.is_none() && app.victory.is_none());
+        assert_eq!(app.menu.screen(), Screen::MainMenu);
     }
 
     #[test]
@@ -1571,6 +1720,11 @@ mod tests {
             0,
             "the viewer starts at the first command"
         );
+        assert_eq!(
+            app.menu.screen(),
+            Screen::Game,
+            "the viewer is drawn in play"
+        );
         // Without a screen on show, a stray action does nothing.
         app.apply_victory_action(VictoryAction::Replay);
         assert_eq!(app.viewer.replay().unwrap().position(), 0);
@@ -1579,6 +1733,8 @@ mod tests {
     #[test]
     fn a_tap_after_hud_input_waits_for_the_hud() {
         let mut app = App::new(WindowAttributes::default());
+        // Taps reach the planet only with the menus closed.
+        app.menu.started();
         app.queue_tap(Some((1.0, 1.0)));
         app.queue_tap(None);
         // A click the HUD took, then a tap: the tap must see what the click changed.
