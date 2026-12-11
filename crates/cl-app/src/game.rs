@@ -10,6 +10,11 @@
 //! the destinations of its legal `MoveUnit`s, and a tap on one of those moves it there. Keys go
 //! through [`Game::act`] like the buttons. Nothing the human does reaches the session by another
 //! path, so no command outside `legal_commands` is ever applied for the human.
+//!
+//! Every batch the session accepts here — a command of the human's or a computer's whole turn —
+//! also leaves its notices (R-UI-03) in [`Game::notices`]: the batch's events read against the board
+//! before it ([`crate::notices`]) and grouped by [`cl_ui::group`]. An undo takes back the notices of
+//! the command it undoes.
 
 use std::collections::BTreeSet;
 
@@ -18,7 +23,9 @@ use cl_model::{Faction, TileId, hex_rgb};
 use cl_rules::{Command, Event, legal_commands, price, territory_of};
 use cl_scenery::FACTION_TINTS;
 use cl_session::{PlayerKind, Session, SessionError};
-use cl_ui::{ActionSlot, GameAction, GameView, SelectedTile, TreasuryLine, UnitLine};
+use cl_ui::{ActionSlot, GameAction, GameView, Notices, SelectedTile, TreasuryLine, UnitLine};
+
+use crate::notices::{Before, facts};
 
 /// The command a game button stands for with `selected` as the selected tile. `None` for undo,
 /// which is the session's rather than the rules', and for a purchase with no tile selected.
@@ -53,6 +60,13 @@ pub struct Game {
     /// change of the match, not once per selection.
     legal: Vec<Command>,
     view: GameView,
+    /// The notices on screen (R-UI-03).
+    notices: Notices,
+    /// The tag of each command of the human's this turn, the last on top: the session's undo
+    /// stack, so an undo knows which notices to take back.
+    own: Vec<u64>,
+    /// The tag the next command of the human's gets.
+    next_tag: u64,
 }
 
 impl Game {
@@ -72,7 +86,20 @@ impl Game {
             reach: BTreeSet::new(),
             legal,
             view,
+            notices: Notices::default(),
+            own: Vec::new(),
+            next_tag: 0,
         }
+    }
+
+    /// The notices on screen, for the HUD.
+    pub fn notices(&self) -> &Notices {
+        &self.notices
+    }
+
+    /// The notices on screen, for the frame clock to age.
+    pub fn notices_mut(&mut self) -> &mut Notices {
+        &mut self.notices
     }
 
     /// The session, for the planet and the camera.
@@ -119,7 +146,7 @@ impl Game {
                 if !self.legal.contains(&cmd) {
                     return None;
                 }
-                let events = self.session.apply(cmd).ok()?;
+                let events = self.play(cmd)?;
                 self.selected = Some(to);
                 self.refresh();
                 Some(Played::Command(cmd, events))
@@ -149,6 +176,11 @@ impl Game {
         let played = match action {
             GameAction::Undo => {
                 let undone = self.session.undo();
+                if undone.is_some()
+                    && let Some(tag) = self.own.pop()
+                {
+                    self.notices.retract(tag);
+                }
                 // A unit whose move is taken back stays selected, where it went back to.
                 if let Some(Command::MoveUnit { from, to }) = undone
                     && self.selected == Some(to)
@@ -159,10 +191,7 @@ impl Game {
             }
             _ => {
                 let cmd = command(action, self.selected)?;
-                self.session
-                    .apply(cmd)
-                    .ok()
-                    .map(|events| Played::Command(cmd, events))
+                self.play(cmd).map(|events| Played::Command(cmd, events))
             }
         };
         self.refresh();
@@ -172,9 +201,39 @@ impl Game {
     /// Lets the computer play one whole turn when it is on turn and the match goes on. Returns
     /// that turn's events; `None` when a human is up or the match is over.
     pub fn advance(&mut self) -> Option<Vec<Event>> {
+        let before = Before::of(self.session.state());
         let events = self.session.play_ai()?;
+        // Each opponent's turn ends with its summary.
+        self.notify(&before, &events, true, None);
         self.refresh();
         Some(events)
+    }
+
+    /// Applies a command of the human's and leaves its notices, tagged so an undo of it takes them
+    /// back (an end of turn, which cannot be undone, leaves them untagged). `None` when the rules
+    /// refuse it.
+    fn play(&mut self, cmd: Command) -> Option<Vec<Event>> {
+        let before = Before::of(self.session.state());
+        let events = self.session.apply(cmd).ok()?;
+        // As the session's undo stack: an end of turn cannot be taken back and starts afresh.
+        let tag = (cmd != Command::EndTurn).then(|| {
+            let tag = self.next_tag;
+            self.next_tag = self.next_tag.wrapping_add(1);
+            tag
+        });
+        match tag {
+            Some(tag) => self.own.push(tag),
+            None => self.own.clear(),
+        }
+        self.notify(&before, &events, false, tag);
+        Some(events)
+    }
+
+    /// Leaves the notices of `events`, played from `before`.
+    fn notify(&mut self, before: &Before, events: &[Event], summary: bool, tag: Option<u64>) {
+        let facts = facts(before, events, &self.session.state().living_factions());
+        self.notices
+            .push(cl_ui::group(before.mover(), summary, &facts), tag);
     }
 
     fn refresh(&mut self) {
@@ -559,6 +618,102 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn notice_texts(game: &Game) -> Vec<String> {
+        game.notices()
+            .shown(false)
+            .into_iter()
+            .map(|s| s.notice.text)
+            .collect()
+    }
+
+    #[test]
+    fn r_ui_03_a_capture_leaves_its_notices_and_an_undo_takes_them_back() {
+        // `tiny` with a Red warrior on 3, beside Yellow's capital on 5.
+        let level = Level::parse(
+            "CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER,5CY,4EY,6EY,3w",
+        )
+        .unwrap();
+        let mut game = Game::start(level).unwrap();
+        game.select(Some(TileId(1)));
+        game.act(GameAction::BuildField).unwrap();
+        assert!(game.notices().is_empty(), "a field is no news");
+        game.select(Some(TileId(3)));
+        assert!(game.reach().contains(&TileId(5)));
+        assert!(game.tap(Some(TileId(5))).is_some());
+        assert_eq!(
+            notice_texts(&game),
+            ["Red took Yellow's capital", "Yellow's capital moved"]
+        );
+        let shown = game.notices().shown(false);
+        assert_eq!(shown[0].notice.tile, Some(TileId(5)));
+        assert_eq!(shown[0].notice.faction, Faction::Red);
+        // Yellow's only part left beside 5 is tile 4, where its capital went (R-CAP-02).
+        assert_eq!(shown[1].notice.tile, Some(TileId(4)));
+        assert_eq!(shown[1].notice.faction, Faction::Yellow);
+        // Taking the capture back takes its notice with it; the field's undo has none to take.
+        game.act(GameAction::Undo).unwrap();
+        assert!(game.notices().is_empty());
+        game.act(GameAction::Undo).unwrap();
+        assert!(game.notices().is_empty());
+        assert_eq!(game.act(GameAction::Undo), None);
+    }
+
+    #[test]
+    fn r_ui_03_an_undo_after_another_command_keeps_the_older_notices() {
+        let level = Level::parse(
+            "CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER,5CY,4EY,6EY,3w",
+        )
+        .unwrap();
+        let mut game = Game::start(level).unwrap();
+        game.select(Some(TileId(3)));
+        game.tap(Some(TileId(5))).unwrap();
+        game.select(Some(TileId(2)));
+        game.act(GameAction::BuildField).unwrap();
+        game.act(GameAction::Undo).unwrap();
+        assert_eq!(
+            notice_texts(&game),
+            ["Red took Yellow's capital", "Yellow's capital moved"],
+            "the field's undo leaves the capture's notices"
+        );
+    }
+
+    #[test]
+    fn r_ui_03_each_opponent_turn_leaves_its_summary() {
+        let mut game = tiny();
+        game.act(GameAction::EndTurn).unwrap();
+        assert!(
+            notice_texts(&game).iter().all(|t| !t.starts_with("Red:")),
+            "the human's own turn has no summary"
+        );
+        game.advance().unwrap();
+        let shown = game.notices().shown(false);
+        let summary = &shown[0].notice;
+        assert_eq!(summary.faction, Faction::Yellow);
+        assert!(summary.text.starts_with("Yellow: "), "{summary:?}");
+        // An end of turn cannot be undone, and nothing of it is taken back by a later undo.
+        let before = notice_texts(&game);
+        game.select(Some(TileId(1)));
+        game.act(GameAction::BuildField).unwrap();
+        game.act(GameAction::Undo).unwrap();
+        assert_eq!(notice_texts(&game), before);
+    }
+
+    #[test]
+    fn r_ui_03_a_long_match_keeps_at_most_four_notices() {
+        let mut game = Game::start(first_campaign_level()).unwrap();
+        for _ in 0..60 {
+            if game.advance().is_none() {
+                if game.session().state().winner.is_some() {
+                    break;
+                }
+                game.act(GameAction::EndTurn).unwrap();
+            }
+            assert!(game.notices().len() <= cl_ui::MAX_NOTICES);
+            game.notices_mut().advance(16.0);
+        }
+        assert!(!game.notices().is_empty());
     }
 
     fn first_campaign_level() -> Level {

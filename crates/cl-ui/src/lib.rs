@@ -5,6 +5,7 @@ mod game;
 pub mod icons;
 mod info;
 pub mod menu;
+mod notice;
 pub mod replay;
 pub mod screen;
 pub mod theme;
@@ -27,6 +28,10 @@ pub use screen::Screen;
 pub use info::{
     ClickMode, FieldCount, HudAction, HudInfo, PIXEL_SCALES, Readout, Settings, Span, TileLine,
     TownCount, WoodCount, cover_label, tile_line, tiles_label,
+};
+pub use notice::{
+    FADE_MS, Fact, MAX_NOTICES, MAX_STEP_MS, NOTICE_MS, Notice, Notices, ShownNotice, group,
+    opacity,
 };
 pub use replay::{ReplayAction, ReplayInfo, ReplayPanel};
 pub use victory::{
@@ -100,7 +105,12 @@ pub fn slider_x(value: u8, min: u8, max: u8) -> f32 {
 /// stands still (the screenshot harness freezes it) would hold the HUD at a fraction of its
 /// opacity for good (#127).
 pub(crate) fn hud_area(name: &'static str) -> egui::Area {
-    egui::Area::new(Id::unique(name)).fade_in(false)
+    hud_area_with(Id::unique(name))
+}
+
+/// [`hud_area`] under an id built at run time, for areas of which there are several.
+pub(crate) fn hud_area_with(id: Id) -> egui::Area {
+    egui::Area::new(id).fade_in(false)
 }
 
 /// The panels' look: translucent fill, one-pixel line, square corners.
@@ -346,8 +356,20 @@ impl Hud {
                 above = m.area_rect(controls_id()).map(|r| r.top());
             });
         }
-        if !self.replay_open() {
-            game::game_ui(ctx, &info.game, above, below, &mut actions);
+        if !self.replay_open()
+            && let Some((view, placed)) = game::game_ui(ctx, &info.game, above, below, &mut actions)
+        {
+            let screen = ctx.content_rect();
+            let room = notice::Room::between(screen, placed.status, placed.bar, above);
+            // The corner toggles and the readout stay clear: the stack stops above whichever it
+            // would meet.
+            let avoid: Vec<Rect> = ctx.memory(|m| {
+                [m.area_rect(toggle_id()), below]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            });
+            notice::notices_ui(ctx, view, &info.notices, room, &avoid, &mut actions);
         }
         actions
     }
@@ -422,7 +444,6 @@ fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
 }
 
 /// Area of the debug toggle, and of the replay toggle beside it.
-#[cfg(test)]
 fn toggle_id() -> Id {
     Id::unique(TOGGLE_AREA)
 }
@@ -1099,6 +1120,174 @@ mod tests {
         assert!(got.is_empty(), "{got:?}");
         assert_eq!(shown(&ctx, game::bar_id()), None);
         assert_eq!(shown(&ctx, game::status_id()), None);
+    }
+
+    /// [`playing`] with `n` notices on screen, newest first: the even ones name a tile, the odd
+    /// ones do not, and every line is long enough to fill a phone's width.
+    fn with_notices(n: usize) -> HudInfo {
+        let mut info = playing(slots(&GameAction::ALL));
+        info.notices = (0..n)
+            .map(|i| ShownNotice {
+                notice: Notice {
+                    faction: cl_model::Faction::ALL[i % 4],
+                    text: format!(
+                        "{} took Yellow's capital and a long way of saying so {i}",
+                        cl_model::Faction::ALL[i % 4].name()
+                    ),
+                    tile: (i % 2 == 0).then_some(cl_model::TileId(i as u32)),
+                },
+                opacity: 1.0,
+            })
+            .collect();
+        info
+    }
+
+    #[test]
+    fn r_ui_03_notices_are_drawn_at_full_strength_on_a_frozen_clock() {
+        // A notice shows in full the frame it appears and stays so while the frame clock stands
+        // still (#136); only its own age, never egui's clock, fades it.
+        let info = with_notices(MAX_NOTICES);
+        let MatchInfo::Playing(view) = &info.game else {
+            unreachable!()
+        };
+        let mut extra: Vec<Color32> = view
+            .tints
+            .iter()
+            .map(|&[r, g, b]| Color32::from_rgb(r, g, b))
+            .collect();
+        extra.push(theme::MUTED.gamma_multiply(game::DISABLED_ALPHA));
+        let ctx = context();
+        let mut hud = Hud::default();
+        for n in 0..3 {
+            let shapes = painted(&ctx, &mut hud, &info, 0.0);
+            assert_full_strength_with(&shapes, &extra, &format!("frame {n}"));
+        }
+        for slot in 0..MAX_NOTICES {
+            assert!(
+                shown(&ctx, notice::slot_id(slot)).is_some(),
+                "notice {slot}"
+            );
+        }
+    }
+
+    #[test]
+    fn r_ui_03_a_tap_on_a_notice_is_the_notices_and_centres_the_tile_it_names() {
+        let ctx = context();
+        let mut hud = Hud::default();
+        let info = with_notices(2);
+        area(&ctx, &mut hud, &info, SCREEN, notice::slot_id(1));
+        let first = shown(&ctx, notice::slot_id(0)).unwrap();
+        let second = shown(&ctx, notice::slot_id(1)).unwrap();
+        assert!(covers(&ctx, first.center()) && covers(&ctx, second.center()));
+        // Along the whole touch height.
+        for y in [first.top() + 1.0, first.center().y, first.bottom() - 1.0] {
+            assert_eq!(
+                click(&ctx, &mut hud, &info, pos2(first.center().x, y)),
+                [HudAction::Centre(cl_model::TileId(0))]
+            );
+        }
+        // A notice without a tile takes the tap and does nothing with it.
+        assert!(click(&ctx, &mut hud, &info, second.center()).is_empty());
+        // Beside the stack the planet is bare.
+        assert!(!covers(&ctx, pos2(SCREEN.left() + 80.0, first.center().y)));
+    }
+
+    #[test]
+    fn r_ui_03_notices_stay_in_the_safe_area_and_clear_of_the_hud() {
+        let phone = Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0));
+        let sideways = Rect::from_min_size(Pos2::ZERO, vec2(844.0, 390.0));
+        let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
+        // A notch and a home indicator on the phone, a notch at the side when it lies down.
+        let insets = |top, left, bottom| {
+            egui::SafeAreaInsets(egui::epaint::MarginF32 {
+                left,
+                right: 0.0,
+                top,
+                bottom,
+            })
+        };
+        let cases = [
+            (SCREEN, insets(0.0, 0.0, 0.0)),
+            (desktop, insets(0.0, 0.0, 0.0)),
+            (phone, insets(47.0, 0.0, 34.0)),
+            (sideways, insets(0.0, 47.0, 21.0)),
+        ];
+        for (screen, safe) in cases {
+            for debug in [false, true] {
+                let ctx = context();
+                let mut hud = Hud {
+                    debug,
+                    ..Hud::default()
+                };
+                let info = with_notices(MAX_NOTICES);
+                for _ in 0..3 {
+                    let input = RawInput {
+                        screen_rect: Some(screen),
+                        safe_area_insets: Some(safe),
+                        ..RawInput::default()
+                    };
+                    let mut output = ctx.run_ui(input, |ctx| {
+                        hud.ui(ctx, &info);
+                    });
+                    output.textures_delta.clear();
+                }
+                let content = ctx.content_rect();
+                let notices: Vec<Rect> = (0..MAX_NOTICES)
+                    .map_while(|slot| shown(&ctx, notice::slot_id(slot)))
+                    .collect();
+                if !debug && screen != sideways {
+                    assert_eq!(notices.len(), MAX_NOTICES, "{screen:?}: room for every one");
+                }
+                if !debug {
+                    assert!(!notices.is_empty(), "{screen:?}: room for the newest");
+                }
+                let mut panels: Vec<Rect> = [toggle_id(), game::status_id(), game::bar_id()]
+                    .into_iter()
+                    .filter_map(|id| shown(&ctx, id))
+                    .collect();
+                if debug {
+                    panels.extend([readout_id(), controls_id()].map(|id| shown(&ctx, id).unwrap()));
+                }
+                for (i, n) in notices.iter().enumerate() {
+                    assert!(
+                        content.contains_rect(*n),
+                        "{screen:?}: {n:?} outside {content:?}"
+                    );
+                    assert!(n.height() >= MIN_TOUCH && n.width() >= MIN_TOUCH, "{n:?}");
+                    for panel in &panels {
+                        assert!(
+                            !panel.intersects(*n),
+                            "{screen:?} {debug}: {n:?} on {panel:?}"
+                        );
+                    }
+                    for other in &notices[i + 1..] {
+                        assert!(!other.intersects(*n), "{screen:?}: notices overlap");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn r_ui_03_no_notice_without_a_match_or_over_the_replay() {
+        let ctx = context();
+        let mut hud = Hud {
+            debug: true,
+            ..Hud::default()
+        };
+        let mut info = with_notices(1);
+        area(&ctx, &mut hud, &info, SCREEN, notice::slot_id(0));
+        hud.replay.open = true;
+        area(&ctx, &mut hud, &info, SCREEN, game::status_id());
+        assert_eq!(
+            shown(&ctx, notice::slot_id(0)),
+            None,
+            "the replay has its own readout"
+        );
+        hud.replay.open = false;
+        info.game = MatchInfo::None;
+        area(&ctx, &mut hud, &info, SCREEN, game::status_id());
+        assert_eq!(shown(&ctx, notice::slot_id(0)), None);
     }
 
     #[test]

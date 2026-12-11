@@ -116,7 +116,8 @@ impl Settings {
             | HudAction::NewContinents
             | HudAction::ClearTerritory
             | HudAction::ClearCover
-            | HudAction::Game(_) => return false,
+            | HudAction::Game(_)
+            | HudAction::Centre(_) => return false,
         }
         true
     }
@@ -147,6 +148,8 @@ pub enum HudAction {
     ClearCover,
     /// A game button: a command for the current faction, or undo.
     Game(GameAction),
+    /// A tap on a notice that names this tile: centre the camera on it (R-UI-03).
+    Centre(TileId),
 }
 
 /// Farmland counts, present when any field grows.
@@ -322,7 +325,7 @@ pub fn tiles_label(n: u8) -> String {
 }
 
 /// Everything the HUD displays; the app fills it each frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HudInfo {
     /// The stats grid.
     pub readout: Readout,
@@ -340,6 +343,8 @@ pub struct HudInfo {
     pub settings: Settings,
     /// The game HUD's content: nothing, the offer to start a match, or the match.
     pub game: MatchInfo,
+    /// The match's notices on screen, newest first (R-UI-03); drawn only with a match.
+    pub notices: Vec<crate::ShownNotice>,
 }
 
 impl Default for HudInfo {
@@ -353,6 +358,7 @@ impl Default for HudInfo {
             build: "",
             settings: Settings::default(),
             game: MatchInfo::None,
+            notices: Vec::new(),
         }
     }
 }

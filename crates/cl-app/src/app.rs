@@ -493,7 +493,37 @@ impl App {
                 Some(game) => MatchInfo::Playing(Box::new(game.view().clone())),
                 None => MatchInfo::None,
             },
+            notices: match &self.game {
+                Some(game) if self.notices_run() => game.notices().shown(self.motion.get()),
+                _ => Vec::new(),
+            },
         }
+    }
+
+    /// Whether the match's notices are on screen and ageing (R-UI-03): not while a menu or the
+    /// replay viewer holds the screen, where the stack waits, nor under the victory screen, which
+    /// nothing may cover.
+    fn notices_run(&self) -> bool {
+        !self.paused() && self.victory.is_none()
+    }
+
+    /// Ages the match's notices by one frame of `frame_ms` milliseconds, while they are on screen.
+    fn age_notices(&mut self, frame_ms: f64) {
+        if !self.notices_run() {
+            return;
+        }
+        if let Some(game) = self.game.as_mut() {
+            game.notices_mut().advance(frame_ms);
+        }
+    }
+
+    /// A tap on a notice that names `tile`: the camera turns to show it (R-UI-03).
+    fn centre_on(&mut self, tile: TileId) {
+        let Some(planet) = self.planets.get(&self.active) else {
+            return;
+        };
+        self.follow
+            .centre(tile, &planet.world().sphere, self.trackball.orientation);
     }
 
     fn ensure_egui(&mut self, window: &Window, gpu: &Gpu) {
@@ -1072,10 +1102,11 @@ impl App {
                 continue;
             }
             match action {
-                // The HUD hides the game panels over a replay; a press that raced the window
-                // opening must not act on a match the screen does not show.
-                HudAction::Game(_) if self.paused() => {}
+                // The HUD hides the game panels and the notices over a replay; a press that raced
+                // the window opening must not act on a match the screen does not show.
+                HudAction::Game(_) | HudAction::Centre(_) if self.paused() => {}
                 HudAction::Game(a) => self.act(gpu, a),
+                HudAction::Centre(tile) => self.centre_on(tile),
                 // The world tools are the sandbox's; the HUD turns them off during a match, and a
                 // stray one must not swap the match's world for another.
                 HudAction::SetFrequency(_)
@@ -1114,6 +1145,8 @@ impl App {
             return;
         };
         let tick = paced.tick;
+        // One frame of the clock that stands still while the app is paused: what the notices age by.
+        let frame_ms = paced.shown_ms - self.shown_ms;
         self.shown_ms = paced.shown_ms;
         self.follow.set_reduced(reduced);
         self.ensure_egui(&window, gpu);
@@ -1138,6 +1171,7 @@ impl App {
         }
         let replay_info = self.viewer.info();
         self.show_match_victory();
+        self.age_notices(frame_ms);
         self.apply_taps(gpu, false);
         self.apply_keys(gpu);
         self.step_opponents(gpu);
@@ -1675,6 +1709,66 @@ mod tests {
 
     fn tiny() -> Session {
         Session::start(Level::parse(TINY).unwrap()).unwrap()
+    }
+
+    /// How many notices the match in `app` has on screen.
+    fn notices(app: &App) -> usize {
+        app.game.as_ref().map_or(0, |g| g.notices().len())
+    }
+
+    /// Ages the notices of `app` by more frames than a notice lives, at the largest step.
+    fn age_past_a_notices_life(app: &mut App) {
+        let frames = ((cl_ui::NOTICE_MS + cl_ui::FADE_MS) / cl_ui::MAX_STEP_MS).ceil() as usize;
+        for _ in 0..=frames {
+            app.age_notices(cl_ui::MAX_STEP_MS);
+        }
+    }
+
+    fn one_notice() -> Vec<cl_ui::Notice> {
+        vec![cl_ui::Notice {
+            faction: cl_model::Faction::Yellow,
+            text: "Yellow: no change".to_owned(),
+            tile: None,
+        }]
+    }
+
+    #[test]
+    fn r_ui_03_notices_wait_under_a_menu_the_replay_and_the_victory_screen() {
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
+        let mut game = Game::new(tiny());
+        game.notices_mut().push(one_notice(), None);
+        app.game = Some(game);
+        assert!(app.menu.screen().is_menu());
+        age_past_a_notices_life(&mut app);
+        assert_eq!(notices(&app), 1, "the stack waits under a menu");
+        app.menu.started();
+        app.hud.debug = true;
+        app.hud.replay.open = true;
+        age_past_a_notices_life(&mut app);
+        assert_eq!(notices(&app), 1, "and under the replay viewer");
+        app.hud.replay.open = false;
+        let (won, events) = crate::victory::scripted_victory();
+        app.observe(&won, &events);
+        assert!(app.victory.is_some());
+        age_past_a_notices_life(&mut app);
+        assert_eq!(notices(&app), 1, "and under the victory screen");
+        app.victory = None;
+        app.menu.started();
+        age_past_a_notices_life(&mut app);
+        assert_eq!(notices(&app), 0, "on the match it lives its time and goes");
+    }
+
+    #[test]
+    fn r_ui_03_a_tap_on_a_notice_before_any_planet_does_nothing() {
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
+        app.centre_on(TileId(3));
+        assert!(!app.following());
     }
 
     #[test]

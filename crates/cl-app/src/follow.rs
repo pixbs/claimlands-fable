@@ -428,6 +428,29 @@ impl Follow {
         }
     }
 
+    /// Turns the planet to show `tile` because the human asked to see it (a tap on a notice,
+    /// R-UI-03). Whatever was still queued is dropped, as a press on the planet drops it; then one
+    /// glide along the shortest arc from `current` brings the tile under the camera, with no rest
+    /// after it, so the human's orders are held no longer than the glide. Under reduced motion the
+    /// planet jumps. Nothing of a turn's budget is spent. A tile beyond the board leaves the follow
+    /// as it was.
+    pub fn centre(&mut self, tile: TileId, sphere: &HexSphere, current: Quat) {
+        let Some(center) = sphere.tiles.get(tile.index()).map(|t| t.center) else {
+            return;
+        };
+        self.interrupt();
+        let from = Rot::from_quat(current);
+        let arc = aim(from, center);
+        self.legs.push_back(Leg {
+            begin: 0.0,
+            glide: glide_ms(arc.angle, self.reduced),
+            pause: 0.0,
+            from,
+            arc,
+            to: arc.at(1.0).after(from).normalize(),
+        });
+    }
+
     /// Stops following where the camera is: the planet keeps the orientation it was last given.
     pub fn interrupt(&mut self) {
         self.legs.clear();
@@ -1077,5 +1100,37 @@ mod tests {
             play(&mut f, 0.0)
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn r_ui_03_centre_brings_the_tile_under_the_camera_and_holds_nothing_after() {
+        let sphere = sphere();
+        let tile = TileId(17);
+        let center = sphere.tiles[tile.index()].center;
+        for reduced in [false, true] {
+            let mut follow = Follow::new(reduced);
+            follow.centre(tile, &sphere, Quat::IDENTITY);
+            assert!(follow.busy());
+            let mut now = 0.0;
+            let mut last = None;
+            while let Some(q) = follow.step(now) {
+                last = Some(q);
+                now += 16.0;
+            }
+            let shown = world(last.expect("one frame at least"), center);
+            assert!(
+                (shown[2] / len(shown) - 1.0).abs() < 1e-5,
+                "{shown:?} under the camera"
+            );
+            let glide = if reduced { 0.0 } else { GLIDE_MS_MAX };
+            assert!(now <= glide + 32.0, "no rest after the glide: {now}");
+            assert!(!follow.busy());
+        }
+        // Off the board: nothing changes, not even a follow in progress.
+        let mut follow = Follow::new(false);
+        follow.centre(tile, &sphere, Quat::IDENTITY);
+        let before = follow.clone();
+        follow.centre(TileId(1_000_000), &sphere, Quat::IDENTITY);
+        assert_eq!(follow, before);
     }
 }
