@@ -12,6 +12,7 @@ use crate::constants::{
 use crate::feeding::feed_towns;
 use crate::forest::grow_forests;
 use crate::state::{GameState, Territory, Treasury, Unit, territories, territory_of};
+use crate::upkeep::pay_upkeep;
 
 /// Applies `cmd` for the current faction. On `Err` the state is unchanged.
 pub fn apply(
@@ -188,9 +189,11 @@ fn upgrade(state: &mut GameState, board: &dyn Board, at: TileId) -> Result<Vec<E
 }
 
 /// R-TURN-02: for each territory of the faction that ends its turn, income (R-ECO-01..03), then
-/// town feeding (R-ECO-04); then the next living faction moves, and the `EndTurn` that completes
-/// a full round grows forests (R-FOR-03) and increments `turn`. Upkeep and the victory check are
-/// backlog rules (R-UNIT-02/03, R-VIC-*).
+/// unit upkeep and starvation (R-UNIT-02/03), then town feeding (R-ECO-04) from the wheat the
+/// units left, because wheat feeds units before towns (R-ECO-05); then the next living faction
+/// moves, and the `EndTurn` that completes a full round grows forests (R-FOR-03) and increments
+/// `turn`. The victory check is a backlog rule (R-VIC-*). A territory without a capital has no
+/// treasury and skips the economy until R-CAP-02 guarantees one.
 fn end_turn(state: &mut GameState, board: &dyn Board) -> Vec<Event> {
     let mut events = Vec::new();
     let ending = state.current;
@@ -222,8 +225,7 @@ fn end_turn(state: &mut GameState, board: &dyn Board) -> Vec<Event> {
             gold: income.gold,
             wheat: income.wheat,
         });
-        // TODO(#25): unit upkeep and starvation (R-UNIT-02/03) run here, so that wheat feeds
-        // units before towns (R-ECO-05).
+        events.extend(pay_upkeep(state, &territory, capital));
         events.extend(feed_towns(state, &territory, capital));
     }
 
