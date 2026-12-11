@@ -57,6 +57,33 @@ Reduced motion is read once at start-up. The web reads `prefers-reduced-motion: 
 prototype does. Android and iOS read no system setting yet and always animate; following their
 reduce-motion switches, and pausing while backgrounded, is issue #45.
 
+## Debug panel
+
+Hidden behind the `≡` button (top right), as in the prototype; the painting rail (Fields, Forest,
+Town) stays on screen at the left. The controls keep the prototype's ranges, defaults and effects
+(hex-planet.html 138–173, 2975–3053):
+
+| Control | Range, default | Effect |
+|---|---|---|
+| Hex size | 2–12, 8 | shows the world of that size; every size is kept once built and the rest are built one a frame in the background |
+| Pixel size | 1× 2× 3× 4×, 3× | screen pixels per render texel |
+| Air | Off / On, On | atmosphere shell and halo |
+| Clouds | Off / On, On | the three cloud decks |
+| Edges | Off / On, Off | the debug edge ribbons |
+| Drift | Off / On, Off | idle spin once a flick has died |
+| Click | Claim, Sculpt, Fields, Forest, Houses; Houses | what a tap on a tile does |
+| New continents | — | regrows the current size from a new seed; its edits are lost |
+| Clear territory / Clear cover | — | releases every claim / lifts every cover |
+
+Decided where the prototype gives no answer:
+
+| Gap | Decision | Status |
+|---|---|---|
+| Seed of "New continents" | drawn from a `Mulberry32` stream seeded with the opening world's seed, `floor(r × 1e9)`, instead of `Math.random()`, so a session's rerolls replay | decided |
+| Capitals | the debug edits leave a capital tile untouched; the prototype has no capitals, and releasing one would leave a seat without an owner | decided |
+| Claim owner | the claimant is `Faction::Red`, the prototype's owner `0` | decided |
+| Readout extras | `Seed` and `Target` rows follow the prototype's nine, to reproduce a screenshot | decided |
+
 ## Fidelity checks
 
 - Fixtures: every texture as PNG, every mesh as exact `f32` hashes (`docs/testing.md`).
@@ -76,3 +103,19 @@ palette, world-pixel dimensions and placement rules. It excludes the later compa
 fixed castle compositions. These supplemental designs extend the frozen prototype with new game
 objects; they do not revise its scenery or fixtures. Issue #34 owns Rust units/stars, #72 owns
 Rust procedural capital meshes, and #11 remains the exact prototype village port.
+
+### Units and stars in the game (decided, #34)
+
+The reference pack settles the figures and the star; these choices settle what it leaves to the
+game. `cl-scenery/src/units.rs` and `stars.rs` hold the constants.
+
+| Question | Decision | Why |
+|---|---|---|
+| Which pawn look | `UnitLook::pawn`, A by default, one look for every pawn | Pawn A/B are one unit kind; the snapshot has no per-unit look, and a look rolled per tile would change a pawn's hat whenever it moves |
+| Faction colours | `FACTION_TINTS`: red `#b44e36`, yellow `#d7b543`, green `#4c813a`, blue `#4c92b2`; a parameter in `UnitLook::tints` | the four faction choices of the reference pack's pages, blue its default; the capital banners fly the same four |
+| Cover top under a unit | an upper bound per cover kind from the cover builders' constants: none 0, field 3, forest 15.432, town 8.439, capital 14 WP | every unit on a kind of cover stands at one height, and the 2-WP gap holds against the tallest crown or chimney the builders can grow on the unit's own tile; a test grows each cover for 24 seeds at three frequencies against it |
+| Capital top before #72 | `CAPITAL_TOP_WP` = 14: keep at most 8, one merlon course, pole at most 5 | the star must clear the banner of any layout the pack can generate |
+| Unit facing | model `+z` toward the planet's `+y` pole, square to the tile's facet | neighbouring units face one way instead of a per-tile random heading |
+| Unit and capital on one tile | one star, above the unit, shown for either flag | the unit stands over the castle; two stars would stack into each other |
+| Star mount | `build_stars` takes the camera's orientation in the planet's frame as a quaternion and rebuilds the star mesh per frame | the planet turns under a fixed camera, so the mount must be expressed in the frame the mesh is drawn in |
+| Reduced motion | `StarClock::advance` does not move under reduced motion; the star keeps its last angle | matches the pack's viewer, which pauses the spin rather than hiding the star |

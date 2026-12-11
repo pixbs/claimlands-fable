@@ -16,6 +16,8 @@ pub const MUTED: Color32 = Color32::from_rgb(0x8b, 0x80, 0x9c);
 pub const GOLD: Color32 = Color32::from_rgb(0xf2, 0xb4, 0x5c);
 /// Accent for focus and the hover ring.
 pub const TEAL: Color32 = Color32::from_rgb(0x58, 0xc2, 0xb0);
+/// Text and icons on a gold, pressed control.
+pub const INK: Color32 = Color32::from_rgb(0x1a, 0x12, 0x04);
 
 /// Installs the palette: square corners, thin lines, monospace text.
 pub fn apply(ctx: &egui::Context) {
@@ -39,9 +41,9 @@ fn style_prototype(style: &mut egui::Style) {
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, MUTED);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
     v.widgets.active.bg_fill = GOLD;
-    v.widgets.active.fg_stroke = Stroke::new(1.0, Color32::from_rgb(0x1a, 0x12, 0x04));
+    v.widgets.active.fg_stroke = Stroke::new(1.0, INK);
     v.selection.bg_fill = GOLD;
-    v.selection.stroke = Stroke::new(1.0, Color32::from_rgb(0x1a, 0x12, 0x04));
+    v.selection.stroke = Stroke::new(1.0, INK);
     for w in [
         &mut v.widgets.noninteractive,
         &mut v.widgets.inactive,
