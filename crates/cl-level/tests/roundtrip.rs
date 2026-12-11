@@ -1,5 +1,6 @@
 #![allow(clippy::pedantic, clippy::print_stderr, clippy::print_stdout)]
-//! Property test: any valid `Level` serialises to a line that parses back to the same `Level`.
+//! Property tests: any valid `Level` serialises to a line that parses back to the same `Level`, and
+//! the parser turns any text into a `Level` or an error, never a panic.
 
 use cl_level::{AiSpec, Level, TileDiff, Victory};
 use cl_model::world::tile_count;
@@ -192,6 +193,48 @@ proptest! {
         match level.validate() {
             Ok(()) => prop_assert_eq!(Level::parse(&text), Ok(level), "{}", text),
             Err(e) => prop_assert!(Level::parse(&text).is_err(), "{} parses but validate says {}", text, e),
+        }
+    }
+}
+
+/// Text built from the pieces of the format plus arbitrary characters, so that the parser meets
+/// near-valid and outright garbage input alike.
+fn level_text() -> impl Strategy<Value = String> {
+    let piece = prop_oneof![
+        Just("CL1".to_owned()),
+        Just(";ai=Y:".to_owned()),
+        Just(";tiles=".to_owned()),
+        Just(";victory=majority:".to_owned()),
+        Just(";".to_owned()),
+        Just("=".to_owned()),
+        Just(",".to_owned()),
+        Just(":".to_owned()),
+        Just("-".to_owned()),
+        prop::sample::select(vec![
+            "n", "seed", "players", "human", "ai", "land", "forest", "victory", "tiles", "name",
+            "majority", "h", "i",
+        ])
+        .prop_map(str::to_owned),
+        "[0-9]{1,4}",
+        "[LSEFOTCRYGBNpwk]{1,4}",
+        any::<char>().prop_map(String::from),
+        "\\PC{0,3}",
+    ];
+    prop::collection::vec(piece, 0..24).prop_map(|v| format!("CL1;n=2;{}", v.concat()))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 2048, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn parse_never_panics_and_what_it_accepts_round_trips(text in level_text()) {
+        if let Ok(level) = Level::parse(&text) {
+            let canonical = level.to_string();
+            prop_assert_eq!(Level::parse(&canonical), Ok(level.clone()), "{}", canonical);
+            prop_assert!(level.validate().is_ok());
+            if let Err(e) = level.to_snapshot() {
+                prop_assert_eq!(e.field(), "tiles", "{}", e);
+            }
         }
     }
 }

@@ -23,7 +23,8 @@ letters  = [ "L" | "S" ] [ "E" | "F" | "O" | "T" | "C" ] [ "R" | "Y" | "G" | "B"
 ```
 
 Letters may appear in any order; each class at most once. Serialisation writes them in the order
-terrain, cover, owner, unit.
+terrain, cover, owner, unit. Likewise `h` and `i` in `ai` may come in either order, each at most once.
+`int` is ASCII digits only: no sign, no spaces.
 
 ## Fields
 
@@ -58,7 +59,8 @@ Unknown keys, duplicate keys (except `ai`), out-of-range values, malformed entri
 `10n² + 2`, factions not in play, a faction both human and AI, and a resulting world that fails
 `WorldSnapshot::validate` (for example a capital without an owner) are all errors. Each names the
 offending field (`LevelError::field`: a key, `version` for the leading tag, or the malformed field
-text) and, for tiles, the entry or the tile id. Nothing is silently ignored. `Level::validate` checks
+text) and, for tiles, the entry or the tile id. Nothing is silently ignored, and no input makes the
+parser panic (fuzzed by a proptest). `Level::validate` checks
 the same rules on a `Level` built in code, so every `Level` it accepts round-trips through the string.
 
 ## Editor

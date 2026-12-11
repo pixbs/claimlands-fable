@@ -10,7 +10,7 @@ editor output and shared custom levels all pass through here.
 | Item | Role |
 |---|---|
 | `Level` | Parsed level; `Level::parse(&str)`, `Display` (canonical serialisation), `validate()` (every rule `parse` enforces, checked on the data) |
-| `Level::to_snapshot()` | Generates terrain and cover from `n`/`seed` (seed 0 = all sea), then applies `tiles`; `Err` for impossible tiles |
+| `Level::to_snapshot()` | Generates terrain and cover from `n`/`seed` (seed 0 = all sea), then applies `tiles`; `Err` for a level `validate()` rejects or impossible tiles |
 | `AiSpec`, `Victory`, `TileDiff` | Level fields as data |
 | `LevelError` | Every parse or validation failure; `field()` names the offending key, and the message names it too |
 | `FORMAT_VERSION` | `"CL1"`; unknown versions are rejected |
@@ -18,6 +18,8 @@ editor output and shared custom levels all pass through here.
 ## Invariants
 - `parse(level.to_string()) == level` for every `Level` that `validate()` accepts, and `parse` rejects
   the serialisation of every `Level` that `validate()` rejects (proptests).
+- `parse` returns `Ok` or `Err` for any text, never panics (proptest over format fragments and
+  arbitrary characters); what it accepts round-trips.
 - Unknown keys, duplicate keys, out-of-range values and tile ids beyond `10n² + 2` are errors, never
   silently ignored.
 - The snapshot produced always passes `WorldSnapshot::validate()`.

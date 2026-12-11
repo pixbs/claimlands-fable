@@ -189,10 +189,18 @@ fn value_err(key: &str, value: &str, reason: impl Into<String>) -> LevelError {
     }
 }
 
+/// Parses the grammar's `int`: ASCII digits only, so `+5` or ` 5` are rejected rather than
+/// silently rewritten by `str::parse`.
+fn parse_int<T: std::str::FromStr>(text: &str) -> Option<T> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
 fn parse_u8(key: &str, value: &str, range: std::ops::RangeInclusive<u8>) -> Result<u8, LevelError> {
-    let v: u8 = value
-        .parse()
-        .map_err(|_| value_err(key, value, "expected a small integer"))?;
+    let v: u8 =
+        parse_int(value).ok_or_else(|| value_err(key, value, "expected a small integer"))?;
     if !range.contains(&v) {
         return Err(value_err(
             key,
@@ -235,23 +243,26 @@ fn parse_ai(value: &str) -> Result<AiSpec, LevelError> {
         hostility: DEFAULT_HOSTILITY,
         intelligence: DEFAULT_INTELLIGENCE,
     };
-    for part in rest.split(',').filter(|p| !p.is_empty()) {
-        match part.split_at(1) {
-            ("h", n) => {
-                spec.hostility = parse_u8(key, n, 0..=100)
-                    .map_err(|_| value_err(key, value, "h expects 0..=100"))?
+    let (mut hostility, mut intelligence) = (false, false);
+    for part in rest.split(',').filter(|_| !rest.is_empty()) {
+        if let Some(n) = part.strip_prefix('h') {
+            if std::mem::replace(&mut hostility, true) {
+                return Err(value_err(key, value, "h given twice"));
             }
-            ("i", n) => {
-                spec.intelligence =
-                    parse_u8(key, n, 0..=3).map_err(|_| value_err(key, value, "i expects 0..=3"))?
+            spec.hostility = parse_u8(key, n, 0..=100)
+                .map_err(|_| value_err(key, value, "h expects 0..=100"))?;
+        } else if let Some(n) = part.strip_prefix('i') {
+            if std::mem::replace(&mut intelligence, true) {
+                return Err(value_err(key, value, "i given twice"));
             }
-            _ => {
-                return Err(value_err(
-                    key,
-                    value,
-                    format!("unknown AI property {part:?}"),
-                ));
-            }
+            spec.intelligence =
+                parse_u8(key, n, 0..=3).map_err(|_| value_err(key, value, "i expects 0..=3"))?;
+        } else {
+            return Err(value_err(
+                key,
+                value,
+                format!("unknown AI property {part:?}"),
+            ));
         }
     }
     Ok(spec)
@@ -289,13 +300,11 @@ fn parse_tile(entry: &str) -> Result<TileDiff, LevelError> {
     let (range, letters) = entry.split_at(digits_end);
     let (from, to) = match range.split_once('-') {
         Some((a, b)) => (
-            a.parse::<u32>().map_err(|_| err("bad range start"))?,
-            b.parse::<u32>().map_err(|_| err("bad range end"))?,
+            parse_int::<u32>(a).ok_or_else(|| err("bad range start"))?,
+            parse_int::<u32>(b).ok_or_else(|| err("bad range end"))?,
         ),
         None => {
-            let id = range
-                .parse::<u32>()
-                .map_err(|_| err("expected a tile id"))?;
+            let id = parse_int::<u32>(range).ok_or_else(|| err("expected a tile id"))?;
             (id, id)
         }
     };
@@ -377,9 +386,8 @@ impl Level {
                     has_n = true;
                 }
                 "seed" => {
-                    level.seed = value
-                        .parse()
-                        .map_err(|_| value_err(key, value, "expected 0..=4294967295"))?
+                    level.seed = parse_int(value)
+                        .ok_or_else(|| value_err(key, value, "expected 0..=4294967295"))?
                 }
                 "players" => level.players = parse_u8(key, value, 2..=4)?,
                 "human" => level.humans = parse_factions(key, value)?,
@@ -538,8 +546,11 @@ impl Level {
     }
 
     /// The starting world: generated terrain and cover (none when `seed == 0`), then every diff.
-    /// Fails when the diffs produce an impossible tile, such as a capital without an owner.
+    /// Fails when the level breaks a rule of [`Level::validate`] (a `Level` built in code need not
+    /// have been parsed), or when the diffs produce an impossible tile, such as a capital without an
+    /// owner.
     pub fn to_snapshot(&self) -> Result<WorldSnapshot, LevelError> {
+        self.validate()?;
         let sphere = HexSphere::build(self.frequency);
         let mut world = WorldSnapshot::new(self.frequency, self.seed);
         if self.seed != 0 {
@@ -770,6 +781,57 @@ mod tests {
         let err = world.expect_err("capital without owner");
         assert_eq!(err.field(), "tiles");
         assert!(err.to_string().contains("tile #7"), "{err}");
+    }
+
+    #[test]
+    fn malformed_values_are_errors_not_panics() {
+        let cases: &[(&str, &str)] = &[
+            ("CL1;n=2;ai=Y:é5", "ai"),
+            ("CL1;n=2;ai=Y:hé", "ai"),
+            ("CL1;n=2;ai=Y:h1,h2", "ai"),
+            ("CL1;n=2;ai=Y:i1,i2", "ai"),
+            ("CL1;n=2;ai=Y:,,", "ai"),
+            ("CL1;n=2;ai=Y:h1,", "ai"),
+            ("CL1;n=+2", "n"),
+            ("CL1;n=2;seed=+1", "seed"),
+            ("CL1;n=2;seed=4294967296", "seed"),
+            ("CL1;n=2;victory=majority:+5,3", "victory"),
+            ("CL1;n=2;tiles=5-L", "tiles"),
+            ("CL1;n=2;tiles=-5L", "tiles"),
+            ("CL1;n=2;tiles=1-2-3L", "tiles"),
+            ("CL1;n=2;tiles=99999999999L", "tiles"),
+            ("CL1;n=2;tiles=5é", "tiles"),
+            ("CL1;n=2;name=é", "name"),
+        ];
+        for (text, field) in cases {
+            let err = Level::parse(text).expect_err(text);
+            assert_eq!(err.field(), *field, "{text}: {err}");
+        }
+        let ok = Level::parse("CL1;n=2;ai=Y:;ai=G:i2,h7;players=3").unwrap();
+        assert_eq!(ok.ai[0].hostility, DEFAULT_HOSTILITY);
+        assert_eq!((ok.ai[1].hostility, ok.ai[1].intelligence), (7, 2));
+    }
+
+    #[test]
+    fn to_snapshot_rejects_an_invalid_level_built_in_code() {
+        let level = Level {
+            frequency: 2,
+            tiles: vec![TileDiff {
+                from: 0,
+                to: 9999,
+                terrain: Some(Terrain::Land),
+                cover: None,
+                owner: None,
+                unit: None,
+            }],
+            ..Level::default()
+        };
+        assert_eq!(level.to_snapshot().unwrap_err().field(), "tiles");
+        let level = Level {
+            frequency: 40,
+            ..Level::default()
+        };
+        assert_eq!(level.to_snapshot().unwrap_err().field(), "n");
     }
 
     #[test]
