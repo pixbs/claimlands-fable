@@ -33,7 +33,7 @@ pub struct AiSpec {
     pub faction: Faction,
     /// 0 = passive, 100 = attacks at every chance.
     pub hostility: u8,
-    /// 0 = random legal moves, 3 = strongest tier.
+    /// 0 = passes, 1 = random legal moves, 3 = strongest tier (`docs/design/ai.md`).
     pub intelligence: u8,
 }
 
