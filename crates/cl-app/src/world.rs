@@ -257,7 +257,10 @@ impl World {
                 place_stars = true;
             }
         }
-        if place_stars {
+        // The stars, like the castles, also follow the snapshot itself: a treasury change can flip
+        // a flag on tiles no event names, so any tile whose star could differ places them again,
+        // whatever the plan says.
+        if place_stars || availability_changed(&before, &self.snapshot) {
             self.stars = StarPlaces::place(
                 &self.snapshot,
                 &self.frames,
@@ -268,6 +271,17 @@ impl World {
         }
         rebuilt
     }
+}
+
+/// Whether anything a star reads on its own tile differs between two snapshots of one world: the
+/// availability flags, the unit (whose top a star clears) or the cover (a capital's castle). The
+/// level is not here; a level change always comes through [`Dirty::level_changed`].
+fn availability_changed(before: &WorldSnapshot, after: &WorldSnapshot) -> bool {
+    before
+        .tiles
+        .iter()
+        .zip(&after.tiles)
+        .any(|(a, b)| (a.unit, a.can_build, a.cover) != (b.unit, b.can_build, b.cover))
 }
 
 /// The prototype's `refreshCover`: every cover layer, rebuilt whole. Each builder returns `None`
@@ -588,6 +602,31 @@ mod tests {
             w.update(w.snapshot.clone(), &Dirty::default()),
             Rebuilt::default()
         );
+    }
+
+    #[test]
+    fn availability_that_no_event_names_still_moves_the_stars() {
+        let session = Session::start(Level::parse(ARMIES).unwrap()).unwrap();
+        let mut w = World::build(session.board().clone(), session.snapshot());
+        let mut s = w.snapshot.clone();
+        // Red's capital can no longer build and Yellow's pawn can act, with no event to say so.
+        s.tile_mut(TileId(0)).can_build = false;
+        s.tile_mut(TileId(6)).unit.as_mut().unwrap().can_act = true;
+        let rebuilt = w.update(s.clone(), &Dirty::default());
+        assert_eq!(
+            rebuilt,
+            Rebuilt {
+                stars: true,
+                ..Rebuilt::default()
+            }
+        );
+        assert_same(
+            &w,
+            &World::build(w.sphere.clone(), s),
+            "silent availability",
+        );
+        assert!(!w.stars.tiles().any(|t| t == TileId(0)));
+        assert!(w.stars.tiles().any(|t| t == TileId(6)));
     }
 
     #[test]

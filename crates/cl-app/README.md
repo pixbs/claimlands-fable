@@ -85,7 +85,9 @@ no desktop binary. Local runs use the web build.
   | `TurnStarted`, `TreasuryChanged` (who can act, which capital can afford something) | `StarPlaces::place` |
 
   The stars are placed after the castles, whose pole tops the capital stars clear, and again
-  whenever the castles are rebuilt. `Dirty::between` tells a unit that came, went, moved, changed
+  whenever the castles are rebuilt. Like the castles, they also follow the snapshot itself: a
+  treasury change can flip `can_build` or `can_act` on tiles no event names, so any tile whose
+  unit, cover or availability flag differs places them again whatever the plan says. `Dirty::between` tells a unit that came, went, moved, changed
   rank or changed hands (units and stars) from a change of `can_act` or `can_build` alone (stars).
   Hungry towns and victory dirty nothing here. The atmosphere and the cloud decks sit at fixed
   heights and are never rebuilt.
