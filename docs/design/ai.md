@@ -82,21 +82,21 @@ make no difference against tier 1, which seldom threatens a capital; constructed
 ### Budget
 
 A whole tier-2 turn on Last Stand (frequency 8, 642 tiles, four factions) takes at most 50 ms in the
-web build, so playing it on the main thread stalls the view for at most three frames. Release builds,
-`wasm32` measured under Node:
+web build, so playing it on the main thread stalls the view for at most three frames. Release builds
+with forest growth (R-FOR-03), `wasm32` measured under Node over repeated runs:
 
 | Match on Last Stand | Slowest turn, native | Slowest turn, `wasm32` |
 |---|---|---|
-| Tier 2 on every seat at the level's hostility (146 turns) | 7 ms (mean 2.5 ms) | about 10 ms |
-| Tier 2 against three tier-1 players, hostility 0, four seeds | 22 ms | 26 ms |
-| The same at hostility 50 and 100 | 12 ms | 15 ms |
+| Tier 2 on every seat at the level's hostility (136 turns) | 9 ms (mean 2 ms) | 10–16 ms |
+| Tier 2 against three tier-1 players, hostility 0, four seeds | 20 ms | 19–25 ms |
+| The same at hostility 50 and 100 | 12 ms | 13 ms |
 
-Hostility 0 is the slowest case: it never attacks, so rival units survive while tier 2 grows over most
-of the planet and claims along a long border. Most of a turn is spent in `cl_rules::apply` and
-`cl_rules::legal_commands` on copies of the state and in rebuilding the model per destination; before
-the model was shared per destination that case took up to 63 ms in `wasm32`. The most commands any
-measured turn issued was 23, below the cap of 64. Re-measure the first row with `cargo test --release
--p cl-session --test ai_strength -- --ignored --nocapture`.
+Hostility 0 is the slowest case: it never attacks, so rival units survive while tier 2 claims along a
+long border. Most of a turn is spent in `cl_rules::apply` and `cl_rules::legal_commands` on copies of
+the state and in rebuilding the model per destination; before the model was shared per destination
+that case took up to 44 ms in `wasm32`. The most commands any measured turn issued was 26, below the
+cap of 64. Re-measure the first row with `cargo test --release -p cl-session --test ai_strength --
+--ignored --nocapture`.
 
 ## Hostility
 
