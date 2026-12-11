@@ -10,7 +10,8 @@ use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
 use cl_noise::Mulberry32;
 use cl_render::{Gpu, Renderer, SceneUniform};
 use cl_rules::Event;
-use cl_ui::{GameAction, Hud, HudAction, HudInfo, MatchInfo, Settings};
+use cl_session::{Recording, Session};
+use cl_ui::{GameAction, Hud, HudAction, HudInfo, MatchInfo, Settings, VictoryAction, VictoryInfo};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
@@ -22,7 +23,7 @@ use crate::dirty::Dirty;
 use crate::follow::Follow;
 use crate::game::{Game, Played};
 use crate::lifecycle::{Pacer, Transition};
-use crate::planet::{Layers, Planet, Shared};
+use crate::planet::{Layers, Planet, Shared, StarPose};
 use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
 use crate::space::Backdrop;
 use crate::time::now_ms;
@@ -177,6 +178,10 @@ pub struct App {
     keys: Vec<Intent>,
     /// The modifier keys held now.
     modifiers: ModifiersState,
+    /// The victory screen of the match that just ended, with that match's recording, on show until
+    /// the player leaves it. It opens by itself when the match reports its winner, and in a match
+    /// it is up whenever the finished match is on screen (`show_match_victory`).
+    victory: Option<Finished>,
     /// The replay viewer: the loaded recording, its autoplay and its clipboard traffic.
     viewer: Viewer,
     /// The worlds a replay on screen replaced, put back when the viewer closes; `None` while no
@@ -190,6 +195,24 @@ struct Live {
     active: u8,
     /// Each size the replay drew on, with the world it had then; `None` for a size not built yet.
     worlds: BTreeMap<u8, Option<cl_model::WorldSnapshot>>,
+}
+
+/// A decided match as the victory screen shows it.
+struct Finished {
+    /// What the screen draws.
+    info: VictoryInfo,
+    /// The whole match, for `REPLAY`.
+    recording: Recording,
+}
+
+impl Finished {
+    /// The victory screen of `session`, or `None` while its match runs.
+    fn of(session: &Session) -> Option<Finished> {
+        crate::victory::victory_info(session.state()).map(|info| Finished {
+            info,
+            recording: session.recording(),
+        })
+    }
 }
 
 /// A tap waiting for the next frame.
@@ -295,6 +318,45 @@ impl App {
             modifiers: ModifiersState::empty(),
             viewer: Viewer::default(),
             live: None,
+            victory: None,
+        }
+    }
+
+    /// Takes the events of a command `session` applied. The command that decides the match
+    /// (R-VIC-01/02) opens the victory screen on the session's statistics and recording.
+    pub fn observe(&mut self, session: &Session, events: &[Event]) {
+        if crate::victory::decides(events) {
+            self.victory = Finished::of(session);
+        }
+    }
+
+    /// Plays [`crate::victory::scripted_victory`] and shows its victory screen: the web build's
+    /// `?victory` opens the panel this way while the game has no match loop of its own. The planet
+    /// on screen stays the one the app opened on.
+    pub fn show_scripted_victory(&mut self) {
+        let (session, events) = crate::victory::scripted_victory();
+        self.observe(&session, &events);
+    }
+
+    /// Carries out what the victory screen asked for. Both buttons leave the screen.
+    fn apply_victory_action(&mut self, action: VictoryAction) {
+        let Some(finished) = self.victory.take() else {
+            return;
+        };
+        match action {
+            // The replay viewer lives behind the debug panels; it loads the match through its own
+            // text form, as a pasted recording would, and opens on its first command.
+            VictoryAction::Replay => {
+                self.hud.debug = true;
+                self.hud.replay.open = true;
+                self.viewer.act(
+                    cl_ui::ReplayAction::Load(finished.recording.to_string()),
+                    &mut self.hud.replay,
+                );
+            }
+            // TODO(#40): go to the main menu to set up the next match. Until then the finished
+            // match is left, and the play button offers the opening level again.
+            VictoryAction::NewMatch => self.game = None,
         }
     }
 
@@ -587,6 +649,16 @@ impl App {
     /// is hidden, since the scene shows the replay's world rather than the match's.
     fn replaying(&self) -> bool {
         self.hud.replay_open() || self.live.is_some()
+    }
+
+    /// Keeps a finished match's victory screen up whenever the match is on screen: it opens on the
+    /// frame after the deciding command (the human's or the computer's), and comes back when the
+    /// replay its `REPLAY` opened is closed, so only `NEW MATCH` leaves a finished match.
+    fn show_match_victory(&mut self) {
+        if self.victory.is_some() || self.replaying() {
+            return;
+        }
+        self.victory = self.game.as_ref().and_then(|g| Finished::of(g.session()));
     }
 
     /// Starts a match on the opening level and puts its world on show, replacing the cached world
@@ -900,6 +972,7 @@ impl App {
             }
         }
         let replay_info = self.viewer.info();
+        self.show_match_victory();
         self.apply_taps(gpu, false);
         self.apply_keys(gpu);
         self.step_opponents(gpu);
@@ -953,6 +1026,20 @@ impl App {
             planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());
             planet.set_camera_distance(&gpu.queue, self.camera.distance());
+            // The stars face the camera from the planet's frame and turn on the star clock.
+            let mount = self
+                .trackball
+                .rotation_to_planet(self.camera.orientation())
+                .to_array()
+                .map(f64::from);
+            planet.set_stars(
+                renderer,
+                &gpu.queue,
+                StarPose {
+                    mount,
+                    seconds: tick.spin,
+                },
+            );
         }
         if let Some(halo) = &mut self.halo {
             // No model matrix from the trackball: the halo belongs to the scene, not the planet.
@@ -1009,11 +1096,14 @@ impl App {
         let egui = self.egui.as_mut().expect("created above");
         let raw_input = egui.state.take_egui_input(&window);
         let hud = &mut self.hud;
+        let victory = self.victory.as_ref();
         let mut actions = Vec::new();
         let mut replay_action = None;
+        let mut victory_action = None;
         let output = egui.ctx.run_ui(raw_input, |ctx| {
             actions = hud.ui(ctx, &info);
             replay_action = hud.replay_ui(ctx, replay_info.as_ref());
+            victory_action = victory.and_then(|v| cl_ui::victory_ui(ctx, &v.info));
         });
         self.hud_input = false;
         for command in &output.platform_output.commands {
@@ -1074,6 +1164,9 @@ impl App {
         self.apply_actions(gpu, actions);
         if let Some(action) = replay_action {
             self.replay_action(action);
+        }
+        if let Some(action) = victory_action {
+            self.apply_victory_action(action);
         }
         self.apply_taps(gpu, true);
         // Sizes not yet shown are built in the background, one a frame and only once the opening
@@ -1397,6 +1490,90 @@ mod tests {
         assert_eq!(input.release(1), None, "the pinch travelled 40 px");
         // A release of a pointer that never went down, as when egui took the press.
         assert_eq!(input.release(MOUSE), None);
+    }
+
+    #[test]
+    fn r_stat_01_the_victory_screen_opens_when_the_match_is_decided() {
+        let mut app = App::new(WindowAttributes::default());
+        let shown = |app: &App| app.victory.as_ref().map(|f| f.info.clone());
+        assert_eq!(shown(&app), None, "no match has ended");
+        let level = cl_level::Level::parse(crate::victory::SCRIPTED_LEVEL).unwrap();
+        let mut session = Session::start(level).unwrap();
+        // An ordinary turn leaves the screen closed.
+        let events = session.apply(cl_rules::Command::EndTurn).unwrap();
+        app.observe(&session, &events);
+        assert_eq!(shown(&app), None);
+        // The deciding `EndTurn` opens it on the final state, with the match's recording.
+        let (won, events) = crate::victory::scripted_victory();
+        app.observe(&won, &events);
+        assert_eq!(shown(&app), crate::victory::victory_info(won.state()));
+        assert!(shown(&app).is_some());
+        assert_eq!(app.victory.as_ref().unwrap().recording, won.recording());
+        // A new match leaves the screen (the main menu is #40's).
+        app.apply_victory_action(VictoryAction::NewMatch);
+        assert_eq!(shown(&app), None);
+        assert!(!app.hud.debug, "a new match opens no panel");
+        app.show_scripted_victory();
+        assert_eq!(shown(&app), crate::victory::victory_info(won.state()));
+    }
+
+    #[test]
+    fn r_stat_01_a_won_match_keeps_its_victory_screen_until_new_match() {
+        // Red alone owns a capital, so the human's first `EndTurn` decides the match (R-VIC-01).
+        let level = cl_level::Level::parse(
+            "CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER",
+        )
+        .unwrap();
+        let mut app = App::new(WindowAttributes::default());
+        app.game = Some(Game::start(level).unwrap());
+        app.show_match_victory();
+        assert!(app.victory.is_none(), "the match runs");
+        let game = app.game.as_mut().unwrap();
+        game.act(GameAction::EndTurn).unwrap();
+        let (info, recording) = (
+            crate::victory::victory_info(game.session().state()),
+            game.session().recording(),
+        );
+        assert!(info.is_some());
+        app.show_match_victory();
+        let finished = app
+            .victory
+            .as_ref()
+            .expect("the next frame shows the screen");
+        assert_eq!(Some(&finished.info), info.as_ref());
+        assert_eq!(finished.recording, recording);
+        // REPLAY opens the viewer over the match; closing it brings the screen back.
+        app.apply_victory_action(VictoryAction::Replay);
+        app.show_match_victory();
+        assert!(app.victory.is_none(), "the replay is on screen");
+        app.hud.replay.open = false;
+        app.show_match_victory();
+        assert!(app.victory.is_some(), "back on the finished match");
+        // NEW MATCH leaves the match: the play button offers the opening level again.
+        app.apply_victory_action(VictoryAction::NewMatch);
+        app.show_match_victory();
+        assert!(app.game.is_none() && app.victory.is_none());
+    }
+
+    #[test]
+    fn r_stat_02_replay_on_the_victory_screen_opens_the_viewer_on_the_match() {
+        let mut app = App::new(WindowAttributes::default());
+        app.show_scripted_victory();
+        let (won, _) = crate::victory::scripted_victory();
+        app.apply_victory_action(VictoryAction::Replay);
+        assert!(app.victory.is_none(), "the viewer replaces the screen");
+        assert!(app.hud.replay_open(), "the viewer window is on screen");
+        let replay = app.viewer.replay().expect("the match is loaded");
+        assert_eq!(replay.recording(), &won.recording());
+        assert_eq!(replay.len(), won.recording().commands.len());
+        assert_eq!(
+            replay.position(),
+            0,
+            "the viewer starts at the first command"
+        );
+        // Without a screen on show, a stray action does nothing.
+        app.apply_victory_action(VictoryAction::Replay);
+        assert_eq!(app.viewer.replay().unwrap().position(), 0);
     }
 
     #[test]

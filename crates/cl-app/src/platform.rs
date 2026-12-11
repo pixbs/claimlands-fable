@@ -255,7 +255,14 @@ pub fn start() {
     let _ = console_log::init_with_level(log::Level::Info);
     let event_loop = winit::event_loop::EventLoop::new().expect("event loop");
     let attrs = attributes().with_append(true).with_prevent_default(true);
-    event_loop.spawn_app(App::new(attrs));
+    let mut app = App::new(attrs);
+    let query = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .unwrap_or_default();
+    if crate::victory::asks_for_scripted_victory(&query) {
+        app.show_scripted_victory();
+    }
+    event_loop.spawn_app(app);
 }
 
 /// Android: the `GameActivity` entry point.

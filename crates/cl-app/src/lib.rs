@@ -15,6 +15,7 @@ pub mod platform;
 pub mod sample;
 pub mod space;
 mod time;
+pub mod victory;
 pub mod viewer;
 pub mod world;
 
@@ -25,7 +26,7 @@ pub use dirty::{Build, Dirty};
 pub use follow::Follow;
 pub use glow::{Halo, Placement, placement};
 pub use lifecycle::{Frame, Pacer, Transition};
-pub use planet::{Layers, Planet, Shared};
+pub use planet::{Layers, Planet, Shared, StarPose};
 pub use space::Backdrop;
 pub use viewer::Viewer;
 pub use world::{Rebuilt, World};

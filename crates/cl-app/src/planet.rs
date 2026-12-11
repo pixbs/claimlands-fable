@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use cl_model::{Texture, TileId, WorldSnapshot, hex_rgb};
+use cl_model::{MeshData, Texture, TileId, WorldSnapshot, hex_rgb};
 use cl_pixelart::{
     DITHER_FLOOR, FOAM_FRAMES, make_cliff_texture, make_cloud_sky, make_field_texture,
     make_foam_texture, palette, sky_seed,
@@ -51,7 +51,7 @@ impl Part {
     fn upload(
         renderer: &mut Renderer,
         device: &wgpu::Device,
-        data: &cl_model::MeshData,
+        data: &MeshData,
         desc: MaterialDesc,
         uniform: DrawUniform,
         map: Option<&GpuTexture>,
@@ -73,7 +73,7 @@ impl Part {
         &mut self,
         renderer: &mut Renderer,
         device: &wgpu::Device,
-        data: &cl_model::MeshData,
+        data: &MeshData,
         desc: MaterialDesc,
         map: Option<&GpuTexture>,
     ) {
@@ -181,6 +181,44 @@ pub struct Planet {
     /// cover order — and last the castles, which the prototype does not have. Empty where the
     /// world grew no cover at all.
     cover: Vec<Part>,
+    /// The unit figures, flat vertex colour like the castles.
+    units: Part,
+    /// The availability stars, posed for the camera and the star clock every frame.
+    stars: Part,
+    /// The pose the star mesh was last written for: the mount and the clock reading.
+    star_pose: StarPose,
+    /// The star mesh on the CPU, kept so that posing every frame reuses its allocations.
+    star_mesh: MeshData,
+}
+
+/// What orients the star mesh for one frame: the camera's orientation in the planet's frame as a
+/// quaternion `[x, y, z, w]`, and the star clock's reading in seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StarPose {
+    /// The camera's orientation in the planet's frame.
+    pub mount: [f64; 4],
+    /// Seconds into the star's turn ([`cl_scenery::StarClock`]).
+    pub seconds: f64,
+}
+
+impl Default for StarPose {
+    /// The unturned planet seen from the start of a turn.
+    fn default() -> Self {
+        Self {
+            mount: [0.0, 0.0, 0.0, 1.0],
+            seconds: 0.0,
+        }
+    }
+}
+
+/// The material of the flat vertex-coloured solids (villages, castles, units, stars), with `model`
+/// the orientation it starts with.
+fn vertex_colored(model: [f32; 16]) -> DrawUniform {
+    DrawUniform {
+        flags: FLAG_VERTEX_COLOR,
+        model,
+        ..DrawUniform::default()
+    }
 }
 
 /// The selected tile and the tiles its unit can reach, as last drawn.
@@ -341,12 +379,28 @@ impl Planet {
             decks,
         };
 
-        let cover = cover_parts(
+        let start = DrawUniform::default().model;
+        let cover = cover_parts(renderer, device, &world, &shared.field, start);
+        let units = Part::upload(
             renderer,
             device,
-            &world,
-            &shared.field,
-            DrawUniform::default().model,
+            &world.units,
+            MaterialDesc::lambert(),
+            vertex_colored(start),
+            None,
+        );
+        let star_pose = StarPose::default();
+        let mut star_mesh = MeshData::default();
+        world
+            .stars
+            .pose(star_pose.mount, star_pose.seconds, &mut star_mesh);
+        let stars = Part::upload(
+            renderer,
+            device,
+            &star_mesh,
+            MaterialDesc::lambert(),
+            vertex_colored(start),
+            None,
         );
 
         Self {
@@ -364,6 +418,10 @@ impl Planet {
             marks: Marks::default(),
             clouds,
             cover,
+            units,
+            stars,
+            star_pose,
+            star_mesh,
         }
     }
 
@@ -435,6 +493,30 @@ impl Planet {
                 device,
                 &self.world.border,
                 MaterialDesc::border(),
+                None,
+            );
+        }
+        if rebuilt.units {
+            self.units.replace(
+                renderer,
+                device,
+                &self.world.units,
+                MaterialDesc::lambert(),
+                None,
+            );
+        }
+        // A new placement changes the star mesh's size, so it is uploaded afresh in the pose it
+        // was last shown in; the frame then turns it on as usual.
+        if rebuilt.stars {
+            let pose = self.star_pose;
+            self.world
+                .stars
+                .pose(pose.mount, pose.seconds, &mut self.star_mesh);
+            self.stars.replace(
+                renderer,
+                device,
+                &self.star_mesh,
+                MaterialDesc::lambert(),
                 None,
             );
         }
@@ -552,6 +634,22 @@ impl Planet {
         }
     }
 
+    /// Turns the availability stars to `pose`. The redraw calls it every frame: it rewrites the
+    /// uploaded star mesh in place, and only when the pose changed and some star stands.
+    pub fn set_stars(&mut self, renderer: &Renderer, queue: &wgpu::Queue, pose: StarPose) {
+        if pose == self.star_pose {
+            return;
+        }
+        self.star_pose = pose;
+        if self.world.stars.is_empty() {
+            return;
+        }
+        self.world
+            .stars
+            .pose(pose.mount, pose.seconds, &mut self.star_mesh);
+        renderer.rewrite_mesh(queue, &self.stars.mesh, &self.star_mesh);
+    }
+
     /// Points every layer at the planet's current orientation.
     pub fn set_model(&mut self, queue: &wgpu::Queue, model: [f32; 16]) {
         let fixed = [
@@ -561,6 +659,8 @@ impl Planet {
             &mut self.edges,
             &mut self.air,
             &mut self.border,
+            &mut self.units,
+            &mut self.stars,
         ];
         let ring = self.ring.as_mut().map(|(_, p)| p);
         for part in fixed
@@ -593,11 +693,11 @@ impl Planet {
         }
     }
 
-    /// Draws the planet: opaque solids first, then the territory outline and the surf (the
-    /// prototype's `renderOrder` 1), then the cloud decks low to high, as the prototype's
-    /// `renderOrder` asks. The decks are the outermost shells and each writes
-    /// depth, so what separates them is the depth buffer; the order only settles ties between
-    /// decks.
+    /// Draws the planet: opaque solids first — the units and their stars right after the cover
+    /// they stand on — then the territory outline and the surf (the prototype's `renderOrder` 1),
+    /// then the cloud decks low to high, as the prototype's `renderOrder` asks. The decks are the
+    /// outermost shells and each writes depth, so what separates them is the depth buffer; the
+    /// order only settles ties between decks.
     ///
     /// `layers` hides what the debug panel switched off, as the prototype's `visible = false` does.
     pub fn draw(&self, renderer: &Renderer, pass: &mut wgpu::RenderPass<'_>, layers: Layers) {
@@ -607,6 +707,7 @@ impl Planet {
             .into_iter()
             .chain(edges)
             .chain(self.cover.iter())
+            .chain([&self.units, &self.stars])
             .chain(air)
             .chain([&self.border, &self.foam])
             // The ring last of the solids: its `renderOrder` is 2. The selection and range rings

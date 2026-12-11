@@ -40,39 +40,41 @@ impl Vertex {
 
 /// Interleaves a [`MeshData`] into the one vertex layout, filling in what it does not carry.
 pub fn vertices(data: &MeshData) -> Vec<Vertex> {
-    let count = data.vertex_count();
-    (0..count)
-        .map(|i| Vertex {
-            position: [
-                data.positions[i * 3],
-                data.positions[i * 3 + 1],
-                data.positions[i * 3 + 2],
-            ],
-            normal: if data.normals.is_empty() {
-                [0.0, 0.0, 1.0]
-            } else {
-                [
-                    data.normals[i * 3],
-                    data.normals[i * 3 + 1],
-                    data.normals[i * 3 + 2],
-                ]
-            },
-            uv: if data.uvs.is_empty() {
-                [0.0, 0.0]
-            } else {
-                [data.uvs[i * 2], data.uvs[i * 2 + 1]]
-            },
-            color: if data.colors.is_empty() {
-                [1.0, 1.0, 1.0]
-            } else {
-                [
-                    data.colors[i * 3],
-                    data.colors[i * 3 + 1],
-                    data.colors[i * 3 + 2],
-                ]
-            },
-        })
-        .collect()
+    (0..data.vertex_count()).map(|i| vertex(data, i)).collect()
+}
+
+/// Vertex `i` of `data` in the one vertex layout, with defaults for what `data` does not carry.
+fn vertex(data: &MeshData, i: usize) -> Vertex {
+    Vertex {
+        position: [
+            data.positions[i * 3],
+            data.positions[i * 3 + 1],
+            data.positions[i * 3 + 2],
+        ],
+        normal: if data.normals.is_empty() {
+            [0.0, 0.0, 1.0]
+        } else {
+            [
+                data.normals[i * 3],
+                data.normals[i * 3 + 1],
+                data.normals[i * 3 + 2],
+            ]
+        },
+        uv: if data.uvs.is_empty() {
+            [0.0, 0.0]
+        } else {
+            [data.uvs[i * 2], data.uvs[i * 2 + 1]]
+        },
+        color: if data.colors.is_empty() {
+            [1.0, 1.0, 1.0]
+        } else {
+            [
+                data.colors[i * 3],
+                data.colors[i * 3 + 1],
+                data.colors[i * 3 + 2],
+            ]
+        },
+    }
 }
 
 /// A mesh on the GPU.
@@ -486,16 +488,24 @@ impl Renderer {
     /// When `data` does not have exactly as many vertices as `mesh`: a different shape needs
     /// [`Renderer::upload_mesh`].
     pub fn rewrite_mesh(&self, queue: &wgpu::Queue, mesh: &Mesh, data: &MeshData) {
-        let verts = vertices(data);
+        let count = data.vertex_count();
         assert_eq!(
-            verts.len(),
-            mesh.count as usize,
+            count, mesh.count as usize,
             "rewrite_mesh keeps the vertex count; upload a new mesh to change the shape"
         );
-        if verts.is_empty() {
+        let stride = size_of::<Vertex>();
+        let Some(size) = wgpu::BufferSize::new((count * stride) as u64) else {
             return;
+        };
+        // Interleaved straight into the queue's staging memory: the stars are rewritten every
+        // frame, and an intermediate vertex list would be a fresh allocation each time.
+        let Some(mut view) = queue.write_buffer_with(&mesh.buffer, 0, size) else {
+            return;
+        };
+        for i in 0..count {
+            view.slice(i * stride..(i + 1) * stride)
+                .copy_from_slice(bytemuck::bytes_of(&vertex(data, i)));
         }
-        queue.write_buffer(&mesh.buffer, 0, bytemuck::cast_slice(&verts));
     }
 
     /// Uploads a texture with the prototype's wrap and filter settings and no mipmaps, its rows in

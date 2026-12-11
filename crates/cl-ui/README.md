@@ -21,7 +21,10 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 | `GameAction` | Field, town, recruit, upgrade, undo, end turn, in the bar's order | new |
 | `button_text`, `headline`, `status`, `treasury_text`, `tile_text`, `bar_rows`, `button_width`, `MIN_TOUCH`, `ACTION_H` | The game HUD's strings and layout, pure and tested | new |
 | `Hud::replay_ui(ctx, Option<&ReplayInfo>) -> Option<ReplayAction>`, `Hud::replay_open`, `ReplayPanel` | The replay viewer behind the `REPLAY` toggle, open only while the debug panels are, shown beside `≡` while the debug panels are open (the prototype has no such button, so the default screen keeps its look): start, step back, play/pause, step forward, end, scrubber, speed, the recording text box with COPY (through `egui::Context::copy_text`), PASTE, LOAD and SAMPLE. Apart from `HudAction`, which stays `Copy` while a replay action can carry a recording's text | done |
-| Menus, victory | game screens | issues #40, #37 |
+| `victory_ui(ctx, &VictoryInfo) -> Option<VictoryAction>` | The victory screen (R-STAT-01): winner, the rule that won, turns, killed / lost / all-time gold per faction, `REPLAY` and `NEW MATCH` (`docs/design/visuals.md`) | new |
+| `VictoryInfo`, `VictoryCondition`, `FactionTally`, `VictoryAction` | What the app fills from the decided state, and what the screen asks for; `describe`, `headline`, `cells` give its strings | new |
+| `panel_width`, `TOUCH`, `COLUMNS` | The screen's width on a given screen, the 40 px touch height, the table's headings | new |
+| Menus | game screens | issue #40 |
 
 ## Invariants
 - Pure presentation: no game logic, no rendering resources; the app supplies data and applies actions.
@@ -45,6 +48,9 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
   panels; on a screen too short for both, the game panel that would overlap is left out until the
   debug panel closes. While the replay window is open the game panels (and the play button) are
   hidden: the scene shows the replay's world, not the match's.
+- The victory screen never leaves the screen's 12 px gutters: it is at most 340 px wide and scrolls
+  when the screen is shorter than it. Its buttons are 40 px tall and at least as wide. While it is
+  up, its scrim covers the whole screen above the HUD, so only its own buttons act.
 
 ## Testing
 The strings (stats rows, tile line, slider label), the slider mapping, the defaults and
@@ -52,12 +58,15 @@ The strings (stats rows, tile line, slider label), the slider mapping, the defau
 synthetic pointer events: the panels start hidden, the toggle opens and closes them, the rail emits
 its modes, an open panel draws without acting on its own, `covers` reports the panels and
 buttons and nothing else, and with egui's clock held still every fill, line and text is painted at
-the theme's own strength. The game HUD's strings, row layout and placement are unit tested; driven headless, the play
-button and every enabled game button emit their action, disabled ones nothing, the rail and world
-tools are off in a match, and on desktop, phone and sideways-phone screens the game panels stay on
-screen and off the debug panels and both toggles, are hidden under the replay window, and are
-painted at full strength on a clock that stands still. Visual review happens on the web
-preview.
+the theme's own strength. The game HUD's strings, row layout and placement are unit tested; driven
+headless, the play button and every enabled game button emit their action, disabled ones nothing,
+the rail and world tools are off in a match, and on desktop, phone and sideways-phone screens the
+game panels stay on screen and off the debug panels and both toggles, are hidden under the replay
+window, and are painted at full strength on a clock that stands still. The victory screen's strings
+are unit tested, and it is laid out headless on desktop and phone screens in both orientations: it
+stays inside the gutters, each button takes a tap along its whole 40 px height and returns its
+action, the table and the space around the panel return none, the HUD under the scrim takes no tap,
+and a screen too short for it scrolls it. Visual review happens on the web preview (`?victory`).
 
 ## Non-goals
 World visuals, input on the planet, wgpu integration (`cl-app` owns `egui-wgpu`/`egui-winit`).
