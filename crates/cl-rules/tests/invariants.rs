@@ -24,7 +24,8 @@ use cl_model::{
     Board, Cover, Faction, GraphBoard, Terrain, TileId, TileState, UnitKind, WorldSnapshot,
 };
 use cl_rules::{
-    Command, DeathCause, Event, GameState, Settings, Treasury, apply, legal_commands, territories,
+    Command, DeathCause, Event, GameState, RuleError, Settings, Treasury, VictoryRule, apply,
+    legal_commands, territories,
 };
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -47,13 +48,14 @@ const MAX_START_TILES: usize = 8;
 /// and starvation; see `CASES` for the time budget.
 const STEPS: std::ops::RangeInclusive<usize> = 150..=300;
 
-/// Games per run: about 25 000 accepted commands, each preceded by a check that `apply` accepts
-/// every listed command. Measured on a 4-core container for this many games: 1.1 s under the
+/// Games per run: about 18 000 accepted commands, each preceded by a check that `apply` accepts
+/// every listed command. Measured on a 4-core container for this many games: 0.8 s under the
 /// `test` profile (`opt-level = 2`), which CI's `cargo nextest run` and `cargo xtask test` use;
-/// 0.7 s in release; 5.3 s with optimisation off. That keeps the test inside the 10 s budget of
-/// issue #32 even unoptimised or under coverage instrumentation, while 256 games would take 10.7 s
-/// unoptimised. Every 64 games typically take about 530 units and 315 capitals, relocate about
-/// 230 treasuries to new capitals, found about 75 capitals without one and starve about 200 units.
+/// 0.5 s in release; 4 s with optimisation off. That keeps the test inside the 10 s budget of
+/// issue #32 even unoptimised or under coverage instrumentation; twice the games would come close
+/// to it unoptimised. A typical run takes about 850 units and 550 capitals, founds or moves about
+/// 560 capitals and starves about 350 units; about 50 games end in a victory, three in four of them
+/// by majority (R-VIC-02) and the rest by the last capital (R-VIC-01).
 const CASES: u32 = 128;
 
 // ---------------------------------------------------------------------------------------------
@@ -101,6 +103,9 @@ struct Setup {
     units: Vec<Option<UnitKind>>,
     /// Per faction: starting gold and wheat.
     treasuries: Vec<(i64, i64)>,
+    /// R-VIC-02 majority: percent of the land and consecutive own turns. Varied so that both
+    /// victory rules end some games, and most games run long enough to reach the other rules.
+    victory: (u8, u8),
     /// Match RNG seed (R-CAP-02 ties).
     seed: u32,
 }
@@ -175,8 +180,10 @@ impl Setup {
             seed: 0,
             tiles,
         };
+        let (percent, turns) = self.victory;
         let settings = Settings {
             factions: placed,
+            victory: VictoryRule::Majority { percent, turns },
             ..Settings::default()
         };
         let mut state = GameState::new(&world, settings, self.seed);
@@ -208,10 +215,11 @@ fn arb_setup() -> impl Strategy<Value = Setup> {
                     MAX_TILES,
                 ),
                 prop::collection::vec((0..=20i64, 0..=20i64), 4),
+                (50..=100u8, 1..=4u8),
                 any::<u32>(),
             )
-                .prop_map(move |(sea, factions, covers, units, treasuries, seed)| {
-                    Setup {
+                .prop_map(
+                    move |(sea, factions, covers, units, treasuries, victory, seed)| Setup {
                         width,
                         height,
                         wrap,
@@ -220,9 +228,10 @@ fn arb_setup() -> impl Strategy<Value = Setup> {
                         covers,
                         units,
                         treasuries,
+                        victory,
                         seed,
-                    }
-                })
+                    },
+                )
         },
     )
 }
@@ -379,6 +388,24 @@ fn check_state(state: &GameState, board: &dyn Board, capitals_settled: bool) -> 
             state.current
         ));
     }
+    // R-VIC-02: a streak belongs to a faction in play, is never zero (it is removed instead) and,
+    // while the match runs, is below the turns that would win it. A winner is in play.
+    let VictoryRule::Majority { turns, .. } = state.settings.victory;
+    for (f, streak) in &state.majority_streak {
+        if !state.settings.factions.contains(f) || *streak == 0 {
+            out.push(format!("[R-VIC-02] {f:?} has a streak of {streak}"));
+        }
+        if state.winner.is_none() && *streak >= turns {
+            out.push(format!(
+                "[R-VIC-02] {f:?} has held the majority for {streak} of {turns} turns without winning"
+            ));
+        }
+    }
+    if let Some(w) = state.winner
+        && !state.settings.factions.contains(&w)
+    {
+        out.push(format!("[R-VIC] {w:?} won but is not in play"));
+    }
     // R-STAT-01: completed rounds.
     if state.stats.turns != state.turn {
         out.push(format!(
@@ -430,23 +457,28 @@ fn check_step(
     let mover = before.current;
 
     // R-TURN-01 / R-TURN-02: only EndTurn passes the turn, to the next faction that owns a
-    // capital, and a full round increments the turn counter.
+    // capital, and a full round increments the turn counter. R-VIC-01/02: the victory check
+    // runs at EndTurn only; a win ends the match on `Victory` instead of `TurnStarted`, with the
+    // ending faction still current.
     let starts: Vec<&Event> = events
         .iter()
         .filter(|e| matches!(e, Event::TurnStarted { .. }))
         .collect();
+    let victories: Vec<&Event> = events
+        .iter()
+        .filter(|e| matches!(e, Event::Victory { .. }))
+        .collect();
+    if before.winner.is_some() {
+        out.push(format!(
+            "[R-VIC] {cmd:?} was accepted after the match was over"
+        ));
+    }
     if cmd == Command::EndTurn {
         let order = before.living_factions();
         let (next, wrapped) = match order.iter().position(|f| *f == mover) {
             Some(pos) => (order[(pos + 1) % order.len()], pos + 1 == order.len()),
             None => (after.current, after.turn == before.turn + 1),
         };
-        if after.current != next {
-            out.push(format!(
-                "[R-TURN-01] after {mover:?} ends its turn {:?} moves, not {next:?}",
-                after.current
-            ));
-        }
         let turn = before.turn + u32::from(wrapped);
         if after.turn != turn {
             out.push(format!(
@@ -454,14 +486,74 @@ fn check_step(
                 before.turn, after.turn
             ));
         }
-        let expected = Event::TurnStarted {
-            faction: after.current,
-            turn: after.turn,
-        };
-        if starts.len() != 1 || events.last() != Some(&expected) {
-            out.push(format!(
-                "[R-TURN-02] EndTurn must end with exactly one {expected:?}; got {starts:?}"
-            ));
+        match after.winner {
+            None => {
+                if after.current != next {
+                    out.push(format!(
+                        "[R-TURN-01] after {mover:?} ends its turn {:?} moves, not {next:?}",
+                        after.current
+                    ));
+                }
+                let expected = Event::TurnStarted {
+                    faction: after.current,
+                    turn: after.turn,
+                };
+                if starts.len() != 1 || events.last() != Some(&expected) {
+                    out.push(format!(
+                        "[R-TURN-02] EndTurn must end with exactly one {expected:?}; got {starts:?}"
+                    ));
+                }
+                if !victories.is_empty() {
+                    out.push(format!("[R-VIC] {victories:?} reported but no winner set"));
+                }
+                // R-VIC-01: the check would have named the last faction standing.
+                if order.len() == 1 {
+                    out.push(format!(
+                        "[R-VIC-01] only {order:?} owns a capital, but {mover:?} ended its turn without a winner"
+                    ));
+                }
+            }
+            Some(winner) => {
+                let expected = Event::Victory { faction: winner };
+                if victories.len() != 1 || events.last() != Some(&expected) || !starts.is_empty() {
+                    out.push(format!(
+                        "[R-VIC] a won EndTurn must end with exactly one {expected:?} and no TurnStarted; got {victories:?}, {starts:?}"
+                    ));
+                }
+                if after.current != mover {
+                    out.push(format!(
+                        "[R-VIC] the match ended on {mover:?}'s turn but {:?} is current",
+                        after.current
+                    ));
+                }
+                // R-VIC-01 when one faction is left, else R-VIC-02 for the ending faction.
+                let streak = after.majority_streak.get(&winner).copied().unwrap_or(0);
+                let VictoryRule::Majority { turns, .. } = after.settings.victory;
+                let by_capitals = order == [winner];
+                let by_majority = winner == mover && streak > 0 && streak >= turns;
+                if !by_capitals && !by_majority {
+                    out.push(format!(
+                        "[R-VIC] {winner:?} won, but living factions are {order:?} and its streak is {streak} of {turns}"
+                    ));
+                }
+            }
+        }
+        // R-VIC-02: a streak changes only at its own faction's EndTurn, by one or back to none.
+        for f in Faction::ALL {
+            let (was, is) = (
+                before.majority_streak.get(&f),
+                after.majority_streak.get(&f),
+            );
+            let ok = if f == mover {
+                is.is_none() || is.copied() == Some(was.copied().unwrap_or(0) + 1)
+            } else {
+                was == is
+            };
+            if !ok {
+                out.push(format!(
+                    "[R-VIC-02] {mover:?}'s EndTurn moved the streak of {f:?} from {was:?} to {is:?}"
+                ));
+            }
         }
     } else {
         if (after.current, after.turn) != (before.current, before.turn) {
@@ -470,8 +562,15 @@ fn check_step(
                 before.current, before.turn, after.current, after.turn
             ));
         }
-        if !starts.is_empty() {
-            out.push(format!("[R-TURN-02] {cmd:?} reported {starts:?}"));
+        if !starts.is_empty() || !victories.is_empty() {
+            out.push(format!(
+                "[R-TURN-02] {cmd:?} reported {starts:?} {victories:?}"
+            ));
+        }
+        if after.winner.is_some() || after.majority_streak != before.majority_streak {
+            out.push(format!(
+                "[R-VIC-02] {cmd:?} changed the winner or a streak; only EndTurn decides them"
+            ));
         }
     }
 
@@ -485,11 +584,12 @@ fn check_step(
     for id in before.ids() {
         let (was, is) = (before.tile(id).unit, after.tile(id).unit);
         if cmd == Command::EndTurn {
-            // The ending faction may also be the next one, when it is the last one standing.
+            // The ending faction may also be the next one, when it is the last one standing; a
+            // won match gives nobody their moves back.
             let ok = match was {
                 None => is.is_none(),
                 Some(u) => {
-                    let kept = if u.owner == after.current {
+                    let kept = if after.winner.is_none() && u.owner == after.current {
                         cl_rules::Unit { acted: false, ..u }
                     } else {
                         u
@@ -766,7 +866,22 @@ fn play(setup: &Setup, steps: &[Step]) -> Result<(), TestCaseError> {
     for (i, step) in steps.iter().enumerate() {
         let legal = legal_commands(&state, &board);
         if legal.is_empty() {
-            break;
+            // R-VIC: once the match is over `apply` refuses everything and changes nothing.
+            prop_assert!(
+                state.winner.is_some(),
+                "step {i}: nothing is legal in a running match"
+            );
+            let cmd = match step {
+                Step::Probe(cmd) => *cmd,
+                Step::Legal(_) | Step::EndTurn => Command::EndTurn,
+            };
+            let before = state.clone();
+            prop_assert_eq!(apply(&mut state, &board, cmd), Err(RuleError::GameOver));
+            prop_assert!(
+                state == before,
+                "step {i}: {cmd:?} after the match changed the state"
+            );
+            continue;
         }
         // Every listed command is accepted (R-UI-01/02 and the AI rely on it).
         for &cmd in &legal {
@@ -896,7 +1011,7 @@ fn flower_game() -> (GraphBoard, GameState) {
 fn check_state_reports_each_broken_invariant_under_its_rule() {
     let (board, sound) = flower_game();
     assert_eq!(check_state(&sound, &board, true), Vec::<String>::new());
-    let cases: [(&str, fn(&mut GameState)); 13] = [
+    let cases: [(&str, fn(&mut GameState)); 15] = [
         ("[sea] sea tile #6", |s| s.tiles[6].terrain = Terrain::Sea),
         ("[R-CAP-04] capital #0 has no founding turn", |s| {
             s.tiles[0].capital_born = None;
@@ -937,6 +1052,15 @@ fn check_state_reports_each_broken_invariant_under_its_rule() {
             s.treasuries.remove(&TileId(5));
         }),
         ("[R-STAT-01] stats count 1 turns", |s| s.stats.turns = 1),
+        (
+            "[R-VIC-02] Red has held the majority for 3 of 3 turns",
+            |s| {
+                s.majority_streak.insert(Faction::Red, 3);
+            },
+        ),
+        ("[R-VIC] Blue won but is not in play", |s| {
+            s.winner = Some(Faction::Blue)
+        }),
     ];
     for (expected, break_it) in cases {
         let mut state = sound.clone();
@@ -1020,6 +1144,12 @@ fn check_step_reports_each_broken_invariant_under_its_rule() {
     has(
         check_step(&start, &ended, Command::EndTurn, &silent),
         "[R-TURN-02] EndTurn must end with exactly one TurnStarted",
+    );
+    let mut won = ended.clone();
+    won.winner = Some(Faction::Red);
+    has(
+        check_step(&start, &won, Command::EndTurn, &events),
+        "[R-VIC] a won EndTurn must end with exactly one Victory",
     );
     let mut stuck = ended.clone();
     stuck.current = Faction::Red;

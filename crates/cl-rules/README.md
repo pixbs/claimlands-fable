@@ -43,7 +43,8 @@ the same identifiers.
 Unit tests per rule id on `GraphBoard::flower()` and small graphs. `tests/invariants.rs` plays
 random games on small hex boards (sea, rim or wrap, two to four factions) from `legal_commands`,
 `EndTurn` and random probes, and after every command checks the invariants above with their rule
-ids: listed commands are accepted and accepted ones listed, refusals leave the state unchanged,
+ids (victory included: who wins by which rule, streaks, nothing accepted after the match):
+listed commands are accepted and accepted ones listed, refusals leave the state unchanged,
 the events fold to the new state, and replaying the log reproduces every state and event
 (R-STAT-02). Until split and merge land (#29) it checks one capital per territory only up to a
 game's first split or merge. `insta` snapshots of scripted games once the move rules land.
