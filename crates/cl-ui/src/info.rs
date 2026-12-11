@@ -5,6 +5,8 @@
 use cl_model::world::tile_count;
 use cl_model::{Cover, TileId};
 
+use crate::game::{GameAction, MatchInfo};
+
 /// What a tap on a tile does: the prototype's `clickMode`. Declaration order is the order of the
 /// debug panel's `Click` segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -114,8 +116,8 @@ impl Settings {
             | HudAction::NewContinents
             | HudAction::ClearTerritory
             | HudAction::ClearCover
-            | HudAction::Play
-            | HudAction::Leave => return false,
+            | HudAction::StartMatch
+            | HudAction::Game(_) => return false,
         }
         true
     }
@@ -144,10 +146,10 @@ pub enum HudAction {
     ClearTerritory,
     /// Strip every tile of its cover.
     ClearCover,
-    /// Start a match on the first campaign level against the computer opponent.
-    Play,
-    /// Leave the match and go back to the generated world of the current size.
-    Leave,
+    /// Start a match on the level [`MatchInfo::Ready`] names.
+    StartMatch,
+    /// A game button: a command for the current faction, or undo.
+    Game(GameAction),
 }
 
 /// Farmland counts, present when any field grows.
@@ -339,8 +341,8 @@ pub struct HudInfo {
     pub build: &'static str,
     /// The panel's toggles and modes.
     pub settings: Settings,
-    /// A match is running: the panel offers `Leave` instead of `Play`.
-    pub in_match: bool,
+    /// The game HUD's content: nothing, the offer to start a match, or the match.
+    pub game: MatchInfo,
 }
 
 impl Default for HudInfo {
@@ -353,7 +355,7 @@ impl Default for HudInfo {
             target: (0, 0),
             build: "",
             settings: Settings::default(),
-            in_match: false,
+            game: MatchInfo::None,
         }
     }
 }
@@ -412,10 +414,10 @@ mod tests {
         for a in [
             HudAction::SetFrequency(4),
             HudAction::NewContinents,
-            HudAction::Play,
-            HudAction::Leave,
             HudAction::ClearTerritory,
             HudAction::ClearCover,
+            HudAction::StartMatch,
+            HudAction::Game(GameAction::EndTurn),
         ] {
             assert!(!s.apply(a), "{a:?} is not a setting");
             assert_eq!(s, expected, "{a:?} changed a setting");

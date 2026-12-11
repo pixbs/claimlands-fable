@@ -13,6 +13,8 @@ no desktop binary. Local runs use the web build.
 | `Planet` | The ported builders assembled once and drawn every frame, the cloud decks and the territory outline included; `Planet::update` re-uploads only what a change rebuilt | ported |
 | `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover, the capital castles and the territory outline. `World::update` runs only the planned builders and reports which parts it replaced | ported |
 | `Dirty`, `Build` | Tiles whose level, cover or owner changed, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
+| `game::Game`, `game::command`, `game::derive`, `game::opening` | One match: the `cl_session::Session`, the selected tile and the game HUD's `GameView`, whose buttons are on exactly when their command is in `cl_rules::legal_commands` (undo: `Session::can_undo`) and whose prices are `cl_rules::price`. `command` maps a `GameAction` to that same command; `Game::act` refuses a button that is off; `Game::advance` lets the computer play one turn. The HUD's play button starts the first campaign level until the menu (#40) offers a choice | new |
+| `Game::tap`, `Game::reach`, `game::Played` | The planet's half of the input: a tap selects a tile, and with it the range of the human's unit standing there (the destinations of its legal `MoveUnit`s); a tap on the range moves the unit and the selection follows it; a tap on the selected tile or on space deselects. Undoing a move puts the selection back on the unit | new |
 | `edits` | The debug panel's edits as snapshot changes (`tap` per `ClickMode`, `clear_territory`, `clear_cover`); the app applies them through `Dirty::between` and `Planet::update` | ported |
 | `Shared`, `Layers` | The strips and the sky every world shares, built once; the `Air` / `Clouds` / `Edges` switches | ported |
 | World cache and prewarm | `rebuild(n)`, `warmWorlds`, `regenTerrain`: every size kept once built, the rest built one a frame in the background | ported |
@@ -33,34 +35,23 @@ no desktop binary. Local runs use the web build.
 | `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
 | Clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
 | `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
-| `Game` | A match as the human plays it: the `cl_session::Session`, the `Selection`, `Game::tap` (select, move, deselect), `Game::dispatch` (every human order), `Game::step_ai` (one opponent's whole turn), `Game::view` | game |
-| `Order`, `Action`, `Refusal` | What `Game::dispatch` takes — a `Command`, a purchase on the selection (`Act`), `Undo`, `EndTurn` — and why it refuses one | game |
-| `Selection`, `GameView`, `TerritoryView` | The selected tile, its unit and that unit's reachable tiles; the HUD's view-model (faction, turn, winner, the selected territory's treasury, the legal actions on the selection, `can_undo`, `can_end_turn`) | game |
-| `App::match_view` | `Game::view` of the running match, for the HUD | game |
 | `World::rings`, `Planet::set_marks` | The selection ring and the range preview, one line list each | game |
 | `camera::planet_ray` | The tap's ray: from the camera's eye through the tapped point, carried into the planet's frame by the inverse of its orientation | ported |
 
 ## Playing a match
-Until the main menu (#40) exists, the debug panel's `Match` control starts the first campaign level
-(`Play`) and ends it (`Leave`); the size slider, "New continents" and the clears also leave it, since
-they edit the generated worlds. A replay taking the scene ends the match too, and `Play` does
-nothing while a replay holds it. The match is drawn on a planet of its own, built from the level, and
-the generated worlds stay cached behind it.
-
-The selection model and the command dispatch belong to this crate; the HUD only reads and asks.
-`cl-ui` depends on `cl-model` alone, so the seam is in `app.rs`:
-
-- read: `App::match_view()` → `GameView`, mapped into the HUD's own types in `App::hud_info`;
-- act: the HUD returns `HudAction`s, and `App::apply_actions` turns each into an `Order` for
-  `App::order(gpu, order)`, which refuses with `Refusal::Busy` while the camera follows an opponent
-  and otherwise runs `Game::dispatch` and brings the planet up to date. Keys take the same path.
+The HUD's play button starts the first campaign level (#33) until the menu (#40) offers a choice.
+Every human input goes through `Game`, and only two methods of it change the match: `Game::tap`
+for the planet and `Game::act(GameAction)` for the game buttons and the keys. Both apply a command
+only when it is in `cl_rules::legal_commands`. In the app, `App::act` holds button and key presses
+while the camera follows an opponent (`App::following`) and while a replay holds the scene, then
+brings the planet up to date and tells the camera.
 
 | Input | Effect |
 |---|---|
 | tap a tile | select it; on a unit of the human's with a move left, select the unit and ring its range |
 | tap a ringed tile | `MoveUnit` there; the selection follows the unit |
 | tap the selected tile, tap space, `Escape` | deselect |
-| `R`, `F`, `T`, `U` (HUD buttons later) | `RecruitPawn`, `BuildField`, `BuildTown` on the selected tile, `Upgrade` of the selected unit |
+| `R`, `F`, `T`, `U`, or the game buttons | `RecruitPawn`, `BuildField`, `BuildTown`, `Upgrade` on the selected tile |
 | `Backspace`, `Ctrl`/`Cmd`+`Z` | undo the last command of the turn (R-TURN-03) |
 | `Enter` | end the turn; the opponents then play one turn a frame, each once the camera has followed the one before, and the human is up again |
 
@@ -80,6 +71,12 @@ The selection model and the command dispatch belong to this crate; the HUD only 
   position against the HUD's last layout (`cl_ui::covers`), not taken from egui-winit, whose answer
   uses egui's pointer from the last pass: a touch on a button has no hover before it and would
   otherwise also tap the tile under the button.
+- In a match a tap selects a tile (or moves the selected unit) and never paints it, the selected
+  tile and its unit's range are ringed, and the debug panel's world tools are off (and ignored if
+  they arrive): the planet of the match's size is the match's world, brought up to date after every
+  command, undo and computer turn through `Dirty::between`. The computer plays one whole turn a
+  frame. While a replay holds the scene the match is inert: no tap, key or button reaches it, the
+  computer does not play, no ring is drawn, and the play button does nothing.
 - The background prewarm builds one size a frame only while no pointer is held, as the
   prototype's `requestIdleCallback` does; a build at the largest sizes takes a few hundred
   milliseconds.
@@ -149,12 +146,11 @@ The selection model and the command dispatch belong to this crate; the HUD only 
   The match drives `App::watch`: every order and every opponent turn hands it their events, and the
   human's next turn is held while `App::following` is true, so a turn that ends mid-glide does not
   hand the planet over mid-glide.
-- Every human command goes through `Game::dispatch`, which applies a command only when it is in
-  `cl_rules::legal_commands` for the state at hand; the range preview is exactly the selected unit's
-  legal `MoveUnit` destinations. A refused order changes nothing.
-- The match's planet follows the session by `Dirty::between` of the snapshot on screen and the
-  session's, for every order alike (an undo has no events). The unit figures and the availability
-  stars are drawn by #130; until it lands a unit shows as its tile's ownership and the selection.
+- Every human command goes through `Game::tap` or `Game::act`, which apply a command only when it
+  is in `cl_rules::legal_commands` for the state at hand; the range preview is exactly the selected
+  unit's legal `MoveUnit` destinations. An input that plays nothing changes nothing. The unit
+  figures and the availability stars are drawn by #130; until it lands a unit shows as its tile's
+  ownership and the selection.
 - An opponent's turn is played only while the camera is not following, and the human's orders are
   held while it is, so a turn never starts mid-glide. A press on the planet still stops the follow
   at once (R-TURN-04), so a tap is never held.
@@ -195,10 +191,11 @@ Tap detection, the order of taps against HUD input, the match's keys, the prewar
 reroll seeds are unit tested in the app. Picking is tested by turning a tile under the screen's
 centre and off to one side and tapping where it lands. `tests/human_turn.rs` drives `Game` on real
 sessions: selection and its territory, recruit, move by tap, fields and towns, upgrade, undo of each
-step (R-TURN-03), end turn through the opponent and back (R-TURN-02), refusals of everything outside
-the legal list, a property test over random taps and orders (only legal commands applied, refusals
-change nothing, the range equals the legal moves, the recording replays), and a whole campaign match
-won against the tier-0 opponent through the same entry points. The rings are tested against the
+step (R-TURN-03), end turn through the opponent and back (R-TURN-02), nothing outside the legal list
+applied, a property test over random taps, buttons and opponent turns (only legal commands applied,
+an input that plays nothing changes nothing, the range equals the legal moves, the recording
+replays), and a whole campaign match won against the tier-0 opponent through the same entry
+points. The rings are tested against the
 hover ring. The GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
 Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI;
 behaviour is reviewed on the web preview and, from M1, by the screenshot regression test.

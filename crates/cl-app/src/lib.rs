@@ -23,7 +23,6 @@ pub use camera::{Camera, Trackball};
 pub use clocks::{Clocks, Drift, Stepper, Surf, Tick};
 pub use dirty::{Build, Dirty};
 pub use follow::Follow;
-pub use game::{Action, Game, GameView, Order, Refusal, Selection, TerritoryView};
 pub use glow::{Halo, Placement, placement};
 pub use lifecycle::{Frame, Pacer, Transition};
 pub use planet::{Layers, Planet, Shared};

@@ -1,6 +1,7 @@
 //! egui HUD, menus and debug panel in the prototype's theme.
 #![forbid(unsafe_code)]
 
+mod game;
 pub mod icons;
 mod info;
 pub mod replay;
@@ -12,6 +13,11 @@ use egui::{
     Sense, Stroke, Ui, pos2, vec2,
 };
 
+pub use game::{
+    ACTION_H, ActionSlot, ButtonText, GameAction, GameView, MIN_TOUCH, MatchInfo, SelectedTile,
+    TreasuryLine, UnitLine, bar_rows, button_text, button_width, headline, status, tile_text,
+    treasury_text,
+};
 pub use info::{
     ClickMode, FieldCount, HudAction, HudInfo, PIXEL_SCALES, Readout, Settings, Span, TileLine,
     TownCount, WoodCount, cover_label, tile_line, tiles_label,
@@ -83,8 +89,8 @@ pub fn slider_x(value: u8, min: u8, max: u8) -> f32 {
 /// do: egui's fade-in would run on egui's clock, the page's `performance.now()`, and a clock that
 /// stands still (the screenshot harness freezes it) would hold the HUD at a fraction of its
 /// opacity for good (#127).
-fn hud_area(name: &'static str) -> egui::Area {
-    egui::Area::new(Id::unique(name)).fade_in(false)
+pub(crate) fn hud_area(id: Id) -> egui::Area {
+    egui::Area::new(id).fade_in(false)
 }
 
 /// The panels' look: translucent fill, one-pixel line, square corners.
@@ -308,14 +314,28 @@ pub struct Hud {
 
 impl Hud {
     /// Draws the HUD and returns what the app should apply, in the order the controls were used.
+    ///
+    /// In a match the painting rail is hidden and the debug panel's world tools are off: a tap
+    /// selects a tile instead of painting it, and the match's world is not the sandbox's to edit.
+    /// The game panels give way to the open debug panels, which are drawn first so their places
+    /// this frame are known.
     pub fn ui(&mut self, ctx: &egui::Context, info: &HudInfo) -> Vec<HudAction> {
         let mut actions = Vec::new();
+        let playing = matches!(info.game, MatchInfo::Playing(_));
         self.toggle_ui(ctx);
-        rail_ui(ctx, info.settings.mode, &mut actions);
+        if !playing {
+            rail_ui(ctx, info.settings.mode, &mut actions);
+        }
+        let (mut above, mut below) = (None, None);
         if self.debug {
             readout_ui(ctx, info);
-            controls_ui(ctx, info, &mut actions);
+            controls_ui(ctx, info, playing, &mut actions);
+            ctx.memory(|m| {
+                below = m.area_rect(readout_id());
+                above = m.area_rect(controls_id()).map(|r| r.top());
+            });
         }
+        game::game_ui(ctx, &info.game, above, below, &mut actions);
         actions
     }
 
@@ -340,7 +360,7 @@ impl Hud {
     }
 
     fn toggle_ui(&mut self, ctx: &egui::Context) {
-        hud_area("debug-toggle")
+        hud_area(Id::unique("debug-toggle"))
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_TOP, vec2(-EDGE, EDGE))
             .show(ctx, |ui| {
@@ -366,7 +386,7 @@ impl Hud {
 
 /// The painting rail: always on screen, beside both panels rather than under them.
 fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
-    hud_area("tools")
+    hud_area(Id::unique("tools"))
         .order(Order::Foreground)
         .anchor(Align2::LEFT_CENTER, vec2(EDGE, 0.0))
         .show(ctx, |ui| {
@@ -388,9 +408,19 @@ fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
         });
 }
 
+/// Area of the debug readout.
+fn readout_id() -> Id {
+    Id::unique("readout")
+}
+
+/// Area of the debug controls.
+fn controls_id() -> Id {
+    Id::unique("controls")
+}
+
 /// The readout: title, stats grid and tile line.
 fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
-    hud_area("readout")
+    hud_area(readout_id())
         .anchor(Align2::LEFT_TOP, vec2(EDGE, EDGE))
         .show(ctx, |ui| {
             let frame = panel()
@@ -469,10 +499,11 @@ fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
 }
 
 /// The bottom controls: size, pixel size, the four toggles, the click mode and the three resets.
-fn controls_ui(ctx: &egui::Context, info: &HudInfo, actions: &mut Vec<HudAction>) {
+/// During a match (`playing`) the size, the click mode and the resets are shown but off.
+fn controls_ui(ctx: &egui::Context, info: &HudInfo, playing: bool, actions: &mut Vec<HudAction>) {
     let screen = ctx.content_rect();
     let s = info.settings;
-    hud_area("controls")
+    hud_area(controls_id())
         .anchor(Align2::LEFT_BOTTOM, vec2(EDGE, -EDGE))
         .show(ctx, |ui| {
             panel()
@@ -485,19 +516,23 @@ fn controls_ui(ctx: &egui::Context, info: &HudInfo, actions: &mut Vec<HudAction>
                     ui.spacing_mut().item_spacing = CONTROLS_GAP.into();
                     ui.horizontal_wrapped(|ui| {
                         ctrl(ui, "Hex size", |ui| {
-                            let mut shown = info.frequency;
-                            if let Some(n) = size_slider(ui, info.frequency) {
-                                shown = n;
-                                actions.push(HudAction::SetFrequency(n));
-                            }
-                            ui.allocate_ui(vec2(FREQ_OUT_W, SLIDER_H), |ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                ui.label(
-                                    RichText::new(tiles_label(shown))
-                                        .size(BODY_PX)
-                                        .color(theme::GOLD),
-                                );
-                                ui.label(RichText::new(" tiles").size(BODY_PX).color(theme::MUTED));
+                            ui.add_enabled_ui(!playing, |ui| {
+                                let mut shown = info.frequency;
+                                if let Some(n) = size_slider(ui, info.frequency) {
+                                    shown = n;
+                                    actions.push(HudAction::SetFrequency(n));
+                                }
+                                ui.allocate_ui(vec2(FREQ_OUT_W, SLIDER_H), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.label(
+                                        RichText::new(tiles_label(shown))
+                                            .size(BODY_PX)
+                                            .color(theme::GOLD),
+                                    );
+                                    ui.label(
+                                        RichText::new(" tiles").size(BODY_PX).color(theme::MUTED),
+                                    );
+                                });
                             });
                         });
                         ctrl(ui, "Pixel size", |ui| {
@@ -523,32 +558,26 @@ fn controls_ui(ctx: &egui::Context, info: &HudInfo, actions: &mut Vec<HudAction>
                             });
                         }
                         ctrl(ui, "Click", |ui| {
-                            let items: Vec<(&str, ClickMode)> =
-                                ClickMode::ALL.iter().map(|&m| (m.label(), m)).collect();
-                            if let Some(m) = segment(ui, &items, s.mode) {
-                                actions.push(HudAction::SetMode(m));
-                            }
+                            ui.add_enabled_ui(!playing, |ui| {
+                                let items: Vec<(&str, ClickMode)> =
+                                    ClickMode::ALL.iter().map(|&m| (m.label(), m)).collect();
+                                if let Some(m) = segment(ui, &items, s.mode) {
+                                    actions.push(HudAction::SetMode(m));
+                                }
+                            });
                         });
                         flow(ui, "resets", |ui| {
-                            if button(ui, "New continents") {
-                                actions.push(HudAction::NewContinents);
-                            }
-                            if button(ui, "Clear territory") {
-                                actions.push(HudAction::ClearTerritory);
-                            }
-                            if button(ui, "Clear cover") {
-                                actions.push(HudAction::ClearCover);
-                            }
-                        });
-                        // Not in the prototype: the way into a match until the main menu (#40).
-                        ctrl(ui, "Match", |ui| {
-                            if info.in_match {
-                                if button(ui, "Leave") {
-                                    actions.push(HudAction::Leave);
+                            ui.add_enabled_ui(!playing, |ui| {
+                                if button(ui, "New continents") {
+                                    actions.push(HudAction::NewContinents);
                                 }
-                            } else if button(ui, "Play") {
-                                actions.push(HudAction::Play);
-                            }
+                                if button(ui, "Clear territory") {
+                                    actions.push(HudAction::ClearTerritory);
+                                }
+                                if button(ui, "Clear cover") {
+                                    actions.push(HudAction::ClearCover);
+                                }
+                            });
                         });
                         if screen.width() > NARROW {
                             hint(ui);
@@ -798,51 +827,6 @@ mod tests {
         assert!(!covers(&ctx, SCREEN.center()));
     }
 
-    /// The middle of the text `label` as the last frame drew it, if it drew it.
-    fn find_text(ctx: &egui::Context, hud: &mut Hud, info: &HudInfo, label: &str) -> Option<Pos2> {
-        let input = RawInput {
-            screen_rect: Some(SCREEN),
-            ..RawInput::default()
-        };
-        let mut output = ctx.run_ui(input, |ctx| {
-            hud.ui(ctx, info);
-        });
-        output.textures_delta.clear();
-        output.shapes.iter().find_map(|c| match &c.shape {
-            Shape::Text(t) if t.galley.text() == label => {
-                Some(t.pos + t.galley.rect.center().to_vec2())
-            }
-            _ => None,
-        })
-    }
-
-    #[test]
-    fn the_match_control_plays_and_leaves() {
-        let ctx = context();
-        let mut hud = Hud {
-            debug: true,
-            ..Hud::default()
-        };
-        let mut info = HudInfo::default();
-        for _ in 0..2 {
-            frame(&ctx, &mut hud, &info, vec![]);
-        }
-        let play = find_text(&ctx, &mut hud, &info, "Play").expect("Play is offered");
-        assert_eq!(find_text(&ctx, &mut hud, &info, "Leave"), None);
-        assert!(
-            covers(&ctx, play),
-            "a click on Play never reaches the planet"
-        );
-        assert_eq!(click(&ctx, &mut hud, &info, play), [HudAction::Play]);
-        info.in_match = true;
-        for _ in 0..2 {
-            frame(&ctx, &mut hud, &info, vec![]);
-        }
-        let leave = find_text(&ctx, &mut hud, &info, "Leave").expect("Leave is offered");
-        assert_eq!(find_text(&ctx, &mut hud, &info, "Play"), None);
-        assert_eq!(click(&ctx, &mut hud, &info, leave), [HudAction::Leave]);
-    }
-
     #[test]
     fn the_rail_picks_its_mode_and_ignores_the_current_one() {
         let ctx = context();
@@ -865,6 +849,201 @@ mod tests {
             click(&ctx, &mut hud, &info, centre(2.0)).is_empty(),
             "houses is already the mode"
         );
+    }
+
+    fn playing(slots: [ActionSlot; 6]) -> HudInfo {
+        HudInfo {
+            game: MatchInfo::Playing(Box::new(GameView {
+                faction: cl_model::Faction::Red,
+                turn: 2,
+                human: true,
+                winner: None,
+                tints: [[180, 78, 54], [215, 181, 67], [76, 129, 58], [76, 146, 178]],
+                treasury: Some(TreasuryLine {
+                    owner: cl_model::Faction::Red,
+                    gold: 4,
+                    wheat: 9,
+                }),
+                tile: None,
+                slots,
+            })),
+            ..HudInfo::default()
+        }
+    }
+
+    fn slots(enabled: &[GameAction]) -> [ActionSlot; 6] {
+        GameAction::ALL.map(|action| ActionSlot {
+            action,
+            enabled: enabled.contains(&action),
+            cost: action.is_purchase().then_some(2),
+        })
+    }
+
+    /// The rect of a laid-out area, after two quiet frames on `screen`.
+    fn area(ctx: &egui::Context, hud: &mut Hud, info: &HudInfo, screen: Rect, id: Id) -> Rect {
+        for _ in 0..3 {
+            let input = RawInput {
+                screen_rect: Some(screen),
+                ..RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ctx| {
+                hud.ui(ctx, info);
+            });
+            output.textures_delta.clear();
+        }
+        ctx.memory(|m| m.area_rect(id)).expect("laid out")
+    }
+
+    /// The centre of the button for `action` in a one-row bar on [`SCREEN`].
+    fn bar_button(ctx: &egui::Context, hud: &mut Hud, info: &HudInfo, action: GameAction) -> Pos2 {
+        let bar = area(ctx, hud, info, SCREEN, game::bar_id());
+        let mut x = bar.left() + game::BAR_PAD + 1.0;
+        for a in GameAction::ALL {
+            if a == action {
+                return pos2(x + button_width(a) / 2.0, bar.center().y);
+            }
+            x += button_width(a) + game::BAR_GAP;
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn the_play_button_starts_a_match() {
+        let ctx = context();
+        let mut hud = Hud::default();
+        let info = HudInfo {
+            game: MatchInfo::Ready("Quiet Shore".into()),
+            ..HudInfo::default()
+        };
+        let play = area(&ctx, &mut hud, &info, SCREEN, game::bar_id());
+        assert!(play.height() >= MIN_TOUCH && play.width() >= MIN_TOUCH);
+        assert!(
+            covers(&ctx, play.center()),
+            "a tap on it never reaches the planet"
+        );
+        assert_eq!(
+            click(&ctx, &mut hud, &info, play.center()),
+            [HudAction::StartMatch]
+        );
+    }
+
+    #[test]
+    fn enabled_game_buttons_emit_their_action_and_disabled_ones_nothing() {
+        let ctx = context();
+        let mut hud = Hud::default();
+        let info = playing(slots(&[GameAction::BuildField, GameAction::EndTurn]));
+        for action in GameAction::ALL {
+            let at = bar_button(&ctx, &mut hud, &info, action);
+            assert!(covers(&ctx, at), "{action:?} belongs to the HUD, on or off");
+            let got = click(&ctx, &mut hud, &info, at);
+            if matches!(action, GameAction::BuildField | GameAction::EndTurn) {
+                assert_eq!(got, [HudAction::Game(action)], "{action:?}");
+            } else {
+                assert!(got.is_empty(), "{action:?} is off: {got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn in_a_match_the_rail_is_hidden_and_the_world_tools_are_off() {
+        let ctx = context();
+        let mut hud = Hud { debug: true };
+        let info = playing(slots(&GameAction::ALL));
+        let rail = pos2(EDGE + TOOL / 2.0, SCREEN.center().y);
+        area(&ctx, &mut hud, &info, SCREEN, game::bar_id());
+        assert!(!covers(&ctx, rail), "no painting in a match");
+        // The resets sit at the start of the controls' last row: a click there does nothing.
+        let controls = ctx.memory(|m| m.area_rect(controls_id())).unwrap();
+        for x in (0..40).map(|i| controls.left() + 20.0 + i as f32 * 20.0) {
+            let got = click(&ctx, &mut hud, &info, pos2(x, controls.bottom() - 18.0));
+            assert!(
+                got.iter().all(|a| !matches!(
+                    a,
+                    HudAction::NewContinents
+                        | HudAction::ClearTerritory
+                        | HudAction::ClearCover
+                        | HudAction::SetFrequency(_)
+                        | HudAction::SetMode(_)
+                )),
+                "{got:?} at {x}"
+            );
+        }
+    }
+
+    /// The rect of an area drawn in the last frame: the game's are in the foreground, the debug
+    /// panels in the middle.
+    fn shown(ctx: &egui::Context, id: Id) -> Option<Rect> {
+        let order = if id == readout_id() || id == controls_id() {
+            Order::Middle
+        } else {
+            Order::Foreground
+        };
+        let layer = egui::LayerId::new(order, id);
+        ctx.memory(|m| {
+            m.areas()
+                .visible_last_frame(&layer)
+                .then(|| m.area_rect(id))
+                .flatten()
+        })
+    }
+
+    #[test]
+    fn the_game_panels_never_overlap_the_debug_panels() {
+        let phone = Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0));
+        let sideways = Rect::from_min_size(Pos2::ZERO, vec2(844.0, 390.0));
+        let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
+        for screen in [SCREEN, phone, desktop, sideways] {
+            for debug in [false, true] {
+                let ctx = context();
+                let mut hud = Hud { debug };
+                let info = playing(slots(&GameAction::ALL));
+                area(&ctx, &mut hud, &info, screen, game::bar_id());
+                let bar = shown(&ctx, game::bar_id());
+                let status = shown(&ctx, game::status_id());
+                if !debug || screen != sideways {
+                    assert!(bar.is_some() && status.is_some(), "{screen:?} {debug}");
+                }
+                let content = screen.shrink(EDGE - 0.5);
+                let toggle = Rect::from_min_size(
+                    pos2(screen.right() - EDGE - TOGGLE, EDGE),
+                    vec2(TOGGLE, TOGGLE),
+                );
+                let mut panels = vec![toggle];
+                if debug {
+                    panels.extend([readout_id(), controls_id()].map(|id| shown(&ctx, id).unwrap()));
+                }
+                for game in [bar, status].into_iter().flatten() {
+                    assert!(
+                        content.contains_rect(game),
+                        "{screen:?}: {game:?} off screen"
+                    );
+                    for panel in &panels {
+                        assert!(!panel.intersects(game), "{screen:?}: {game:?} on {panel:?}");
+                    }
+                }
+                if let (Some(bar), Some(status)) = (bar, status) {
+                    assert!(!bar.intersects(status), "{screen:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_bar_is_laid_out_at_the_size_it_was_placed_with() {
+        for screen in [SCREEN, Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0))] {
+            let ctx = context();
+            let mut hud = Hud::default();
+            let info = playing(slots(&[]));
+            let bar = area(&ctx, &mut hud, &info, screen, game::bar_id());
+            let rows = bar_rows(screen.width() - 2.0 * EDGE);
+            let expected = game::bar_size(&rows);
+            assert!(
+                (bar.size() - expected).length() < 0.5,
+                "{bar:?} vs {expected:?}"
+            );
+            assert!((bar.bottom() - (screen.bottom() - EDGE)).abs() < 0.5);
+            assert!((bar.center().x - screen.center().x).abs() < 0.5);
+        }
     }
 
     #[test]

@@ -1,17 +1,16 @@
 //! The winit application: window, asynchronous GPU start-up, resize, redraw and the egui layer.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use cl_level::Level;
 use cl_model::TileId;
 use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
 use cl_noise::Mulberry32;
 use cl_render::{Gpu, Renderer, SceneUniform};
 use cl_rules::Event;
-use cl_ui::{Hud, HudAction, HudInfo, Settings};
+use cl_ui::{GameAction, Hud, HudAction, HudInfo, MatchInfo, Settings};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
@@ -21,7 +20,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 use crate::camera::{Camera, TAP_SLOP, Trackball, planet_ray, spread};
 use crate::dirty::Dirty;
 use crate::follow::Follow;
-use crate::game::{Action, Game, GameView, Order, Refusal};
+use crate::game::{Game, Played};
 use crate::lifecycle::{Pacer, Transition};
 use crate::planet::{Layers, Planet, Shared};
 use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
@@ -76,26 +75,20 @@ fn startup_size(at_creation: (u32, u32), now: (u32, u32)) -> (u32, u32) {
     }
 }
 
-/// A match on screen: the game and the planet it is drawn on, built from the match's own level
-/// rather than taken from the cache of generated worlds.
-struct Match {
-    game: Game,
-    planet: Planet,
-}
-
 /// What a key asks of the match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Intent {
     /// Clear the selection.
     Deselect,
-    /// Carry out an order.
-    Order(Order),
+    /// What the game button of the same name does.
+    Act(GameAction),
 }
 
-/// The match's keys: `Escape` deselects, `Enter` ends the turn, `Backspace` or `Ctrl`/`Cmd`+`Z`
-/// undoes, and `R`, `F`, `T`, `U` recruit, build a field, build a town and upgrade on the
-/// selection. Anything else, and any other combination with `Ctrl`, `Cmd` or `Alt`, is not the
-/// match's.
+/// The match's keys: `Escape` deselects; `Enter` ends the turn; `Backspace` or `Ctrl`/`Cmd`+`Z`
+/// undoes; `R`, `F`, `T`, `U` recruit, build a field, build a town and upgrade on the selected tile.
+/// Every key but `Escape` is a game button's [`GameAction`], so it goes through [`Game::act`] and
+/// is off exactly when that button is. Any other combination with `Ctrl`, `Cmd` or `Alt` is not
+/// the match's.
 fn key_intent(key: &Key, modifiers: ModifiersState) -> Option<Intent> {
     let chord = modifiers.control_key() || modifiers.super_key();
     if modifiers.alt_key() {
@@ -103,21 +96,21 @@ fn key_intent(key: &Key, modifiers: ModifiersState) -> Option<Intent> {
     }
     match key {
         Key::Named(NamedKey::Escape) if !chord => Some(Intent::Deselect),
-        Key::Named(NamedKey::Enter) if !chord => Some(Intent::Order(Order::EndTurn)),
-        Key::Named(NamedKey::Backspace) if !chord => Some(Intent::Order(Order::Undo)),
+        Key::Named(NamedKey::Enter) if !chord => Some(Intent::Act(GameAction::EndTurn)),
+        Key::Named(NamedKey::Backspace) if !chord => Some(Intent::Act(GameAction::Undo)),
         Key::Character(c) => {
             let c = c.to_lowercase();
             if chord {
-                return (c == "z").then_some(Intent::Order(Order::Undo));
+                return (c == "z").then_some(Intent::Act(GameAction::Undo));
             }
             let action = match c.as_str() {
-                "r" => Action::Recruit,
-                "f" => Action::Field,
-                "t" => Action::Town,
-                "u" => Action::Upgrade,
+                "r" => GameAction::Recruit,
+                "f" => GameAction::BuildField,
+                "t" => GameAction::BuildTown,
+                "u" => GameAction::Upgrade,
                 _ => return None,
             };
-            Some(Intent::Order(Order::Act(action)))
+            Some(Intent::Act(action))
         }
         _ => None,
     }
@@ -173,8 +166,12 @@ pub struct App {
     /// The tile under the mouse, and the last tile tapped.
     hovered: Option<TileId>,
     picked: Option<TileId>,
-    /// The match being played, if one is.
-    game: Option<Match>,
+    /// The match being played, once the HUD's play button started one. While it runs, a tap
+    /// selects a tile (or moves the selected unit) instead of painting it, and the planet on show
+    /// is the match's world, kept in the cache under its size.
+    game: Option<Game>,
+    /// The level the play button starts, and its title, until the menu offers a choice.
+    opening: (String, cl_level::Level),
     /// What the keys pressed since the last frame ask of the match, applied in the frame that
     /// follows, where the GPU is at hand.
     keys: Vec<Intent>,
@@ -293,6 +290,7 @@ impl App {
             hovered: None,
             picked: None,
             game: None,
+            opening: crate::game::opening(),
             keys: Vec::new(),
             modifiers: ModifiersState::empty(),
             viewer: Viewer::default(),
@@ -305,11 +303,7 @@ impl App {
     /// The tiles are looked up on the board of the planet on screen; before the GPU has built one
     /// there is nothing to turn, and the events are dropped.
     pub fn watch(&mut self, events: &[Event], by_human: bool) {
-        let planet = match &self.game {
-            Some(m) => Some(&m.planet),
-            None => self.planets.get(&self.active),
-        };
-        let Some(planet) = planet else {
+        let Some(planet) = self.planets.get(&self.active) else {
             return;
         };
         self.follow.watch(
@@ -326,26 +320,11 @@ impl App {
         self.follow.busy()
     }
 
-    /// What the HUD shows of the match, while one runs. While [`App::following`] is true the
-    /// human's orders are held ([`Refusal::Busy`]), so a HUD greys its buttons out then.
-    pub fn match_view(&self) -> Option<GameView> {
-        self.game.as_ref().map(|m| m.game.view())
-    }
-
-    /// The planet on screen: the match's while one runs, else the generated world of the size on
-    /// show.
-    fn shown(&self) -> Option<&Planet> {
-        match &self.game {
-            Some(m) => Some(&m.planet),
-            None => self.planets.get(&self.active),
-        }
-    }
-
     fn hud_info(&self, gpu: &Gpu) -> HudInfo {
-        let world = self.shown().map(Planet::world);
+        let world = self.planets.get(&self.active).map(Planet::world);
         // In a match the readout's tile is the selection, which a tap can also clear.
         let picked = match &self.game {
-            Some(m) => m.game.selection().tile,
+            Some(game) => game.selected(),
             None => self.picked,
         };
         HudInfo {
@@ -353,12 +332,15 @@ impl App {
             tile: world
                 .zip(self.hovered.or(picked))
                 .and_then(|(w, t)| w.tile_line(t)),
-            frequency: world.map_or(self.active, |w| w.snapshot.frequency),
+            frequency: self.active,
             seed: world.map_or(0, |w| w.snapshot.seed),
             target: gpu.target_extent(),
             build: crate::BUILD,
             settings: self.settings,
-            in_match: self.game.is_some(),
+            game: match &self.game {
+                Some(game) => MatchInfo::Playing(Box::new(game.view().clone())),
+                None => MatchInfo::Ready(self.opening.0.clone()),
+            },
         }
     }
 
@@ -515,7 +497,7 @@ impl App {
 
     /// The tile under a logical-pixel position, if any.
     fn pick(&self, gpu: &Gpu, at: (f32, f32)) -> Option<TileId> {
-        let planet = self.shown()?;
+        let planet = self.planets.get(&self.active)?;
         let (tw, th) = gpu.target_extent();
         let size = self.window.as_ref().map_or((1.0, 1.0), |w| {
             let s = w.inner_size().to_logical::<f32>(w.scale_factor());
@@ -540,12 +522,14 @@ impl App {
         let mode = self.settings.mode;
         for Tap { at, .. } in self.take_taps(after_hud) {
             let tile = self.pick(gpu, at);
-            if let Some(m) = self.game.as_mut() {
-                // The press that began this tap already stopped the follow, so a tap never waits
-                // on it.
-                match m.game.tap(tile) {
-                    Ok(events) => self.played(gpu, &events, true),
-                    Err(refusal) => log::info!("tap refused: {refusal:?}"),
+            if let Some(game) = self.game.as_mut() {
+                // Inert while a replay holds the scene: the tile under the tap is the replay's.
+                // The press that began this tap already stopped the follow, so it never waits on
+                // that.
+                if self.live.is_none()
+                    && let Some(Played::Command(_, events)) = game.tap(tile)
+                {
+                    self.played(gpu, &events);
                 }
             } else if let Some(t) = tile {
                 self.edit(gpu, |s| crate::edits::tap(s, t, mode));
@@ -577,19 +561,17 @@ impl App {
         }
     }
 
-    /// Starts a match on the first campaign level, on a planet of its own. Not while a replay is
-    /// on screen: the replay holds the scene, as it does against edits, until its viewer closes.
-    fn play(&mut self, gpu: &Gpu) {
-        if self.live.is_some() {
+    /// Starts a match on the opening level and puts its world on show, replacing the cached world
+    /// of its size as "New continents" does. Not while a replay holds the scene: closing the
+    /// viewer puts back the world the replay replaced, which would swap the match's out again.
+    fn start_match(&mut self, gpu: &Gpu) {
+        if self.game.is_some() || self.live.is_some() {
             return;
         }
-        let Some(level) = Level::campaign().into_iter().next().map(|c| c.level) else {
-            return;
-        };
-        let game = match Game::start(level) {
+        let game = match Game::start(self.opening.1.clone()) {
             Ok(game) => game,
             Err(e) => {
-                log::error!("the match did not start: {e}");
+                log::error!("the opening level does not start: {e}");
                 return;
             }
         };
@@ -597,49 +579,48 @@ impl App {
             return;
         };
         let session = game.session();
-        let world = World::build(session.board().clone(), session.snapshot());
-        let planet = Planet::new(renderer, &gpu.device, &gpu.queue, Rc::clone(shared), world);
-        self.fit_halo(gpu, planet.air_radius);
-        self.game = Some(Match { game, planet });
-        self.hovered = None;
-        self.picked = None;
+        let snapshot = session.snapshot();
+        let n = snapshot.frequency;
+        let planet = Planet::new(
+            renderer,
+            &gpu.device,
+            &gpu.queue,
+            Rc::clone(shared),
+            World::build(session.board().clone(), snapshot),
+        );
+        self.planets.insert(n, planet);
+        self.show(gpu, n);
+        self.game = Some(game);
         self.keys.clear();
-        // Moves queued for the planet left behind mean nothing on this one.
+        // Moves queued for the world left behind mean nothing on this one.
         self.follow.interrupt();
     }
 
-    /// Ends the match, if one runs, and shows the generated world of the current size again.
-    fn leave(&mut self, gpu: &Gpu) {
-        if self.game.take().is_some() {
-            self.keys.clear();
-            self.follow.interrupt();
-            self.show(gpu, self.active);
+    /// A game button or key: [`Game::act`], then the planet and the camera brought up to date.
+    /// Held while the camera still follows an opponent's moves, so the human's turn never starts
+    /// mid-glide (R-TURN-04), and inert while a replay holds the scene.
+    fn act(&mut self, gpu: &Gpu, action: GameAction) {
+        if self.follow.busy() || self.live.is_some() {
+            return;
         }
-    }
-
-    /// Carries out one human order in the match: the entry point for keys and HUD buttons, as
-    /// [`Game::tap`] is for taps. Held while the camera is still following an opponent's moves.
-    fn order(&mut self, gpu: &Gpu, order: Order) -> Result<(), Refusal> {
-        if self.follow.busy() {
-            return Err(Refusal::Busy);
+        match self.game.as_mut().and_then(|g| g.act(action)) {
+            Some(Played::Command(_, events)) => self.played(gpu, &events),
+            // An undo has no events; the snapshots' difference is what it changed.
+            Some(Played::Undo(_)) => self.played(gpu, &[]),
+            None => {}
         }
-        let Some(m) = self.game.as_mut() else {
-            return Err(Refusal::NoMatch);
-        };
-        let events = m.game.dispatch(order)?;
-        self.played(gpu, &events, true);
-        Ok(())
     }
 
     /// Lets the next computer opponent take its turn once the camera has followed the last one
     /// (R-TURN-04), so each turn is watched on its own and the human's turn comes back only when
-    /// the planet is still.
+    /// the planet is still. Held while a replay holds the scene.
     fn step_opponents(&mut self, gpu: &Gpu) {
-        if self.follow.busy() {
+        if self.follow.busy() || self.live.is_some() {
             return;
         }
-        if let Some(events) = self.game.as_mut().and_then(|m| m.game.step_ai()) {
-            self.played(gpu, &events, false);
+        if let Some(events) = self.game.as_mut().and_then(Game::advance) {
+            self.sync_game(gpu);
+            self.watch(&events, false);
         }
     }
 
@@ -648,34 +629,40 @@ impl App {
         for intent in std::mem::take(&mut self.keys) {
             match intent {
                 Intent::Deselect => {
-                    if let Some(m) = self.game.as_mut() {
-                        m.game.select(None);
+                    if self.live.is_none()
+                        && let Some(game) = self.game.as_mut()
+                    {
+                        game.select(None);
                     }
                 }
-                Intent::Order(order) => {
-                    if let Err(refusal) = self.order(gpu, order) {
-                        log::info!("{order:?} refused: {refusal:?}");
-                    }
-                }
+                Intent::Act(action) => self.act(gpu, action),
             }
         }
     }
 
-    /// Brings the match's planet up to the session and hands the camera what was played.
-    fn played(&mut self, gpu: &Gpu, events: &[Event], by_human: bool) {
-        let (Some(renderer), Some(m)) = (self.renderer.as_mut(), self.game.as_mut()) else {
+    /// After the human played: the planet brought up to the session, and the camera told, which
+    /// for the human's own commands only stops whatever it was following.
+    fn played(&mut self, gpu: &Gpu, events: &[Event]) {
+        self.sync_game(gpu);
+        self.watch(events, true);
+    }
+
+    /// Brings the match's planet up to the session after a command, an undo or a computer turn,
+    /// rebuilding only the tiles [`Dirty::between`] finds changed. An undo has no events, so the
+    /// snapshots' difference is what every change goes by.
+    fn sync_game(&mut self, gpu: &Gpu) {
+        let Some(game) = &self.game else { return };
+        let snapshot = game.session().snapshot();
+        let (Some(renderer), Some(planet)) = (
+            self.renderer.as_mut(),
+            self.planets.get_mut(&snapshot.frequency),
+        ) else {
             return;
         };
-        let next = m.game.session().snapshot();
-        let now = &m.planet.world().snapshot;
-        if *now != next {
-            // An undo has no events, so the difference of the snapshots says what changed, for
-            // every order alike.
-            let dirty = Dirty::between(now, &next);
-            m.planet
-                .update(renderer, &gpu.device, &gpu.queue, next, &dirty);
+        if planet.world().snapshot != snapshot {
+            let dirty = Dirty::between(&planet.world().snapshot, &snapshot);
+            planet.update(renderer, &gpu.device, &gpu.queue, snapshot, &dirty);
         }
-        self.watch(events, by_human);
     }
 
     /// Runs `edit` on the snapshot of the world on show, then rebuilds and uploads what the
@@ -708,9 +695,6 @@ impl App {
         let Some((sphere, snapshot)) = self.viewer.take_change() else {
             return;
         };
-        // The replay draws on the generated worlds' planets, which a match's planet would hide:
-        // a replay taking the scene ends the match, as the world edits do.
-        self.leave(gpu);
         let n = snapshot.frequency;
         let before = self.planets.get(&n).map(|p| p.world().snapshot.clone());
         let live = self.live.get_or_insert_with(|| Live {
@@ -847,25 +831,19 @@ impl App {
                 continue;
             }
             match action {
-                // The world edits work on the generated worlds, so they leave the match first.
-                HudAction::SetFrequency(n) => {
-                    self.leave(gpu);
-                    self.show(gpu, n);
-                }
-                HudAction::NewContinents => {
-                    self.leave(gpu);
-                    self.reroll(gpu);
-                }
-                HudAction::ClearTerritory => {
-                    self.leave(gpu);
-                    self.edit(gpu, crate::edits::clear_territory);
-                }
-                HudAction::ClearCover => {
-                    self.leave(gpu);
-                    self.edit(gpu, crate::edits::clear_cover);
-                }
-                HudAction::Play => self.play(gpu),
-                HudAction::Leave => self.leave(gpu),
+                HudAction::StartMatch => self.start_match(gpu),
+                HudAction::Game(a) => self.act(gpu, a),
+                // The world tools are the sandbox's; the HUD turns them off during a match, and a
+                // stray one must not swap the match's world for another.
+                HudAction::SetFrequency(_)
+                | HudAction::NewContinents
+                | HudAction::ClearTerritory
+                | HudAction::ClearCover
+                    if self.game.is_some() => {}
+                HudAction::SetFrequency(n) => self.show(gpu, n),
+                HudAction::NewContinents => self.reroll(gpu),
+                HudAction::ClearTerritory => self.edit(gpu, crate::edits::clear_territory),
+                HudAction::ClearCover => self.edit(gpu, crate::edits::clear_cover),
                 // Settings, already applied by `Settings::apply` above.
                 HudAction::SetPixelScale(_)
                 | HudAction::SetAir(_)
@@ -947,20 +925,19 @@ impl App {
                 },
             );
         }
-        let planet = match &mut self.game {
-            Some(m) => {
-                if let Some(renderer) = self.renderer.as_mut() {
-                    let selection = m.game.selection();
-                    m.planet
-                        .set_marks(renderer, &gpu.device, selection.tile, &selection.reach);
-                }
-                Some(&mut m.planet)
-            }
-            None => self.planets.get_mut(&self.active),
-        };
-        if let (Some(planet), Some(renderer)) = (planet, self.renderer.as_mut()) {
+        if let (Some(planet), Some(renderer)) =
+            (self.planets.get_mut(&self.active), self.renderer.as_mut())
+        {
             // The ring follows the mouse only, never the picked tile, as the prototype's does.
             planet.set_hover(renderer, &gpu.device, self.hovered);
+            // In a match the selected tile and its unit's range are ringed; nothing is while a
+            // replay holds the scene.
+            let empty = BTreeSet::new();
+            let (selected, reach) = match &self.game {
+                Some(game) if self.live.is_none() => (game.selected(), game.reach()),
+                _ => (None, &empty),
+            };
+            planet.set_marks(renderer, &gpu.device, selected, reach);
             planet.set_surf_frame(&gpu.queue, self.surf_frame);
             planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());
@@ -1011,7 +988,7 @@ impl App {
                 if let Some(halo) = self.halo.as_ref().filter(|_| layers.air) {
                     halo.draw(renderer, &mut pass);
                 }
-                if let Some(planet) = self.shown() {
+                if let Some(planet) = self.planets.get(&self.active) {
                     planet.draw(renderer, &mut pass, layers);
                 }
             }
@@ -1437,37 +1414,37 @@ mod tests {
     }
 
     #[test]
-    fn the_match_keys_map_to_their_orders() {
+    fn the_match_keys_map_to_the_game_buttons() {
         let none = ModifiersState::empty();
         let ch = |c: &str| Key::Character(c.into());
-        let order = |o| Some(Intent::Order(o));
+        let act = |a| Some(Intent::Act(a));
         assert_eq!(
             key_intent(&Key::Named(NamedKey::Escape), none),
             Some(Intent::Deselect)
         );
         assert_eq!(
             key_intent(&Key::Named(NamedKey::Enter), none),
-            order(Order::EndTurn)
+            act(GameAction::EndTurn)
         );
         assert_eq!(
             key_intent(&Key::Named(NamedKey::Backspace), none),
-            order(Order::Undo)
+            act(GameAction::Undo)
         );
         assert_eq!(
             key_intent(&ch("z"), ModifiersState::CONTROL),
-            order(Order::Undo)
+            act(GameAction::Undo)
         );
         assert_eq!(
             key_intent(&ch("Z"), ModifiersState::SUPER),
-            order(Order::Undo)
+            act(GameAction::Undo)
         );
         for (c, action) in [
-            ("r", Action::Recruit),
-            ("F", Action::Field),
-            ("t", Action::Town),
-            ("u", Action::Upgrade),
+            ("r", GameAction::Recruit),
+            ("F", GameAction::BuildField),
+            ("t", GameAction::BuildTown),
+            ("u", GameAction::Upgrade),
         ] {
-            assert_eq!(key_intent(&ch(c), none), order(Order::Act(action)), "{c}");
+            assert_eq!(key_intent(&ch(c), none), act(action), "{c}");
             // A browser or system shortcut is not the match's.
             assert_eq!(
                 key_intent(&ch(c), ModifiersState::CONTROL),
