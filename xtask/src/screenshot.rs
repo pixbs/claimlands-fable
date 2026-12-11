@@ -123,6 +123,16 @@ pub fn run(sh: &Shell, mode: Mode, dist: &Path) -> Result<()> {
     }
     let actual_dir = out.join("actual");
     render(sh, &dist, &actual_dir)?;
+    for name in views(&actual_dir)? {
+        let file = actual_dir.join(format!("{name}.png"));
+        if is_blank(&load(&file)?) {
+            bail!(
+                "{} is a single colour: the browser presented no frame (see docs/testing.md, \
+                 \"Visual regression\", for the pinned Chromium and flags)",
+                file.display()
+            );
+        }
+    }
     let baseline_dir = root.join(BASELINE_DIR);
     match mode {
         Mode::Render => Ok(()),
@@ -173,6 +183,13 @@ fn views(dir: &Path) -> Result<Vec<String>> {
     }
     names.sort();
     Ok(names)
+}
+
+/// Whether every pixel has the same colour. A capture like that means the browser composited no
+/// WebGPU frame at all, which must neither pass as a small difference nor become a baseline.
+fn is_blank(image: &RgbaImage) -> bool {
+    let mut pixels = image.pixels();
+    pixels.next().is_none_or(|first| pixels.all(|p| p == first))
 }
 
 fn load(path: &Path) -> Result<RgbaImage> {
@@ -343,6 +360,14 @@ mod tests {
         let c = compare(&base, &actual).expect("same size");
         assert_eq!(*c.diff.get_pixel(0, 0), Rgba([50, 50, 50, 255]));
         assert_eq!(*c.diff.get_pixel(1, 0), DIFF_MARK);
+    }
+
+    #[test]
+    fn a_single_colour_capture_is_blank_and_one_odd_pixel_is_not() {
+        let mut img = flat(960, 600, [255, 255, 255, 255]);
+        assert!(is_blank(&img));
+        img.put_pixel(959, 599, Rgba([254, 255, 255, 255]));
+        assert!(!is_blank(&img));
     }
 
     #[test]

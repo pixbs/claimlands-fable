@@ -58,6 +58,7 @@ What makes the render repeatable:
 | Clock | `performance.now()` frozen at 0 before the page loads: it is the game's only clock (`cl-app` `time::now_ms`), so the surf, the star flicker and every later animation stand still |
 | World and camera | the app's default world (`n = 8`, seed `8 × 7919`) and camera; no input for `planet`, twenty wheel notches in (clamped at the closest distance) for `close` |
 | Frame | captured once three captures in a row, two animation frames apart, are byte-identical |
+| Presentation | a capture of a single colour fails the run: it means the browser composited no WebGPU frame (a missing flag or another Chromium build), and it must not reach a comparison or a baseline |
 
 Comparison, from `xtask/src/screenshot.rs`: a pixel differs when any channel moves by more than
 `RASTER_CHANNEL_SLACK` (2 of 255), and a view fails when more than `RASTER_PIXEL_SHARE` (0.005 %, under
