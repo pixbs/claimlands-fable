@@ -64,8 +64,9 @@ The camera and trackball are unit tested: the zoom range and its wheel and pinch
 range, and that a flick decays to a stop without the orientation drifting off unit length. `Dirty` is
 unit tested per `Event` variant and per batch. `World` is tested against `World::build` of the
 same snapshot: each cover kind, sinking and raising a tile, rule events from a `cl-session` match,
-an undo through `Dirty::between`, and a property test over random batches of level, cover and
-owner edits. The GPU half of `Planet::update` and the rest are reviewed on the preview against
+an undo through `Dirty::between`, a village whose neighbours are sunk and raised around it, and a
+property test over random batches of level, cover and owner edits, half of them near one coast so
+that a village's bare earth, a moved coastline and a re-cut zone overlap. The GPU half of `Planet::update` and the rest are reviewed on the preview against
 `/reference/`. Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI; behaviour is
 reviewed on the web preview and, from M1, by the screenshot regression test.
 
