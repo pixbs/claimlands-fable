@@ -7,6 +7,7 @@ mod apply;
 mod command;
 pub mod constants;
 mod state;
+mod upkeep;
 
 pub use apply::apply;
 pub use command::{Command, DeathCause, Event, RuleError};
@@ -80,6 +81,103 @@ mod tests {
         assert_eq!(state.turn, 0);
         apply(&mut state, &board, Command::EndTurn).unwrap();
         assert_eq!((state.current, state.turn), (Faction::Red, 1));
+    }
+
+    #[test]
+    fn r_bld_02_field_cost_grows_per_field_in_territory() {
+        let (board, mut state) = two_player_flower();
+        assert!(apply(&mut state, &board, Command::BuildField { at: TileId(1) }).is_ok());
+        assert!(apply(&mut state, &board, Command::BuildField { at: TileId(2) }).is_ok());
+        assert_eq!(state.treasuries[&TileId(0)].gold, 5 - 1 - 2);
+        let before = state.clone();
+        assert_eq!(
+            apply(&mut state, &board, Command::BuildField { at: TileId(1) }),
+            Err(RuleError::NotEmpty(TileId(1)))
+        );
+        assert_eq!(
+            apply(&mut state, &board, Command::BuildField { at: TileId(4) }),
+            Err(RuleError::NotOwned(TileId(4)))
+        );
+        assert_eq!(state, before, "refused commands leave the state untouched");
+    }
+
+    #[test]
+    fn r_bld_01_town_needs_two_gold_plus_towns() {
+        let (board, mut state) = two_player_flower();
+        assert!(apply(&mut state, &board, Command::BuildTown { at: TileId(1) }).is_ok());
+        assert!(apply(&mut state, &board, Command::BuildTown { at: TileId(2) }).is_ok());
+        assert_eq!(state.treasuries[&TileId(0)].gold, 0);
+        assert_eq!(
+            apply(&mut state, &board, Command::BuildTown { at: TileId(3) }),
+            Err(RuleError::CannotAfford {
+                needed: 4,
+                available: 0
+            })
+        );
+    }
+
+    #[test]
+    fn r_unit_01_08_09_recruit_and_upgrade_costs() {
+        let (board, mut state) = two_player_flower();
+        state.treasuries.get_mut(&TileId(0)).unwrap().gold = 20;
+        apply(&mut state, &board, Command::RecruitPawn { at: TileId(1) }).unwrap();
+        apply(&mut state, &board, Command::RecruitPawn { at: TileId(2) }).unwrap();
+        assert_eq!(state.treasuries[&TileId(0)].gold, 20 - 1 - 2);
+        assert_eq!(
+            apply(&mut state, &board, Command::RecruitPawn { at: TileId(2) }),
+            Err(RuleError::Occupied(TileId(2)))
+        );
+        apply(&mut state, &board, Command::Upgrade { at: TileId(1) }).unwrap();
+        assert_eq!(state.tile(TileId(1)).unit.unwrap().kind, UnitKind::Warrior);
+        assert_eq!(state.treasuries[&TileId(0)].gold, 17 - 1);
+        assert_eq!(
+            apply(&mut state, &board, Command::Upgrade { at: TileId(1) }),
+            Err(RuleError::AlreadyActed(TileId(1)))
+        );
+        apply(&mut state, &board, Command::Upgrade { at: TileId(2) }).unwrap();
+        assert_eq!(
+            state.treasuries[&TileId(0)].gold,
+            16 - 2,
+            "second warrior costs 1 + 1 veteran"
+        );
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        apply(&mut state, &board, Command::Upgrade { at: TileId(1) }).unwrap();
+        assert_eq!(state.tile(TileId(1)).unit.unwrap().kind, UnitKind::Knight);
+    }
+
+    #[test]
+    fn sea_and_foreign_tiles_are_refused_and_game_over_blocks_everything() {
+        let (board, mut state) = two_player_flower();
+        state.tile_mut(TileId(3)).terrain = Terrain::Sea;
+        state.tile_mut(TileId(3)).owner = None;
+        assert_eq!(
+            apply(&mut state, &board, Command::BuildField { at: TileId(3) }),
+            Err(RuleError::NotLand(TileId(3)))
+        );
+        assert_eq!(
+            apply(&mut state, &board, Command::BuildField { at: TileId(99) }),
+            Err(RuleError::NoSuchTile(TileId(99)))
+        );
+        state.winner = Some(Faction::Red);
+        assert_eq!(
+            apply(&mut state, &board, Command::EndTurn),
+            Err(RuleError::GameOver)
+        );
+    }
+
+    #[test]
+    fn snapshot_marks_actionable_units_and_capitals() {
+        let (board, mut state) = two_player_flower();
+        apply(&mut state, &board, Command::RecruitPawn { at: TileId(1) }).unwrap();
+        let snap = state.snapshot(2, 0);
+        assert!(
+            snap.tiles.iter().all(|t| t.validate().is_ok()),
+            "the flower is not a sphere, so only per-tile rules apply"
+        );
+        assert!(snap.tiles[1].unit.unwrap().can_act);
+        assert!(snap.tiles[0].can_build);
+        assert!(!snap.tiles[5].can_build, "not yellow's turn");
     }
 
     fn place(state: &mut GameState, at: u32, kind: UnitKind, owner: Faction, born: u32) {
@@ -367,102 +465,5 @@ mod tests {
                 dead as u32
             );
         }
-    }
-
-    #[test]
-    fn r_bld_02_field_cost_grows_per_field_in_territory() {
-        let (board, mut state) = two_player_flower();
-        assert!(apply(&mut state, &board, Command::BuildField { at: TileId(1) }).is_ok());
-        assert!(apply(&mut state, &board, Command::BuildField { at: TileId(2) }).is_ok());
-        assert_eq!(state.treasuries[&TileId(0)].gold, 5 - 1 - 2);
-        let before = state.clone();
-        assert_eq!(
-            apply(&mut state, &board, Command::BuildField { at: TileId(1) }),
-            Err(RuleError::NotEmpty(TileId(1)))
-        );
-        assert_eq!(
-            apply(&mut state, &board, Command::BuildField { at: TileId(4) }),
-            Err(RuleError::NotOwned(TileId(4)))
-        );
-        assert_eq!(state, before, "refused commands leave the state untouched");
-    }
-
-    #[test]
-    fn r_bld_01_town_needs_two_gold_plus_towns() {
-        let (board, mut state) = two_player_flower();
-        assert!(apply(&mut state, &board, Command::BuildTown { at: TileId(1) }).is_ok());
-        assert!(apply(&mut state, &board, Command::BuildTown { at: TileId(2) }).is_ok());
-        assert_eq!(state.treasuries[&TileId(0)].gold, 0);
-        assert_eq!(
-            apply(&mut state, &board, Command::BuildTown { at: TileId(3) }),
-            Err(RuleError::CannotAfford {
-                needed: 4,
-                available: 0
-            })
-        );
-    }
-
-    #[test]
-    fn r_unit_01_08_09_recruit_and_upgrade_costs() {
-        let (board, mut state) = two_player_flower();
-        state.treasuries.get_mut(&TileId(0)).unwrap().gold = 20;
-        apply(&mut state, &board, Command::RecruitPawn { at: TileId(1) }).unwrap();
-        apply(&mut state, &board, Command::RecruitPawn { at: TileId(2) }).unwrap();
-        assert_eq!(state.treasuries[&TileId(0)].gold, 20 - 1 - 2);
-        assert_eq!(
-            apply(&mut state, &board, Command::RecruitPawn { at: TileId(2) }),
-            Err(RuleError::Occupied(TileId(2)))
-        );
-        apply(&mut state, &board, Command::Upgrade { at: TileId(1) }).unwrap();
-        assert_eq!(state.tile(TileId(1)).unit.unwrap().kind, UnitKind::Warrior);
-        assert_eq!(state.treasuries[&TileId(0)].gold, 17 - 1);
-        assert_eq!(
-            apply(&mut state, &board, Command::Upgrade { at: TileId(1) }),
-            Err(RuleError::AlreadyActed(TileId(1)))
-        );
-        apply(&mut state, &board, Command::Upgrade { at: TileId(2) }).unwrap();
-        assert_eq!(
-            state.treasuries[&TileId(0)].gold,
-            16 - 2,
-            "second warrior costs 1 + 1 veteran"
-        );
-        apply(&mut state, &board, Command::EndTurn).unwrap();
-        apply(&mut state, &board, Command::EndTurn).unwrap();
-        apply(&mut state, &board, Command::Upgrade { at: TileId(1) }).unwrap();
-        assert_eq!(state.tile(TileId(1)).unit.unwrap().kind, UnitKind::Knight);
-    }
-
-    #[test]
-    fn sea_and_foreign_tiles_are_refused_and_game_over_blocks_everything() {
-        let (board, mut state) = two_player_flower();
-        state.tile_mut(TileId(3)).terrain = Terrain::Sea;
-        state.tile_mut(TileId(3)).owner = None;
-        assert_eq!(
-            apply(&mut state, &board, Command::BuildField { at: TileId(3) }),
-            Err(RuleError::NotLand(TileId(3)))
-        );
-        assert_eq!(
-            apply(&mut state, &board, Command::BuildField { at: TileId(99) }),
-            Err(RuleError::NoSuchTile(TileId(99)))
-        );
-        state.winner = Some(Faction::Red);
-        assert_eq!(
-            apply(&mut state, &board, Command::EndTurn),
-            Err(RuleError::GameOver)
-        );
-    }
-
-    #[test]
-    fn snapshot_marks_actionable_units_and_capitals() {
-        let (board, mut state) = two_player_flower();
-        apply(&mut state, &board, Command::RecruitPawn { at: TileId(1) }).unwrap();
-        let snap = state.snapshot(2, 0);
-        assert!(
-            snap.tiles.iter().all(|t| t.validate().is_ok()),
-            "the flower is not a sphere, so only per-tile rules apply"
-        );
-        assert!(snap.tiles[1].unit.unwrap().can_act);
-        assert!(snap.tiles[0].can_build);
-        assert!(!snap.tiles[5].can_build, "not yellow's turn");
     }
 }

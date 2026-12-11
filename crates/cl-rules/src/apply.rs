@@ -3,14 +3,14 @@
 
 use cl_model::{Board, Cover, TileId, UnitKind};
 
-use crate::command::{Command, DeathCause, Event, RuleError};
+use crate::command::{Command, Event, RuleError};
 use crate::constants::{
     CAPITAL_GOLD, CAPITAL_WHEAT, EMPTY_WHEAT, FIELD_BASE_COST, FIELD_WHEAT,
-    KNIGHT_UPGRADE_BASE_COST, KNIGHT_UPGRADE_STEP, KNIGHT_UPKEEP_GOLD, KNIGHT_UPKEEP_WHEAT,
-    PAWN_BASE_COST, PAWN_UPKEEP_WHEAT, TOWN_BASE_COST, WARRIOR_UPGRADE_BASE_COST,
-    WARRIOR_UPKEEP_WHEAT,
+    KNIGHT_UPGRADE_BASE_COST, KNIGHT_UPGRADE_STEP, PAWN_BASE_COST, TOWN_BASE_COST,
+    WARRIOR_UPGRADE_BASE_COST,
 };
 use crate::state::{GameState, Territory, Treasury, Unit, territories, territory_of};
+use crate::upkeep::pay_upkeep;
 
 /// Applies `cmd` for the current faction. On `Err` the state is unchanged.
 pub fn apply(
@@ -186,14 +186,12 @@ fn upgrade(state: &mut GameState, board: &dyn Board, at: TileId) -> Result<Vec<E
     ])
 }
 
-/// R-TURN-02: the end-of-turn economy for the faction that ends its turn, then the next living
-/// faction moves; a full round increments `turn`.
-///
-/// Each of the ending faction's territories runs the economy stages in rule order: income
-/// (R-ECO-01..03), then unit upkeep (R-UNIT-02/03). Wheat feeds units before towns (R-ECO-05),
-/// so town feeding (R-ECO-04, backlog) is the stage after upkeep and eats what the units leave.
-/// Forest growth and the victory check (R-FOR-03, R-VIC-*) are backlog rules. A territory without a capital has no treasury and skips
-/// the economy until R-CAP-02 guarantees one.
+/// R-TURN-02: for each territory of the faction that ends its turn, income (R-ECO-01..03), then
+/// unit upkeep and starvation (R-UNIT-02/03); then the next living faction moves and a full round
+/// increments `turn`. Wheat feeds units before towns (R-ECO-05), so town feeding (R-ECO-04) is the
+/// stage after upkeep. Town feeding, forest growth and the victory check are backlog rules
+/// (R-ECO-04, R-FOR-03, R-VIC-*). A territory without a capital has no treasury and skips the
+/// economy until R-CAP-02 guarantees one.
 fn end_turn(state: &mut GameState, board: &dyn Board) -> Vec<Event> {
     let mut events = Vec::new();
     let ending = state.current;
@@ -204,8 +202,28 @@ fn end_turn(state: &mut GameState, board: &dyn Board) -> Vec<Event> {
         let Some(capital) = territory.capital else {
             continue;
         };
-        events.push(collect_income(state, &territory, capital));
-        pay_upkeep(state, &territory, capital, &mut events);
+        let mut income = Treasury::default();
+        for &id in &territory.tiles {
+            match state.tile(id).cover {
+                Cover::None => income.wheat += EMPTY_WHEAT,
+                Cover::Capital => {
+                    income.wheat += CAPITAL_WHEAT;
+                    income.gold += CAPITAL_GOLD;
+                }
+                Cover::Field => income.wheat += FIELD_WHEAT,
+                Cover::Forest | Cover::Town => {}
+            }
+        }
+        let treasury = state.treasuries.entry(capital).or_default();
+        treasury.gold += income.gold;
+        treasury.wheat += income.wheat;
+        *state.stats.all_time_gold.entry(ending).or_default() += income.gold;
+        events.push(Event::TreasuryChanged {
+            capital,
+            gold: income.gold,
+            wheat: income.wheat,
+        });
+        events.extend(pay_upkeep(state, &territory, capital));
     }
 
     let living = state.living_factions();
@@ -233,123 +251,4 @@ fn end_turn(state: &mut GameState, board: &dyn Board) -> Vec<Event> {
         turn: state.turn,
     });
     events
-}
-
-/// R-ECO-01..03: one territory's income, paid into its capital's treasury.
-fn collect_income(state: &mut GameState, territory: &Territory, capital: TileId) -> Event {
-    let mut income = Treasury::default();
-    for &id in &territory.tiles {
-        match state.tile(id).cover {
-            Cover::None => income.wheat += EMPTY_WHEAT,
-            Cover::Capital => {
-                income.wheat += CAPITAL_WHEAT;
-                income.gold += CAPITAL_GOLD;
-            }
-            Cover::Field => income.wheat += FIELD_WHEAT,
-            Cover::Forest | Cover::Town => {}
-        }
-    }
-    let treasury = state.treasuries.entry(capital).or_default();
-    treasury.gold += income.gold;
-    treasury.wheat += income.wheat;
-    *state
-        .stats
-        .all_time_gold
-        .entry(territory.owner)
-        .or_default() += income.gold;
-    Event::TreasuryChanged {
-        capital,
-        gold: income.gold,
-        wheat: income.wheat,
-    }
-}
-
-/// R-UNIT-02: what one unit costs its territory per turn.
-fn upkeep(kind: UnitKind) -> Treasury {
-    match kind {
-        UnitKind::Pawn => Treasury {
-            gold: 0,
-            wheat: PAWN_UPKEEP_WHEAT,
-        },
-        UnitKind::Warrior => Treasury {
-            gold: 0,
-            wheat: WARRIOR_UPKEEP_WHEAT,
-        },
-        UnitKind::Knight => Treasury {
-            gold: KNIGHT_UPKEEP_GOLD,
-            wheat: KNIGHT_UPKEEP_WHEAT,
-        },
-    }
-}
-
-/// R-UNIT-03: the order in which a starving territory loses its units, lowest first.
-fn starvation_rank(kind: UnitKind) -> u8 {
-    match kind {
-        UnitKind::Knight => 0,
-        UnitKind::Warrior => 1,
-        UnitKind::Pawn => 2,
-    }
-}
-
-/// R-UNIT-02 / R-UNIT-03: the territory pays its units' upkeep from its treasury. While the
-/// treasury cannot cover the whole bill, units starve in R-UNIT-03 order — knights, then
-/// warriors, then pawns; oldest (`born`) first within a kind, lower tile id first among units
-/// born on the same turn — and each death is counted in `Stats::lost`. Emits one `UnitDied` per
-/// starved unit, then one `TreasuryChanged` for the bill actually paid (none when nothing is due).
-fn pay_upkeep(
-    state: &mut GameState,
-    territory: &Territory,
-    capital: TileId,
-    events: &mut Vec<Event>,
-) {
-    let owner = territory.owner;
-    let mut army: Vec<(TileId, UnitKind, u32)> = territory
-        .tiles
-        .iter()
-        .filter_map(|&id| {
-            state
-                .tile(id)
-                .unit
-                .filter(|u| u.owner == owner)
-                .map(|u| (id, u.kind, u.born))
-        })
-        .collect();
-    army.sort_unstable_by_key(|&(id, kind, born)| (starvation_rank(kind), born, id));
-
-    let available = state.treasuries.get(&capital).copied().unwrap_or_default();
-    let mut due = Treasury::default();
-    for &(_, kind, _) in &army {
-        let cost = upkeep(kind);
-        due.gold += cost.gold;
-        due.wheat += cost.wheat;
-    }
-    let mut starved = 0;
-    for &(id, kind, _) in &army {
-        if due.gold <= available.gold && due.wheat <= available.wheat {
-            break;
-        }
-        state.tile_mut(id).unit = None;
-        let cost = upkeep(kind);
-        due.gold -= cost.gold;
-        due.wheat -= cost.wheat;
-        starved += 1;
-        events.push(Event::UnitDied {
-            tile: id,
-            kind,
-            cause: DeathCause::Starved,
-        });
-    }
-    if starved > 0 {
-        *state.stats.lost.entry(owner).or_default() += starved;
-    }
-    if due != Treasury::default() {
-        let treasury = state.treasuries.entry(capital).or_default();
-        treasury.gold -= due.gold;
-        treasury.wheat -= due.wheat;
-        events.push(Event::TreasuryChanged {
-            capital,
-            gold: -due.gold,
-            wheat: -due.wheat,
-        });
-    }
 }
