@@ -12,7 +12,7 @@ editor output and shared custom levels all pass through here.
 | `Level` | Parsed level; `Level::parse(&str)`, `Display` (canonical serialisation), `validate()` (every rule `parse` enforces, checked on the data) |
 | `Level::to_snapshot()` | Generates terrain and cover from `n`/`seed` (seed 0 = all sea), then applies `tiles`; `Err` for a level `validate()` rejects or impossible tiles |
 | `AiSpec`, `Victory`, `TileDiff` | Level fields as data |
-| `LevelError` | Every parse or validation failure; `field()` names the offending key, and the message names it too |
+| `LevelError` | Every parse or validation failure; `field()` names the offending key, and the message names it too; `EmptyField(position)` for `;;` or a trailing `;` (its `field()` is `""`, the message gives the position) |
 | `FORMAT_VERSION` | `"CL1"`; unknown versions are rejected |
 | `Level::campaign()` | The ten campaign levels in play order as `CampaignLevel { index, title, difficulty, level }`, embedded from `levels/` |
 | `Level::title()` | Menu title: `name` with `_` shown as a space |
@@ -21,8 +21,12 @@ editor output and shared custom levels all pass through here.
 | `CAMPAIGN_LEN` | Number of campaign levels |
 
 ## Invariants
-- `parse(level.to_string()) == level` for every `Level` that `validate()` accepts, and `parse` rejects
-  the serialisation of every `Level` that `validate()` rejects (proptests).
+- `parse(level.to_string()) == Ok(level)` exactly when `validate()` accepts `level` (proptests,
+  including names holding `;`, `=` and `,`). `parse` rejects the serialisation of an invalid `Level`,
+  except one whose `name` smuggles a whole field after a `;`: the format has no escaping, so that text
+  is a different level.
+- `parse` follows the grammar exactly: empty fields, empty `tiles` entries and empty `ai` properties
+  are errors naming their position, never skipped; only whitespace around the line is ignored.
 - `parse` returns `Ok` or `Err` for any text, never panics (proptest over format fragments and
   arbitrary characters); what it accepts round-trips.
 - Unknown keys, duplicate keys, out-of-range values and tile ids beyond `10n² + 2` are errors, never
