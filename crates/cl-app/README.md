@@ -90,9 +90,18 @@ the replay viewer or its world on screen), then brings the planet up to date and
   as the prototype's `requestAnimationFrame` throttle has it. A tap that follows a click on the HUD
   is applied after that frame's HUD actions, so `Claim` then a tile claims the tile.
 - Whether a press or release belongs to the HUD or the planet is hit-tested at the event's own
-  position against the HUD's last layout (`cl_ui::covers`), not taken from egui-winit, whose answer
-  uses egui's pointer from the last pass: a touch on a button has no hover before it and would
-  otherwise also tap the tile under the button.
+  position against the HUD's last layout (`cl_ui::covers`, the layout egui hit-tests the click
+  against too), not taken from egui-winit, whose answer uses egui's pointer from the last pass: a
+  touch on a button has no hover before it and would otherwise also tap the tile under the button.
+  The pointer stays egui's while it held it at the last pass (a slider drag, a button held down)
+  only until a release arrives, and the cursor is followed through every move, so a release, a move
+  and a tap on the planet that all come before the next frame still tap the planet.
+- Every press and release reaches egui, in order, whatever the app does with it, so a click whose
+  press and release land in the same frame activates its button: on the menu, with or without a
+  match, on the game HUD and on the victory screen. The frame's UI runs in `App::ui_pass`, which
+  collects what each egui pass asks for: egui runs a frame twice when a pass lays out something it
+  must measure first, and only the first pass sees the input, so the second must not wipe out its
+  click.
 - In a match a tap selects a tile (or moves the selected unit) and never paints it, the selected
   tile and its unit's range are ringed, and the debug panel's world tools are off (and ignored if
   they arrive): the planet of the match's size is the match's world, brought up to date after every
@@ -288,7 +297,12 @@ them near one coast so that a village's bare earth, a moved coastline and a re-c
 tested through `Dirty::between` and `World::update` against `World::build` (claim, cover, sinking
 and raising, the clears, capitals left alone, sea refused), and picking by a ray onto every tile.
 Tap detection, the order of taps against HUD input, the match's keys, the prewarm order and the
-reroll seeds are unit tested in the app. Picking is tested by turning a tile under the screen's
+reroll seeds are unit tested in the app. The input path is tested from winit events through
+`App::pointer_event` and egui's queue to `App::ui_pass`, without a window or GPU: clicks and taps
+whose press and release share a frame on CONTINUE (over a match, and for a saved one), a campaign level with and without a match,
+END TURN and the victory screen's buttons, a frame egui runs twice, a click on the planet with no
+panel under it, a tap on the planet right after a held button is released, and a held slider
+keeping the pointer until its release. Picking is tested by turning a tile under the screen's
 centre and off to one side and tapping where it lands. `tests/human_turn.rs` drives `Game` on real
 sessions: selection and its territory, recruit, move by tap, fields and towns, upgrade, undo of each
 step (R-TURN-03), end turn through the opponent and back (R-TURN-02), nothing outside the legal list
