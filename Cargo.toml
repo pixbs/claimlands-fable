@@ -3,10 +3,6 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 exclude = ["vendor/*"]
 
-# Patched upstream crates; see vendor/README.md for the reason and the removal condition.
-[patch.crates-io]
-egui-winit = { path = "vendor/egui-winit" }
-
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
