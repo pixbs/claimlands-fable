@@ -388,7 +388,10 @@ impl App {
         if !self.hover_stale || self.input.dragging {
             return;
         }
-        self.hover_stale = false;
+        // egui knows the pointer is over a panel only from the frame before, so the first move
+        // off a panel still reads as over it. Staying stale there re-asks next frame, when egui
+        // has caught up, instead of dropping the hover until the next move.
+        self.hover_stale = over_ui;
         self.hovered = if self.cursor_in && !over_ui {
             self.pick(gpu, self.cursor)
         } else {

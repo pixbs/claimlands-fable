@@ -38,6 +38,8 @@ const READOUT_PAD_X: i8 = 12;
 const READOUT_MIN_W: f32 = 150.0;
 /// The stats grid's `gap: 2px 14px`.
 const STATS_GAP: [f32; 2] = [14.0, 2.0];
+/// Height of one line of 11 px monospace text (`line-height: normal`).
+const ROW_H: f32 = 13.0;
 /// `margin-top: 7px` of the stats and of the tile line.
 const BLOCK_GAP: f32 = 7.0;
 /// `#controls { gap: 14px 22px }` and `.ctrl { gap: 8px }`.
@@ -158,7 +160,7 @@ fn button(ui: &mut Ui, text: &str) -> bool {
 /// laying it out, so the width from the previous frame decides; the first frame lays everything on
 /// one row and the second settles.
 fn flow<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let id = ui.id().with(("flow", key));
+    let id = ui.scope_id().with(("flow", key));
     let width = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
     if ui.available_size_before_wrap().x < width {
         ui.end_row();
@@ -182,7 +184,7 @@ fn ctrl<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// The hint, pushed to the end of whichever row it lands on (`margin-left: auto`).
 fn hint(ui: &mut Ui) {
-    let id = ui.id().with("hint");
+    let id = ui.scope_id().with("hint");
     let width = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
     if ui.available_size_before_wrap().x < width {
         ui.end_row();
@@ -299,7 +301,7 @@ impl Hud {
     }
 
     fn toggle_ui(&mut self, ctx: &egui::Context) {
-        egui::Area::new(Id::new("debug-toggle"))
+        egui::Area::new(Id::unique("debug-toggle"))
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_TOP, vec2(-EDGE, EDGE))
             .show(ctx, |ui| {
@@ -314,7 +316,7 @@ impl Hud {
 
 /// The painting rail: always on screen, beside both panels rather than under them.
 fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
-    egui::Area::new(Id::new("tools"))
+    egui::Area::new(Id::unique("tools"))
         .order(Order::Foreground)
         .anchor(Align2::LEFT_CENTER, vec2(EDGE, 0.0))
         .show(ctx, |ui| {
@@ -338,7 +340,7 @@ fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
 
 /// The readout: title, stats grid and tile line.
 fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
-    egui::Area::new(Id::new("readout"))
+    egui::Area::new(Id::unique("readout"))
         .anchor(Align2::LEFT_TOP, vec2(EDGE, EDGE))
         .show(ctx, |ui| {
             let frame = panel()
@@ -351,6 +353,9 @@ fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
                 .show(ui, |ui| {
                     ui.set_min_width(READOUT_MIN_W);
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    // A grid row is at least one interactive height tall; the readout has nothing
+                    // to press, so its rows are one line of text, as in the prototype.
+                    ui.spacing_mut().interact_size.y = ROW_H;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.label(
@@ -417,7 +422,7 @@ fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
 fn controls_ui(ctx: &egui::Context, info: &HudInfo, actions: &mut Vec<HudAction>) {
     let screen = ctx.content_rect();
     let s = info.settings;
-    egui::Area::new(Id::new("controls"))
+    egui::Area::new(Id::unique("controls"))
         .anchor(Align2::LEFT_BOTTOM, vec2(EDGE, -EDGE))
         .show(ctx, |ui| {
             panel()
