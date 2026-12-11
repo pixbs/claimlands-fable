@@ -8,7 +8,7 @@
 //!
 //! Measured on a four-core container: 2 772 133 bytes of text (13.9 a command), parsed in 15 ms,
 //! `Session::replay` in 0.70 s and `Replay::load` in 0.78 s.
-#![allow(clippy::pedantic)]
+#![allow(clippy::pedantic, clippy::print_stdout)]
 
 use std::time::{Duration, Instant};
 
