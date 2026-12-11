@@ -56,6 +56,7 @@ matter.
 | Need | Decision |
 |---|---|
 | Touch | every control is at least 40 × 40 px (`menu::TOUCH`, the prototype's tool buttons) |
+| Quick clicks | a click or tap whose press and release land in the same frame activates its control, as a held one does, on every menu screen with or without a match in memory, and so do the game HUD's and the victory screen's buttons. Neither half is held back from egui, and the frame's actions survive egui running the frame twice. A control can be clicked from the frame after it is first drawn |
 | Keyboard | Tab and the arrow keys move focus (egui), Enter or Space activates, Enter in the field plays, Escape goes back; focus follows into a new screen and starts on its first control |
 | Phone screens | the panel fills the width less a 12 px gutter, up to 360 px, and scrolls when taller than the screen |
 | Safe areas | the panel is laid out inside egui's `content_rect`, which excludes the insets the platform reports, and starts below a 64 px top band (gutter, a 40 px row for the corner buttons, gutter). The web page keeps the default `viewport-fit`, so the browser already keeps the canvas out of the notch. winit 0.30 exposes no insets on Android and iOS, so there the gutter and the top band are the only margin |
