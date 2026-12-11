@@ -140,7 +140,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use cl_model::{GraphBoard, TileId, TileState, UnitKind, WorldSnapshot};
-    use cl_rules::{Settings, Treasury, Unit, apply};
+    use cl_rules::{Settings, Treasury, Unit, VictoryRule, apply};
 
     use super::*;
 
@@ -157,7 +157,8 @@ mod tests {
     }
 
     /// Flower board, all land. Red: capital 0 and tiles 1–3 with a pawn on 1. Yellow: capital 5
-    /// and tiles 4 and 6 with a pawn on 4. Both start with `gold`.
+    /// and tiles 4 and 6 with a pawn on 4. Both start with `gold`. Only taking every rival
+    /// capital (R-VIC-01) or the whole board wins, so matches last.
     fn duel(gold: i64) -> (GraphBoard, GameState) {
         let board = GraphBoard::flower();
         let world = WorldSnapshot {
@@ -165,7 +166,14 @@ mod tests {
             seed: 0,
             tiles: vec![TileState::land(); 7],
         };
-        let mut state = GameState::new(&world, Settings::default(), 1);
+        let settings = Settings {
+            victory: VictoryRule::Majority {
+                percent: 100,
+                turns: u8::MAX,
+            },
+            ..Settings::default()
+        };
+        let mut state = GameState::new(&world, settings, 1);
         for (t, f) in [(0, Faction::Red), (1, Faction::Red), (2, Faction::Red)]
             .into_iter()
             .chain([(3, Faction::Red), (4, Faction::Yellow)])
@@ -196,8 +204,8 @@ mod tests {
         });
     }
 
-    /// Plays `turns` whole turns with one policy per faction, asserting every command is
-    /// accepted; returns the commands in order.
+    /// Plays `turns` whole turns with one policy per faction, or until a faction wins, asserting
+    /// every command is accepted; returns the commands in order.
     fn play(
         board: &GraphBoard,
         state: &mut GameState,
@@ -206,7 +214,7 @@ mod tests {
     ) -> Vec<Command> {
         let mut log = Vec::new();
         for _ in 0..turns {
-            loop {
+            while state.winner.is_none() {
                 let cmd = policies[state.current.index()].choose(state, board);
                 assert!(
                     legal_commands(state, board).contains(&cmd),
@@ -272,6 +280,7 @@ mod tests {
             Box::new(RandomLegal::new(TIER_1, 5)),
         ];
         play(&board, &mut state, &mut policies, 5);
+        assert_eq!(state.winner, None, "the match must still run");
         let mut fresh: Vec<Box<dyn Policy>> = vec![
             Box::new(RandomLegal::new(TIER_1, 4)),
             Box::new(RandomLegal::new(TIER_1, 5)),
@@ -279,6 +288,10 @@ mod tests {
         let mut copy = state.clone();
         let continued = play(&board, &mut state, &mut policies, 6);
         let restarted = play(&board, &mut copy, &mut fresh, 6);
+        assert!(
+            continued.len() > 6,
+            "the turns must hold more than `EndTurn`"
+        );
         assert_eq!(continued, restarted);
         assert_eq!(state, copy);
     }

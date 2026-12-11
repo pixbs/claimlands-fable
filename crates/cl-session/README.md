@@ -32,6 +32,8 @@ Unit tests on tiny levels (`seed=0` plus explicit tiles) for undo, replay and AI
 command is accepted, every AI turn ends, `play_ai` logs exactly what the policies chose, the same
 level gives the same recording, and replay reproduces the state; a session rebuilt from a recording
 plays on like the original.
+`tests/campaign.rs` starts every campaign level: one capital and starting treasury per faction, the
+human and AI players, one full round, and its replay.
 
 ## Non-goals
 Rendering, input, networking (multiplayer arrives later as another command source).

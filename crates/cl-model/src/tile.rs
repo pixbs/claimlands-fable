@@ -167,7 +167,7 @@ pub struct UnitView {
     pub kind: UnitKind,
     /// Faction that owns it.
     pub owner: Faction,
-    /// `true` while the unit still has a move or upgrade this turn (the rotating star).
+    /// `true` while the unit has a legal move or upgrade this turn (the rotating star, R-UI-01).
     pub can_act: bool,
 }
 
@@ -182,7 +182,8 @@ pub struct TileState {
     pub owner: Option<Faction>,
     /// Unit standing on the tile.
     pub unit: Option<UnitView>,
-    /// `true` on a capital whose territory can afford something (the capital's rotating star).
+    /// `true` on a capital whose territory has a legal recruit or build this turn (the capital's
+    /// rotating star, R-UI-02).
     pub can_build: bool,
 }
 

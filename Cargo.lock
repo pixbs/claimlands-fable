@@ -447,6 +447,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "glam",
+ "libm",
  "log",
  "pollster",
  "proptest",
