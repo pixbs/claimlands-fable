@@ -16,6 +16,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::camera::{Camera, TAP_SLOP, Trackball, ndc, spread};
+use crate::clocks::Clocks;
 use crate::planet::{Layers, Planet, Shared};
 use crate::space::Backdrop;
 use crate::time::now_ms;
@@ -92,6 +93,9 @@ pub struct App {
     backdrop: Option<Backdrop>,
     camera: Camera,
     trackball: Trackball,
+    clocks: Clocks,
+    /// The surf frame the clock last stepped to, shown on whichever world is on screen.
+    surf_frame: u32,
     input: Input,
     cursor: (f32, f32),
     /// Taps since the last frame, applied in the frame that follows.
@@ -190,6 +194,10 @@ impl App {
             backdrop: None,
             camera: Camera::default(),
             trackball: Trackball::default(),
+            // Timed from here, as the prototype times its sky from the script's start rather than
+            // from its first frame.
+            clocks: Clocks::new(now_ms(), crate::platform::prefers_reduced_motion()),
+            surf_frame: 0,
             input: Input::default(),
             cursor: (0.0, 0.0),
             taps: Vec::new(),
@@ -500,9 +508,13 @@ impl App {
         let info = self.hud_info(gpu);
 
         // Inertia and idle drift run only while no pointer holds the planet, as the prototype's
-        // `if (!dragging)` has it.
+        // `if (!dragging)` has it; the animation clocks advance every frame.
         if !self.input.dragging {
             self.trackball.step(self.settings.drift);
+        }
+        let tick = self.clocks.advance(now_ms());
+        if let Some(frame) = tick.surf {
+            self.surf_frame = frame;
         }
         let (tw, th) = gpu.target_extent();
         let aspect = tw as f32 / th as f32;
@@ -515,8 +527,13 @@ impl App {
                 },
             );
         }
-        if let Some(planet) = self.planets.get_mut(&self.active) {
-            planet.animate(&gpu.queue, now_ms());
+        if let (Some(planet), Some(renderer)) =
+            (self.planets.get_mut(&self.active), self.renderer.as_mut())
+        {
+            // The ring follows the mouse only, never the picked tile, as the prototype's does.
+            planet.set_hover(renderer, &gpu.device, self.hovered);
+            planet.set_surf_frame(&gpu.queue, self.surf_frame);
+            planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());
             planet.set_camera_distance(&gpu.queue, self.camera.distance());
         }
@@ -526,6 +543,9 @@ impl App {
         }
         if let (Some(renderer), Some(backdrop)) = (&self.renderer, &mut self.backdrop) {
             backdrop.resize(renderer, &gpu.device, tw, th);
+            if let Some(t) = tick.stars {
+                backdrop.flicker(renderer, &gpu.queue, t);
+            }
         }
         let layers = Layers {
             air: self.settings.air,
@@ -633,7 +653,7 @@ impl App {
         if !busy {
             self.warm_one(gpu);
         }
-        // The surf steps and a flick decays on a clock, so the loop runs continuously, as the
+        // The clocks step and a flick decays with time, so the loop runs continuously, as the
         // prototype's requestAnimationFrame does.
         window.request_redraw();
     }

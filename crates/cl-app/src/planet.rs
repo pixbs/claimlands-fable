@@ -9,19 +9,20 @@ use cl_pixelart::{
     DITHER_FLOOR, FOAM_FRAMES, make_cliff_texture, make_cloud_sky, make_field_texture,
     make_foam_texture, palette, sky_seed,
 };
+use cl_render::Topology;
 use cl_render::{
     DrawUniform, FLAG_CLOUD_HOLE, FLAG_TEXTURED, FLAG_VERTEX_COLOR, GpuTexture, IDENTITY, Material,
     MaterialDesc, Mesh, Renderer,
 };
-use cl_scenery::{hole_at, hole_rest};
+use cl_scenery::{HOVER_COLOR, TERRITORY_COLOR, hole_at, hole_rest};
+
+use cl_model::TileId;
 
 use crate::world::{Rebuild, World};
 
 /// Colour of the debug edge ribbons (`MeshBasicMaterial({color: 0x1b2c22})`).
 pub const EDGE_COLOR: &str = "#1b2c22";
 
-/// The surf steps one frame every this many milliseconds.
-pub const FOAM_MS: f64 = 140.0;
 /// `alphaTest` of the surf: its sheet is either a foam texel or nothing.
 pub const FOAM_ALPHA_TEST: f32 = 0.5;
 
@@ -140,8 +141,10 @@ pub struct Planet {
     /// Field tops and sides, the fence posts, the crowns, then the villages — the prototype's
     /// cover order. Empty where the world grew no cover at all.
     cover: Vec<Part>,
-    foam_frame: u32,
-    foam_at: f64,
+    /// The territory outline, empty while nothing is claimed.
+    border: Part,
+    /// The hover ring and the tile it is drawn around, while one is hovered.
+    ring: Option<(TileId, Part)>,
 }
 
 /// The ground fans, textured by `atlas` and tinted by their vertex colours.
@@ -229,6 +232,33 @@ fn cover_parts(
         ));
     }
     cover
+}
+
+/// A `0xRRGGBB` colour as the shader wants it, raw like [`color`].
+fn rgb(hex: u32) -> [f32; 4] {
+    let [_, r, g, b] = hex.to_be_bytes();
+    [
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        1.0,
+    ]
+}
+
+/// The territory outline of `world`: unlit gold, pulled toward the camera so it never fights the
+/// ground it lies on.
+fn border_part(renderer: &mut Renderer, device: &wgpu::Device, world: &World) -> Part {
+    Part::upload(
+        renderer,
+        device,
+        &world.border(),
+        MaterialDesc::border(),
+        DrawUniform {
+            color: rgb(TERRITORY_COLOR),
+            ..DrawUniform::default()
+        },
+        None,
+    )
 }
 
 /// A palette colour as the shader wants it: raw, with no colour-space conversion, exactly as
@@ -334,6 +364,7 @@ impl Planet {
             decks,
         };
         let cover = cover_parts(renderer, device, shared, &world);
+        let border = border_part(renderer, device, &world);
 
         Self {
             world,
@@ -345,8 +376,8 @@ impl Planet {
             air,
             clouds,
             cover,
-            foam_frame: 0,
-            foam_at: 0.0,
+            border,
+            ring: None,
         }
     }
 
@@ -377,20 +408,74 @@ impl Planet {
         if rebuild.cover {
             self.cover = cover_parts(renderer, device, shared, world);
         }
+        // Every edit reruns `rebuildBorder`: a claim moves the outline's edges, and a cover or a
+        // level moves the height it rides at. The ring rides at that height too.
+        self.border = border_part(renderer, device, world);
+        let hovered = self.ring.take().map(|(t, _)| t);
+        self.set_hover(renderer, device, hovered);
         self.set_model(queue, self.model);
     }
 
-    /// Advances the surf. `now` is milliseconds from any fixed origin; returns `true` when the
-    /// frame changed.
-    pub fn animate(&mut self, queue: &wgpu::Queue, now: f64) -> bool {
-        if now - self.foam_at <= FOAM_MS {
-            return false;
+    /// Draws the hover ring around `tile`, or hides it (`setRing`). Rebuilds only when the tile
+    /// changes, so the redraw can call it every frame.
+    pub fn set_hover(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        tile: Option<TileId>,
+    ) {
+        if self.ring.as_ref().map(|(t, _)| *t) == tile {
+            return;
         }
-        self.foam_at = now;
-        self.foam_frame = (self.foam_frame + 1) % FOAM_FRAMES;
-        self.foam.uniform.uv_transform = foam_uv(self.foam_frame);
+        self.ring = tile.and_then(|t| {
+            let mesh = self.world.ring(t)?;
+            let uniform = DrawUniform {
+                color: rgb(HOVER_COLOR),
+                model: self.model,
+                ..DrawUniform::default()
+            };
+            let part = Part::upload(
+                renderer,
+                device,
+                &mesh,
+                MaterialDesc {
+                    topology: Topology::LineStrip,
+                    ..MaterialDesc::unlit_double_sided()
+                },
+                uniform,
+                None,
+            );
+            Some((t, part))
+        });
+    }
+
+    /// Shows frame `frame` of the surf sheet. [`crate::clocks::Surf`] says which and when. A
+    /// no-op when the frame is already showing, so the redraw can call it every frame — which is
+    /// what keeps a world shown again after a size change on the same frame as the clock.
+    pub fn set_surf_frame(&mut self, queue: &wgpu::Queue, frame: u32) {
+        let uv = foam_uv(frame);
+        if self.foam.uniform.uv_transform == uv {
+            return;
+        }
+        self.foam.uniform.uv_transform = uv;
         self.foam.flush(queue);
-        true
+    }
+
+    /// Turns the sky to the texture offset `offset` (turns, whole texels; see
+    /// [`crate::clocks::Drift`]). Every deck shares the offset, so the stack drifts as one, as the
+    /// prototype's decks share one phase and one texture offset. The sky's `repeat` is one, so the
+    /// offset is the whole of the transform.
+    ///
+    /// The offset moves a whole texel about one and a half times a second, so the redraw can call
+    /// this every frame: it writes the decks only when the offset changed.
+    pub fn set_sky_offset(&mut self, queue: &wgpu::Queue, offset: f64) {
+        let uv = [1.0, 1.0, offset as f32, 0.0];
+        for deck in &mut self.clouds.decks {
+            if deck.uniform.uv_transform != uv {
+                deck.uniform.uv_transform = uv;
+                deck.material.set(queue, &deck.uniform);
+            }
+        }
     }
 
     /// Points every layer at the planet's current orientation.
@@ -402,8 +487,10 @@ impl Planet {
             &mut self.foam,
             &mut self.edges,
             &mut self.air,
+            &mut self.border,
         ];
-        for part in fixed.into_iter().chain(self.cover.iter_mut()) {
+        let ring = self.ring.as_mut().map(|(_, p)| p);
+        for part in fixed.into_iter().chain(self.cover.iter_mut()).chain(ring) {
             part.uniform.model = model;
             part.flush(queue);
         }
@@ -444,6 +531,11 @@ impl Planet {
             .chain(air)
             .chain([&self.foam])
         {
+            renderer.draw(pass, &part.material, &part.mesh);
+        }
+        // The outline and the ring after the solids, as their `renderOrder` of 1 and 2 asks.
+        let ring = self.ring.as_ref().map(|(_, p)| p);
+        for part in [&self.border].into_iter().chain(ring) {
             renderer.draw(pass, &part.material, &part.mesh);
         }
         if layers.clouds {

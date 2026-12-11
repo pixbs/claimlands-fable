@@ -7,22 +7,18 @@
 //! a [`Rebuild`] naming what changed, which is what the GPU side re-uploads.
 
 use cl_hexsphere::{Frames, HexSphere, compute_tile_frames, tiles_around};
-use cl_model::{Cover, Faction, TileId, WorldSnapshot};
+use cl_model::{Cover, Faction, MeshData, TileId, WorldSnapshot};
 use cl_pixelart::{Atlas, build_terrain_atlas};
 use cl_scenery::{
-    Clouds, Fields, Forest, Houses, Shell, Terrain, build_atmosphere, build_clouds, build_fields,
-    build_forest, build_houses, build_terrain,
+    Clouds, Fields, Forest, Houses, Shell, Terrain, build_atmosphere, build_border, build_clouds,
+    build_fields, build_forest, build_houses, build_terrain, hover_ring, paint_territory,
+    paint_tile,
 };
 use cl_ui::{ClickMode, FieldCount, Readout, TileLine, TownCount, WoodCount};
 use glam::Vec3;
 
 /// The faction a debug claim goes to: the prototype's single owner, `0`.
 pub const CLAIMANT: Faction = Faction::Red;
-/// Vertex colour of a claimed tile's ground: the prototype's warm shift, `tint * (1.30, 1.00,
-/// 0.52)` on a tint that is always white.
-pub const OWNED_TINT: [f32; 3] = [1.30, 1.00, 0.52];
-/// Vertex colour of unclaimed ground.
-pub const BARE_TINT: [f32; 3] = [1.0, 1.0, 1.0];
 /// Below this a ray runs parallel to the triangle, or meets it from behind.
 const PICK_EPS: f32 = 1e-9;
 
@@ -132,25 +128,14 @@ impl World {
         self.houses = build_houses(&self.sphere, &self.frames, &self.snapshot, px, seed);
     }
 
-    /// The prototype's `paintTile`: the claimed tint on a claimed tile's ground, white elsewhere.
+    /// The prototype's `paintTile` for one tile whose owner changed.
     fn paint(&mut self, tile: TileId) {
-        let i = tile.index();
-        let tint = if self.snapshot.tiles[i].owner.is_some() {
-            OWNED_TINT
-        } else {
-            BARE_TINT
-        };
-        let start = self.terrain.vertex_start[i];
-        let end = start + self.terrain.vertex_count[i];
-        for v in start..end {
-            self.terrain.mesh.colors[v * 3..v * 3 + 3].copy_from_slice(&tint);
-        }
+        paint_tile(&mut self.terrain, &self.snapshot, tile);
     }
 
+    /// `paintTile` for every tile, after the terrain was built afresh with white ground.
     fn paint_all(&mut self) {
-        for i in 0..self.snapshot.tiles.len() {
-            self.paint(TileId(i as u32));
-        }
+        paint_territory(&mut self.terrain, &self.snapshot);
     }
 
     /// One tap in `mode` on `tile`: the prototype's `endPointer` dispatch.
@@ -276,6 +261,27 @@ impl World {
         }
     }
 
+    /// The territory outline: the prototype's `rebuildBorder`, run after every edit, since a claim
+    /// moves its edges, and a cover change or a level change moves the height it rides at.
+    pub fn border(&self) -> MeshData {
+        build_border(&self.sphere, &self.frames, &self.snapshot)
+    }
+
+    /// The hover ring around `tile` (`setRing`) as a closed line strip: its corners in order, the
+    /// first repeated at the end, since the prototype's `LineLoop` closes itself and a strip does
+    /// not. `None` for an id outside this world.
+    pub fn ring(&self, tile: TileId) -> Option<MeshData> {
+        if tile.index() >= self.snapshot.tiles.len() {
+            return None;
+        }
+        let corners = hover_ring(&self.sphere, &self.frames, &self.snapshot, tile);
+        let mut mesh = MeshData::default();
+        for p in corners.iter().chain(corners.first()) {
+            mesh.positions.extend(p);
+        }
+        Some(mesh)
+    }
+
     /// The readout's statistics: the prototype's `updateStats`.
     pub fn readout(&self) -> Readout {
         let tiles = &self.snapshot.tiles;
@@ -367,6 +373,15 @@ fn hit(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
 mod tests {
     use super::*;
     use cl_model::Terrain;
+    use cl_scenery::territory_tint;
+
+    fn owned() -> [f32; 3] {
+        territory_tint(true)
+    }
+
+    fn bare() -> [f32; 3] {
+        territory_tint(false)
+    }
 
     const N: u8 = 4;
     const SEED: u32 = 31676;
@@ -504,7 +519,7 @@ mod tests {
     fn claim_toggles_land_and_retints_it() {
         let mut w = world();
         let t = first(&w, true);
-        assert_eq!(tint_of(&w, t), BARE_TINT);
+        assert_eq!(tint_of(&w, t), bare());
         let r = w.tap(t, ClickMode::Claim);
         assert_eq!(
             r,
@@ -514,11 +529,11 @@ mod tests {
             }
         );
         assert_eq!(w.snapshot.tile(t).owner, Some(CLAIMANT));
-        assert_eq!(tint_of(&w, t), OWNED_TINT);
+        assert_eq!(tint_of(&w, t), owned());
         assert_eq!(w.readout().territory, 1);
         w.tap(t, ClickMode::Claim);
         assert_eq!(w.snapshot.tile(t).owner, None);
-        assert_eq!(tint_of(&w, t), BARE_TINT);
+        assert_eq!(tint_of(&w, t), bare());
     }
 
     #[test]
@@ -580,7 +595,7 @@ mod tests {
         );
         // Territory elsewhere survives the rebuild, tint included.
         assert_eq!(w.snapshot.tile(other).owner, Some(CLAIMANT));
-        assert_eq!(tint_of(&w, other), OWNED_TINT);
+        assert_eq!(tint_of(&w, other), owned());
         assert_eq!(
             w.frames,
             compute_tile_frames(&w.sphere, &w.snapshot.levels())
@@ -620,7 +635,7 @@ mod tests {
         let r = w.clear_territory();
         assert!(r.tint);
         assert_eq!(w.readout().territory, 0);
-        assert_eq!(tint_of(&w, t), BARE_TINT);
+        assert_eq!(tint_of(&w, t), bare());
         assert!(w.clear_territory().is_empty(), "nothing left to release");
 
         let r = w.clear_cover();
@@ -650,6 +665,31 @@ mod tests {
         w.clear_cover();
         assert_eq!(w.snapshot.tile(t), before.tile(t));
         assert!(w.snapshot.validate().is_ok());
+    }
+
+    #[test]
+    fn the_border_follows_claims() {
+        let mut w = world();
+        assert!(w.border().is_empty(), "nothing claimed");
+        let t = first(&w, true);
+        w.tap(t, ClickMode::Claim);
+        let border = w.border();
+        // A lone tile is outlined on every side, two triangles a side.
+        let sides = w.sphere.tile(t).sides();
+        assert_eq!(border.triangle_count(), sides * 2);
+        w.clear_territory();
+        assert!(w.border().is_empty());
+    }
+
+    #[test]
+    fn the_ring_closes_around_its_tile() {
+        let w = world();
+        let t = first(&w, true);
+        let ring = w.ring(t).unwrap();
+        let sides = w.sphere.tile(t).sides();
+        assert_eq!(ring.vertex_count(), sides + 1);
+        assert_eq!(ring.positions[..3], ring.positions[sides * 3..]);
+        assert_eq!(w.ring(TileId(10_000)), None);
     }
 
     #[test]
