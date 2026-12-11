@@ -21,7 +21,11 @@ no desktop binary. Local runs use the web build.
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
-| Scene sync from `cl-session` events | section 5 | issue M3 |
+| `Viewer` | Replay viewer glue: HUD actions to `cl_session::Replay`, the HUD readout, autoplay on the frame clock, the world to show | done |
+| `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
+| Replay scene update | The planet (and the halo, if the frequency changed) is rebuilt from the replay's snapshot whenever it differs from the one shown | done |
+| Clipboard | Web: egui's copies go to `navigator.clipboard.writeText`, PASTE reads `readText`. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
+| Scene sync from `cl-session` events (dirty regions instead of a rebuild) | section 5 | issue M3 |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -31,6 +35,11 @@ no desktop binary. Local runs use the web build.
   `performance.now()` on the web, where `std::time::Instant` panics.
 - Dragging spins the planet, never the camera, which stays on `+z` looking at the origin. That is
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
+- The replay advances on the same frame clock as the animation, converted to whole microseconds
+  each frame; `Replay::tick` takes differences of that one clock, so the rounding never
+  accumulates and autoplay keeps its rate at any frame rate.
+- The scene follows the replay by whole rebuilds: correct for any jump, at the cost of one planet
+  build per visible change. Incremental updates arrive with the scene sync of M3.
 - The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the clocks step and
   a flick decays with time.
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
@@ -52,7 +61,9 @@ no desktop binary. Local runs use the web build.
   two distances, which keeps it the same multiple of the atmosphere at every zoom.
 
 ## Testing
-The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
+The replay glue (`viewer.rs`) is unit tested without a GPU: loading and its errors, every control,
+autoplay on frame times, and the clipboard round trip through the paste slot. The sample match is
+tested to replay and to build for both sides. The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
 the strict gate, the first-frame step, the drift rate, whole-texel offsets, the stall cap, the wrap,
 and reduced motion. The camera and trackball are unit tested: the zoom range and its wheel and
 pinch ratios, the basis

@@ -18,6 +18,7 @@ use crate::clocks::Clocks;
 use crate::planet::Planet;
 use crate::space::Backdrop;
 use crate::time::now_ms;
+use crate::viewer::Viewer;
 
 /// The prototype's clear colour behind the space pass ([`cl_scenery::SKY_RIM`]), as raw 0–1 values.
 const CLEAR: [f64; 3] = [3.0 / 255.0, 2.0 / 255.0, 9.0 / 255.0];
@@ -67,6 +68,9 @@ pub struct App {
     clocks: Clocks,
     input: Input,
     cursor: (f32, f32),
+    viewer: Viewer,
+    /// The surf frame on screen, so a rebuilt planet picks the surf up where the old one was.
+    surf_frame: u32,
 }
 
 /// Pointers currently down, and what the gesture they are making has done so far.
@@ -118,8 +122,8 @@ impl Input {
 impl App {
     /// An app showing the default world (`n = 8`, the prototype's default seed for that size).
     pub fn new(attributes: WindowAttributes) -> Self {
-        let world = cl_worldgen::generate_world(8, 8 * 7919);
-        let sphere = HexSphere::build(8);
+        let world = cl_worldgen::generate_world(crate::sample::FREQUENCY, crate::sample::SEED);
+        let sphere = HexSphere::build(crate::sample::FREQUENCY);
         Self {
             window: None,
             gpu: Rc::new(RefCell::new(None)),
@@ -139,6 +143,8 @@ impl App {
             clocks: Clocks::new(now_ms(), crate::platform::prefers_reduced_motion()),
             input: Input::default(),
             cursor: (0.0, 0.0),
+            viewer: Viewer::default(),
+            surf_frame: 0,
         }
     }
 
@@ -157,6 +163,7 @@ impl App {
             pixel_scale: gpu.pixel_scale(),
             target: gpu.target_extent(),
             build: crate::BUILD,
+            replay: self.viewer.info(),
         }
     }
 
@@ -241,6 +248,37 @@ impl App {
         self.backdrop = Some(Backdrop::new(&mut renderer, &gpu.device, w, h));
         self.renderer = Some(renderer);
     }
+
+    /// Shows the replay's world when it moved on: the planet is rebuilt from the new snapshot, and
+    /// the halo with it when the atmosphere changed size (a recording on another frequency).
+    fn sync_world(&mut self, gpu: &Gpu) {
+        let Some((sphere, world)) = self.viewer.changed_world(&self.world) else {
+            return;
+        };
+        self.sphere = sphere;
+        self.world = world;
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        let mut planet = Planet::new(
+            renderer,
+            &gpu.device,
+            &gpu.queue,
+            self.sphere.clone(),
+            self.world.clone(),
+        );
+        planet.set_surf_frame(&gpu.queue, self.surf_frame);
+        if self.planet.as_ref().map(|p| p.air_radius) != Some(planet.air_radius) {
+            self.halo = Some(crate::glow::Halo::new(
+                renderer,
+                &gpu.device,
+                &gpu.queue,
+                planet.air_radius,
+            ));
+        }
+        self.planet = Some(planet);
+    }
+
     fn redraw(&mut self) {
         let Some(window) = self.window.clone() else {
             return;
@@ -249,13 +287,17 @@ impl App {
         let mut guard = gpu_cell.borrow_mut();
         let Some(gpu) = guard.as_mut() else { return };
         self.ensure_egui(&window, gpu);
+        let now = now_ms();
+        self.viewer.poll_clipboard(&mut self.hud.replay);
+        self.viewer.tick(now);
         let info = self.hud_info(gpu);
 
         self.ensure_scene(gpu);
+        self.sync_world(gpu);
 
         // Inertia, idle drift and the animation clocks all advance here, so one redraw is one frame.
         self.trackball.step(false);
-        let tick = self.clocks.advance(now_ms());
+        let tick = self.clocks.advance(now);
         let (tw, th) = gpu.target_extent();
         let aspect = tw as f32 / th as f32;
         if let Some(renderer) = &self.renderer {
@@ -269,6 +311,7 @@ impl App {
         }
         if let Some(planet) = &mut self.planet {
             if let Some(frame) = tick.surf {
+                self.surf_frame = frame;
                 planet.set_surf_frame(&gpu.queue, frame);
             }
             planet.set_sky_offset(&gpu.queue, tick.sky);
@@ -320,6 +363,11 @@ impl App {
         let output = egui.ctx.run_ui(raw_input, |ctx| {
             action = hud.ui(ctx, &info);
         });
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                crate::platform::write_clipboard(text, &self.viewer.clipboard_slot());
+            }
+        }
         egui.state
             .handle_platform_output(&window, output.platform_output);
         let clipped = egui.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -370,8 +418,13 @@ impl App {
         gpu.queue.submit(extra);
         frame.finish();
 
-        if let HudAction::SetPixelScale(s) = action {
-            gpu.set_pixel_scale(s);
+        match action {
+            HudAction::None => {}
+            HudAction::SetPixelScale(s) => gpu.set_pixel_scale(s),
+            HudAction::Replay(cl_ui::ReplayAction::Paste) => {
+                crate::platform::read_clipboard(&mut egui.state, &self.viewer.clipboard_slot());
+            }
+            HudAction::Replay(a) => self.viewer.act(a, &mut self.hud.replay),
         }
         // The clocks step and a flick decays with time, so the loop runs continuously, as the
         // prototype's requestAnimationFrame does.

@@ -1,7 +1,10 @@
 //! egui HUD, menus and debug panel in the prototype's theme.
 #![forbid(unsafe_code)]
 
+pub mod replay;
 pub mod theme;
+
+pub use replay::{ReplayAction, ReplayInfo, ReplayPanel};
 
 /// Facts the HUD displays; the app fills it each frame.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -22,22 +25,29 @@ pub struct HudInfo {
     pub target: (u32, u32),
     /// Build identifier shown in the readout.
     pub build: &'static str,
+    /// The recording in the replay viewer; `None` until one is loaded.
+    pub replay: Option<ReplayInfo>,
 }
 
 /// What the app should do after a HUD interaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HudAction {
     /// Nothing.
     None,
     /// Change the pixel scale.
     SetPixelScale(u32),
+    /// Drive the replay viewer.
+    Replay(ReplayAction),
 }
 
-/// The top-left readout plus the debug toggle, mirroring the prototype's `#readout` panel.
+/// The top-left readout plus the debug toggle, mirroring the prototype's `#readout` panel, and the
+/// replay viewer behind its own toggle.
 #[derive(Debug, Default)]
 pub struct Hud {
     /// Whether the instrumentation panel is open.
     pub debug: bool,
+    /// The replay viewer's window.
+    pub replay: ReplayPanel,
 }
 
 impl Hud {
@@ -47,14 +57,23 @@ impl Hud {
         egui::Area::new(egui::Id::unique("debug-toggle"))
             .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 12.0))
             .show(ctx, |ui| {
-                let label = if self.debug { "×" } else { "≡" };
-                if ui
-                    .add(egui::Button::new(label).min_size(egui::vec2(28.0, 28.0)))
-                    .clicked()
-                {
-                    self.debug = !self.debug;
-                }
+                ui.horizontal(|ui| {
+                    let size = egui::vec2(28.0, 28.0);
+                    if ui
+                        .add(egui::Button::selectable(self.replay.open, "REPLAY").min_size(size))
+                        .clicked()
+                    {
+                        self.replay.open = !self.replay.open;
+                    }
+                    let label = if self.debug { "×" } else { "≡" };
+                    if ui.add(egui::Button::new(label).min_size(size)).clicked() {
+                        self.debug = !self.debug;
+                    }
+                });
             });
+        if let Some(a) = self.replay.ui(ctx, info.replay.as_ref()) {
+            action = HudAction::Replay(a);
+        }
         if !self.debug {
             return action;
         }

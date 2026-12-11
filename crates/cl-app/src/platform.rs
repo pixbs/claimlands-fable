@@ -31,6 +31,69 @@ pub(crate) fn prefers_reduced_motion() -> bool {
     false
 }
 
+/// Reads the system clipboard into `slot` for the replay viewer's PASTE. The web's Clipboard API
+/// answers asynchronously, so the text lands on a later frame; it is missing outside a secure
+/// context, and the browser may ask the player first.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn read_clipboard(_state: &mut egui_winit::State, slot: &crate::viewer::ClipboardSlot) {
+    let Some(clipboard) = web_clipboard() else {
+        *slot.borrow_mut() = Some(Err(NO_WEB_CLIPBOARD.into()));
+        return;
+    };
+    let read = wasm_bindgen_futures::JsFuture::from(clipboard.read_text());
+    let slot = slot.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = read
+            .await
+            .map(|text| text.as_string().unwrap_or_default())
+            .map_err(|e| format!("the browser refused the clipboard: {e:?}"));
+        *slot.borrow_mut() = Some(result);
+    });
+}
+
+/// Reads the clipboard through egui-winit, which holds its own in-app clipboard where the platform
+/// offers none to it (Android and iOS).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_clipboard(state: &mut egui_winit::State, slot: &crate::viewer::ClipboardSlot) {
+    *slot.borrow_mut() = Some(
+        state
+            .clipboard_text()
+            .ok_or_else(|| "the clipboard holds no text".to_owned()),
+    );
+}
+
+/// Hands text egui copied to the browser's clipboard. egui-winit has no web clipboard of its own,
+/// so without this a copy would never leave the page. A failure is reported through `slot`.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn write_clipboard(text: &str, slot: &crate::viewer::ClipboardSlot) {
+    let Some(clipboard) = web_clipboard() else {
+        *slot.borrow_mut() = Some(Err(NO_WEB_CLIPBOARD.into()));
+        return;
+    };
+    let write = wasm_bindgen_futures::JsFuture::from(clipboard.write_text(text));
+    let slot = slot.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(e) = write.await {
+            *slot.borrow_mut() = Some(Err(format!("the browser refused the clipboard: {e:?}")));
+        }
+    });
+}
+
+/// Elsewhere egui-winit delivers egui's copies itself.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_clipboard(_text: &str, _slot: &crate::viewer::ClipboardSlot) {}
+
+/// Why the web has no clipboard to offer.
+#[cfg(target_arch = "wasm32")]
+const NO_WEB_CLIPBOARD: &str = "no clipboard here: the page needs https or localhost";
+
+/// `navigator.clipboard`, which is `undefined` outside a secure context.
+#[cfg(target_arch = "wasm32")]
+fn web_clipboard() -> Option<web_sys::Clipboard> {
+    let clipboard = web_sys::window()?.navigator().clipboard();
+    (!clipboard.is_undefined()).then_some(clipboard)
+}
+
 /// Web: install hooks, append a full-window canvas to the document and spawn the event loop.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]

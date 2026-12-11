@@ -5,6 +5,8 @@ One running match. `Session` owns the level, the hex sphere, the `GameState`, an
 It routes commands from the human or the AI policy into `cl-rules`, keeps the state at the start of
 the current turn so any move can be undone until the turn ends (R-TURN-03), and can serialise the
 whole match as a `Recording` (level string + commands) that replays deterministically without AI.
+`Replay` is the replay viewer's controller: a recording stepped forward and back, sought, or played
+at a chosen speed, and written to or read from text for the clipboard.
 
 ## Public API
 | Item | Role |
@@ -16,14 +18,32 @@ whole match as a `Recording` (level string + commands) that replays deterministi
 | `Session::snapshot()` | `WorldSnapshot` for the view |
 | `Session::recording()` / `Session::replay(&Recording)` | Save and reproduce a match |
 | `PlayerKind` | `Human` or `Ai(Profile)` per faction |
+| `Recording` `Display` / `Recording::parse(&str)` | The `CLR1` text form (`docs/design/level-format.md`); `RecordingError` names the line and the problem |
+| `command_line(faction, &command)` | One command as its line of that text, for readouts |
+| `Replay::load(recording)` | Validates by replaying to the end, keeps every turn start, then sits paused at position 0 |
+| `Replay::step_forward` / `step_back` / `seek(n)` | Move one command or to any position in `0..=len()`; stepping pauses autoplay |
+| `Replay::play` / `pause` / `toggle` / `set_speed(Speed)` / `tick(now_us)` | Autoplay, driven by the caller's clock |
+| `Speed` | Autoplay rate as whole microseconds between commands; `PRESETS` from 0.5 to 8 a second |
+| `SessionError` | `Level`, `OutOfTurn` (a command for a faction whose turn it is not), `Replay` (a refused command) |
 
 ## Invariants
 - `undo()` restores exactly the state before the undone command (tested by comparison).
 - `replay(recording())` reproduces the current state (tested by comparison).
 - The log only contains accepted commands.
+- A `Replay` at position `p` holds exactly the state of replaying the first `p` commands, after any
+  sequence of steps, seeks and ticks (property test against a fresh replay).
+- Stepping back is `Session::undo`; across an `EndTurn` the previous turn is rebuilt from its start
+  the same way. No move replays more than one turn's commands.
+- Autoplay applies `floor(elapsed / interval)` commands since play started, however the elapsed
+  time was split into ticks (property test): integer microseconds, no accumulated float error.
+- `Recording::parse(&r.to_string()) == Ok(r)` for every recording, also with `\r\n` line ends
+  (property test); arbitrary or damaged text fails with an error, never a panic.
 
 ## Testing
-Unit tests on tiny levels (`seed=0` plus explicit tiles) for undo, replay and AI turns.
+Unit tests on tiny levels (`seed=0` plus explicit tiles) for undo, replay and AI turns; every
+position of a three-turn recording reached by stepping both ways and by every seek pair; the empty
+recording; malformed text cases. Property tests for the text round trip, parsing arbitrary text,
+random walks of steps and seeks, and autoplay under random frame times.
 
 ## Non-goals
 Rendering, input, networking (multiplayer arrives later as another command source).

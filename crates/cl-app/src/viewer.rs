@@ -1,0 +1,274 @@
+//! The replay viewer between the HUD and the scene: turns [`ReplayAction`]s into calls on
+//! [`Replay`], fills the HUD's [`ReplayInfo`], and hands the redraw the world to show.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use cl_hexsphere::HexSphere;
+use cl_model::WorldSnapshot;
+use cl_session::{Recording, Replay, Speed, command_line};
+use cl_ui::{ReplayAction, ReplayInfo, ReplayPanel};
+
+/// Microseconds in a millisecond, for handing the frame clock to [`Replay::tick`].
+const MICROS_PER_MS: f64 = 1000.0;
+
+/// Where the clipboard answers: the text a read found, or why a read or a write failed, as a
+/// message for the player. On the web both finish after the frame that asked, so the answer waits
+/// here for a later frame.
+pub type ClipboardSlot = Rc<RefCell<Option<Result<String, String>>>>;
+
+/// The replay viewer's state outside the HUD.
+#[derive(Default)]
+pub struct Viewer {
+    replay: Option<Replay>,
+    /// The autoplay rate, kept across loads so the player sets it once.
+    speed: Speed,
+    pasted: ClipboardSlot,
+}
+
+/// `0.5/s`: an autoplay rate as the HUD labels it.
+fn speed_label(speed: Speed) -> String {
+    format!("{}/s", speed.commands_per_second())
+}
+
+impl Viewer {
+    /// The recording being viewed, if any.
+    pub fn replay(&self) -> Option<&Replay> {
+        self.replay.as_ref()
+    }
+
+    /// Where a clipboard read requested for [`ReplayAction::Paste`] should put its result.
+    pub fn clipboard_slot(&self) -> ClipboardSlot {
+        self.pasted.clone()
+    }
+
+    /// Advances autoplay to the frame time `now_ms`, in milliseconds on the app's one clock. Every
+    /// frame truncates that clock to whole microseconds the same way, and [`Replay::tick`] only
+    /// takes differences of it, so the truncation never accumulates.
+    pub fn tick(&mut self, now_ms: f64) {
+        if let Some(r) = &mut self.replay {
+            r.tick((now_ms * MICROS_PER_MS) as u64);
+        }
+    }
+
+    /// The controls' readout; `None` while nothing is loaded.
+    pub fn info(&self) -> Option<ReplayInfo> {
+        let r = self.replay.as_ref()?;
+        let state = r.state();
+        Some(ReplayInfo {
+            position: r.position(),
+            len: r.len(),
+            playing: r.is_playing(),
+            turn: state.turn,
+            faction: Some(state.current),
+            last: r.last().map(|(f, c)| command_line(f, &c)),
+            speeds: Speed::PRESETS.iter().copied().map(speed_label).collect(),
+            speed: Speed::PRESETS
+                .iter()
+                .position(|&s| s == r.speed())
+                .unwrap_or_default(),
+        })
+    }
+
+    /// The world to show and its tiling when they differ from `shown`; `None` when the view is up
+    /// to date or nothing is loaded.
+    pub fn changed_world(&self, shown: &WorldSnapshot) -> Option<(HexSphere, WorldSnapshot)> {
+        let r = self.replay.as_ref()?;
+        let world = r.snapshot();
+        (world != *shown).then(|| (r.session().board().clone(), world))
+    }
+
+    /// Picks up a finished clipboard read: the text goes into the box and is loaded.
+    pub fn poll_clipboard(&mut self, panel: &mut ReplayPanel) {
+        let Some(result) = self.pasted.borrow_mut().take() else {
+            return;
+        };
+        match result {
+            Ok(text) => {
+                panel.text = text;
+                self.load_text(panel);
+            }
+            Err(message) => panel.message = Some(message),
+        }
+    }
+
+    /// Carries out a control. [`ReplayAction::Paste`] is the caller's: only the platform can read
+    /// the clipboard, into [`Self::clipboard_slot`].
+    pub fn act(&mut self, action: ReplayAction, panel: &mut ReplayPanel) {
+        match action {
+            ReplayAction::Load(text) => {
+                panel.text = text;
+                self.load_text(panel);
+            }
+            ReplayAction::Sample => self.load(crate::sample::recording(), panel),
+            ReplayAction::Paste => {}
+            ReplayAction::SetSpeed(i) => {
+                if let Some(&s) = Speed::PRESETS.get(i) {
+                    self.speed = s;
+                    self.with_replay(|r| r.set_speed(s));
+                }
+            }
+            ReplayAction::ToStart => self.with_replay(|r| r.seek(0)),
+            ReplayAction::StepBack => self.with_replay(|r| {
+                r.step_back();
+            }),
+            ReplayAction::TogglePlay => self.with_replay(Replay::toggle),
+            ReplayAction::StepForward => self.with_replay(|r| {
+                r.step_forward();
+            }),
+            ReplayAction::ToEnd => self.with_replay(|r| r.seek(r.len())),
+            ReplayAction::Seek(n) => self.with_replay(|r| r.seek(n)),
+        }
+    }
+
+    /// Runs `f` on the loaded recording; a control with nothing loaded does nothing.
+    fn with_replay(&mut self, f: impl FnOnce(&mut Replay)) {
+        if let Some(r) = &mut self.replay {
+            f(r);
+        }
+    }
+
+    /// Parses the text box and views it; on failure the previous recording stays and the error
+    /// goes to the panel.
+    fn load_text(&mut self, panel: &mut ReplayPanel) {
+        match Recording::parse(&panel.text) {
+            Ok(rec) => self.load(rec, panel),
+            Err(e) => panel.message = Some(e.to_string()),
+        }
+    }
+
+    /// Views `recording` from its start, or reports why it does not replay. A loaded recording is
+    /// written back to the box in its canonical form, ready to copy.
+    fn load(&mut self, recording: Recording, panel: &mut ReplayPanel) {
+        match Replay::load(recording) {
+            Ok(mut r) => {
+                r.set_speed(self.speed);
+                panel.text = r.recording().to_string();
+                panel.message = Some(format!("loaded {} commands", r.len()));
+                self.replay = Some(r);
+            }
+            Err(e) => panel.message = Some(e.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::pedantic)]
+mod tests {
+    use cl_model::Faction;
+
+    use super::*;
+
+    const TINY: &str =
+        "CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER,5CY,4EY,6EY";
+
+    fn text() -> String {
+        format!("CLR1\n{TINY}\nR field 1\nR end\nY end\n")
+    }
+
+    fn loaded() -> (Viewer, ReplayPanel) {
+        let mut v = Viewer::default();
+        let mut p = ReplayPanel::default();
+        v.act(ReplayAction::Load(text()), &mut p);
+        (v, p)
+    }
+
+    #[test]
+    fn r_stat_02_loading_text_views_it_from_the_start() {
+        let (v, p) = loaded();
+        let info = v.info().unwrap();
+        assert_eq!((info.position, info.len, info.playing), (0, 3, false));
+        assert_eq!(info.faction, Some(Faction::Red));
+        assert_eq!(info.last, None);
+        assert_eq!(info.speeds[info.speed], "2/s");
+        assert_eq!(p.message.as_deref(), Some("loaded 3 commands"));
+        assert_eq!(p.text, text());
+    }
+
+    #[test]
+    fn r_stat_02_a_bad_load_keeps_the_recording_and_says_why() {
+        let (mut v, mut p) = loaded();
+        v.act(ReplayAction::StepForward, &mut p);
+        v.act(ReplayAction::Load("CLR1\n".into()), &mut p);
+        assert_eq!(
+            p.message.as_deref(),
+            Some("line 1: the level line is missing")
+        );
+        assert_eq!(v.info().unwrap().position, 1, "the old recording stays");
+        v.act(ReplayAction::Load(format!("CLR1\n{TINY}\nY end\n")), &mut p);
+        assert_eq!(
+            p.message.as_deref(),
+            Some("replay: command 0 is Yellow's, but it is Red's turn")
+        );
+    }
+
+    #[test]
+    fn r_stat_02_controls_drive_the_replay() {
+        let (mut v, mut p) = loaded();
+        let shown = v.replay().unwrap().snapshot();
+        v.act(ReplayAction::StepForward, &mut p);
+        assert_eq!(v.info().unwrap().last.as_deref(), Some("R field 1"));
+        assert!(v.changed_world(&shown).is_some(), "the field shows");
+        v.act(ReplayAction::ToEnd, &mut p);
+        assert_eq!(v.info().unwrap().position, 3);
+        v.act(ReplayAction::StepBack, &mut p);
+        assert_eq!(v.info().unwrap().position, 2);
+        v.act(ReplayAction::Seek(1), &mut p);
+        assert_eq!(v.info().unwrap().position, 1);
+        v.act(ReplayAction::ToStart, &mut p);
+        assert_eq!(v.info().unwrap().position, 0);
+        assert_eq!(v.changed_world(&shown), None);
+        v.act(ReplayAction::SetSpeed(0), &mut p);
+        v.act(ReplayAction::SetSpeed(99), &mut p);
+        v.act(ReplayAction::TogglePlay, &mut p);
+        v.tick(0.0);
+        v.tick(1999.9994);
+        assert_eq!(v.info().unwrap().position, 0, "half a command a second");
+        v.tick(2000.0);
+        let info = v.info().unwrap();
+        assert_eq!((info.position, info.speed, info.playing), (1, 0, true));
+        // The rate outlives the recording it was set on.
+        v.act(ReplayAction::Load(text()), &mut p);
+        assert_eq!(v.info().unwrap().speed, 0);
+    }
+
+    #[test]
+    fn r_stat_02_a_recording_round_trips_through_the_clipboard() {
+        let (v, mut p) = loaded();
+        // COPY hands the box to the clipboard; PASTE brings the clipboard back and loads it.
+        let copied = p.text.clone();
+        let mut other = Viewer::default();
+        *other.clipboard_slot().borrow_mut() = Some(Ok(copied));
+        p.text.clear();
+        other.poll_clipboard(&mut p);
+        assert_eq!(
+            other.replay().unwrap().recording(),
+            v.replay().unwrap().recording()
+        );
+        *other.clipboard_slot().borrow_mut() = Some(Err("no clipboard".into()));
+        other.poll_clipboard(&mut p);
+        assert_eq!(p.message.as_deref(), Some("no clipboard"));
+        other.poll_clipboard(&mut p);
+        assert_eq!(p.message.as_deref(), Some("no clipboard"), "read once");
+    }
+
+    #[test]
+    fn controls_without_a_recording_do_nothing() {
+        let mut v = Viewer::default();
+        let mut p = ReplayPanel::default();
+        for a in [
+            ReplayAction::ToStart,
+            ReplayAction::StepBack,
+            ReplayAction::TogglePlay,
+            ReplayAction::StepForward,
+            ReplayAction::ToEnd,
+            ReplayAction::Seek(3),
+            ReplayAction::SetSpeed(1),
+            ReplayAction::Paste,
+        ] {
+            v.act(a, &mut p);
+        }
+        assert!(v.info().is_none());
+        assert_eq!(v.changed_world(&WorldSnapshot::new(2, 0)), None);
+    }
+}
