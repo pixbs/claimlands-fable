@@ -137,7 +137,8 @@ fn legal_for(session: &Session) -> Vec<Command> {
     }
 }
 
-/// The game HUD's view of `session` with `selected` selected, `legal` being [`legal_for`] it.
+/// The game HUD's view of `session` with `selected` selected. `legal` is [`legal_commands`] of
+/// this state while a human is on turn, and empty while the computer plays.
 pub fn derive(session: &Session, selected: Option<TileId>, legal: &[Command]) -> GameView {
     let state = session.state();
     let board = session.board();
