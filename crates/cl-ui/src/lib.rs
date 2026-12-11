@@ -38,8 +38,6 @@ const READOUT_PAD_X: i8 = 12;
 const READOUT_MIN_W: f32 = 150.0;
 /// The stats grid's `gap: 2px 14px`.
 const STATS_GAP: [f32; 2] = [14.0, 2.0];
-/// Height of one line of 11 px monospace text (`line-height: normal`).
-const ROW_H: f32 = 13.0;
 /// `margin-top: 7px` of the stats and of the tile line.
 const BLOCK_GAP: f32 = 7.0;
 /// `#controls { gap: 14px 22px }` and `.ctrl { gap: 8px }`.
@@ -362,9 +360,9 @@ fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
                 .show(ui, |ui| {
                     ui.set_min_width(READOUT_MIN_W);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    // A grid row is at least one interactive height tall; the readout has nothing
-                    // to press, so its rows are one line of text, as in the prototype.
-                    ui.spacing_mut().interact_size.y = ROW_H;
+                    // A row is one line of text, as the prototype's are: nothing here is a
+                    // control, and egui would otherwise hold each row to a button's height.
+                    ui.spacing_mut().interact_size.y = 0.0;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.label(
