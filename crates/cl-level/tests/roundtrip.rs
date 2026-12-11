@@ -116,8 +116,23 @@ fn level() -> impl Strategy<Value = Level> {
 /// smuggle a whole field after a `;`, as a hand-built `Level` might.
 fn loose_name() -> impl Strategy<Value = String> {
     let field = prop::sample::select(vec![
-        "", "n=4", "n=", "seed=3", "name=b", "human=R", "ai=Y:h1", "ai=Y:", "ai=B:i2,h3",
-        "tiles=1L", "tiles=", "tiles=1L,", "land=5", "victory=majority:5,5", "x=1", "=", ",",
+        "",
+        "n=4",
+        "n=",
+        "seed=3",
+        "name=b",
+        "human=R",
+        "ai=Y:h1",
+        "ai=Y:",
+        "ai=B:i2,h3",
+        "tiles=1L",
+        "tiles=",
+        "tiles=1L,",
+        "land=5",
+        "victory=majority:5,5",
+        "x=1",
+        "=",
+        ",",
     ]);
     prop_oneof![
         "[A-Za-z0-9_.-]{1,8}",
@@ -227,12 +242,21 @@ fn validate_decides_round_trip(level: Level) -> Result<(), TestCaseError> {
     match level.validate() {
         Ok(()) => prop_assert_eq!(parsed, Ok(level), "{}", text),
         Err(e) => {
-            prop_assert_ne!(&parsed, &Ok(level.clone()), "{} round-trips but validate says {}", text, e);
+            prop_assert_ne!(
+                &parsed,
+                &Ok(level.clone()),
+                "{} round-trips but validate says {}",
+                text,
+                e
+            );
             if let Ok(other) = parsed {
                 let name = level.name.as_deref().unwrap_or_default();
                 prop_assert!(
                     name.contains(';') && name.contains('='),
-                    "{} parses as {} but validate says {}", text, other, e
+                    "{} parses as {} but validate says {}",
+                    text,
+                    other,
+                    e
                 );
             }
         }

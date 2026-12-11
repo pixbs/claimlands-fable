@@ -126,7 +126,9 @@ pub enum LevelError {
     Field(String),
     /// An empty field (`;;`, or a `;` ending the line): the grammar has no empty fields. The
     /// position counts fields from 1 after the version tag.
-    #[error("field {0} after {FORMAT_VERSION} is empty: ';' separates fields and cannot repeat or end the level")]
+    #[error(
+        "field {0} after {FORMAT_VERSION} is empty: ';' separates fields and cannot repeat or end the level"
+    )]
     EmptyField(usize),
     /// A key the format does not define.
     #[error("unknown key {0:?}")]
@@ -913,11 +915,15 @@ mod tests {
             assert_eq!(err, LevelError::EmptyField(*position), "{text}");
             assert_eq!(err.field(), "");
             assert!(
-                err.to_string().contains(&format!("field {position} after CL1 is empty")),
+                err.to_string()
+                    .contains(&format!("field {position} after CL1 is empty")),
                 "{text}: {err}"
             );
         }
-        assert!(Level::parse(" CL1;n=8\n").is_ok(), "whitespace around the line");
+        assert!(
+            Level::parse(" CL1;n=8\n").is_ok(),
+            "whitespace around the line"
+        );
     }
 
     #[test]
