@@ -13,7 +13,7 @@ whole match as a `Recording` (level string + commands) that replays deterministi
 | `Session::apply(cmd)` | Applies for the current faction, logs on success, snapshots the turn on `EndTurn` |
 | `Session::can_undo()` | Whether the current turn has a command to take back |
 | `Session::undo()` | Removes the last command of the current turn by replaying from the turn start |
-| `Session::play_ai()` | Lets an AI faction take its whole turn; returns the events |
+| `Session::play_ai()` | Lets an AI faction take its whole turn; returns the events, or `None` when a human is up or the match is over |
 | `Session::snapshot()` | `WorldSnapshot` for the view |
 | `Session::recording()` / `Session::replay(&Recording)` | Save and reproduce a match |
 | `PlayerKind` | `Human` or `Ai(Profile)` per faction |

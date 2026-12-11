@@ -23,6 +23,8 @@ no desktop binary. Local runs use the web build.
 | `claimlands_main` | iOS entry called from the Xcode project's `main.m` | compiled by `mobile.yml` |
 | Tap picking and the hover ring | prototype section 6 through `cl_scenery::pick`; `setRing` as `Planet::set_hover`, a teal line strip around the hovered tile | ported |
 | `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion | ported |
+| `Pacer`, `Transition`, `Frame` | the pause while backgrounded or hidden: suspend, resume and occlusion; the clocks advance only on drawn frames, and `Frame::shown_ms` is the frame time with the pauses taken out, for the camera follow | done |
+| Reduced motion per platform (`platform::ReducedMotion`) | `prefers-reduced-motion` on the web, *Remove animations* on Android, *Reduce Motion* on iOS | done |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
@@ -83,8 +85,26 @@ The selection model and the command dispatch belong to this crate; the HUD only 
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
   `now_ms`, once per frame, so their output is a function of the frame times alone. Stepped clocks
   fire on the first frame strictly past their period and count the next period from that frame,
-  as the prototype's do. Reduced motion is read once at start-up (`prefers-reduced-motion` on the
-  web; Android and iOS always animate until #45) and holds drift, flicker and surf still.
+  as the prototype's do. Reduced motion holds drift, flicker and surf still.
+- The reduce-motion switch is the system's: `prefers-reduced-motion: reduce` on the web, read every
+  frame from a `MediaQueryList` the browser keeps current; on Android an animator duration scale of
+  0 (*Remove animations*), read through JNI; on iOS `UIAccessibilityIsReduceMotionEnabled()`. Android
+  and iOS read it again whenever the app resumes or gains focus, which every way of flipping the
+  switch causes. Where it cannot be read the game animates. Flipped on mid-game, it holds the surf,
+  the stars and the sky where they are rather than snapping them to their start-up stills.
+- While the app is suspended (Android's window destroyed, iOS resigning active, the web's
+  back-forward cache) or occluded (a hidden tab via `document.visibilitychange`, a canvas scrolled
+  away, iOS in the background), the redraw draws nothing and asks for no other frame, so the loop
+  and all GPU work stop. Coming back asks for one redraw; the clocks are not re-timed, and the stall
+  cap moves the sky on by at most 0.1 s while the surf and stars step once. The camera follow is
+  timed on the shown clock instead, which stands still while paused, so a glide resumes where it
+  stood; it also takes the reduce-motion switch for every stop queued after it changes. A page
+  restored from the back-forward cache asks `document.hidden` whether it is visible: winit drops
+  the `visibilitychange` that arrives while it still counts the page as suspended.
+- A frame whose swapchain image is not ready (a timeout, the first frame on a new surface) is
+  skipped and the next one asked for; without any surface the loop waits for the next resume.
+- Android releases the GPU surface on suspend and attaches a new one to the window on resume,
+  keeping the device, the format and everything uploaded; iOS and the web keep their surface.
 - The cloud decks share one uploaded shell; their scale rides the model matrix, which the shader
   already takes to be a rotation and a uniform scale. They draw last, being the outermost shells,
   and the depth buffer is what separates them — the order only settles ties between decks.
@@ -138,8 +158,11 @@ budget for one batch, for one command at a time and per faction, queueing mid-gl
 late frames and a backwards clock, and that the same events give the same path.
 The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
 the strict gate, the first-frame step, the drift rate, whole-texel offsets, the stall cap, the wrap,
-and reduced motion. The camera and trackball are unit tested: the zoom range and its wheel and
-pinch ratios, the basis `spinBy` reads out of the camera, that the planet stays inside the depth
+and reduced motion. The pacer is unit tested with a fake clock through every lifecycle transition
+(suspend, resume, occlusion, both at once, repeats), that nothing advances while paused, that coming
+back moves the sky by at most the cap and steps once, and reduced motion switched on and off
+mid-game; the platform reads of the switch are reviewed on device. The camera and trackball are
+unit tested: the zoom range and its wheel and pinch ratios, the basis `spinBy` reads out of the camera, that the planet stays inside the depth
 range across the whole zoom range, and that a flick decays to a stop without the orientation
 drifting off unit length. `Dirty` is unit tested per `Event` variant and per batch. `World` is
 tested against `World::build` of the same snapshot: each cover kind, sinking and raising a tile,

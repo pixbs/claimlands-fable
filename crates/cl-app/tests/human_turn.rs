@@ -458,16 +458,24 @@ fn a_whole_campaign_match_is_won_against_the_tier_0_opponent() {
     let before = land(&start, Faction::Red);
     let Played { game, rounds } = play_match(first.level, 60);
     let s = state(&game);
-    // The opponent loses its last capital: the match is the human's.
+    // The match is the human's: by the level's land majority (R-VIC-02) or by taking the
+    // opponent's last capital (R-VIC-01), whichever the rules see first.
     assert_eq!(
-        s.living_factions(),
-        [Faction::Red],
+        s.winner,
+        Some(Faction::Red),
         "after {rounds} rounds: Red {} tiles, Yellow {}",
         land(&game, Faction::Red),
         land(&game, Faction::Yellow)
     );
     assert!(land(&game, Faction::Red) > before);
     assert!(rounds < 60, "won before the cap");
+    // Once it is won, nothing more is played.
+    let mut game = game;
+    let view = game.view();
+    assert!(!view.human && !view.can_end_turn && !view.can_undo);
+    assert_eq!(game.dispatch(Order::EndTurn), Err(Refusal::Over));
+    assert_eq!(game.step_ai(), None);
+    let s = state(&game);
     // Every command went through the rules and the match replays from its recording.
     let recording: Recording = game.session().recording();
     let replayed = Session::replay(&recording).unwrap();

@@ -210,6 +210,52 @@ mod tests {
     }
 
     #[test]
+    fn each_deck_texel_is_drawn_at_the_latitude_it_was_generated_for() {
+        // The shell maps latitude to `v` (north at 1), the sky generates image row `j` at the
+        // latitude whose sine is `2 (j + 0.5) / H - 1`, and the texture's upload order decides
+        // which image row the GPU reads at a given `v`. All three have to agree, or the weather
+        // comes out mirrored north to south while the shell and the field are each right alone.
+        let sphere = HexSphere::build(4);
+        let frames = compute_tile_frames(&sphere, &vec![0; sphere.len()]);
+        let shell = build_cloud_shell(&sphere, &frames, frames.px);
+        let sky = cl_pixelart::make_cloud_sky(cl_pixelart::sky_seed(31676));
+        let h = sky.height as usize;
+        let stride = sky.width as usize * 4;
+        let (mut checked, mut edges) = (0, 0);
+        for deck in &sky.decks {
+            let rows = deck.upload_rows();
+            // Every third vertex is a fan's centre, which sits on the tile's own direction.
+            for (pos, uv) in shell.mesh.positions.chunks(9).zip(shell.mesh.uvs.chunks(6)) {
+                let n = norm([f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])]);
+                let sampled = ((f64::from(uv[1]) * h as f64).floor() as usize).min(h - 1);
+                // Image row `j` is generated at sine `2 (j + 0.5) / H - 1`, so it covers the band
+                // of sines `2 j / H - 1 .. 2 (j + 1) / H - 1`. A direction on a band's edge is
+                // shared by two rows and either may be read, so it proves nothing either way.
+                let band = (n[1] + 1.0) / 2.0 * h as f64;
+                if (band - cl_noise::js::round(band)).abs() < 1e-4 {
+                    edges += 1;
+                    continue;
+                }
+                let generated = band.floor() as usize;
+                assert_eq!(
+                    &rows[sampled * stride..(sampled + 1) * stride],
+                    &deck.image.data[generated * stride..(generated + 1) * stride],
+                    "direction {n:?} samples upload row {sampled}, generated as image row \
+                     {generated}"
+                );
+                checked += 1;
+            }
+        }
+        // One fan centre per triangle, for every deck. The tiling is icosahedral, so whole rings of
+        // tiles sit at sines such as ±1/2 and the poles, which fall on band edges; most do not.
+        assert_eq!(
+            checked + edges,
+            sky.decks.len() * shell.mesh.vertex_count() / 3
+        );
+        assert!(edges * 4 < checked, "{edges} on an edge, {checked} checked");
+    }
+
+    #[test]
     fn shells_are_valid_and_sized() {
         let sphere = HexSphere::build(2);
         let frames = compute_tile_frames(&sphere, &vec![0; sphere.len()]);

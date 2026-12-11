@@ -19,11 +19,12 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::camera::{Camera, TAP_SLOP, Trackball, planet_ray, spread};
-use crate::clocks::Clocks;
 use crate::dirty::Dirty;
 use crate::follow::Follow;
 use crate::game::{Action, Game, GameView, Order, Refusal};
+use crate::lifecycle::{Pacer, Transition};
 use crate::planet::{Layers, Planet, Shared};
+use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
 use crate::space::Backdrop;
 use crate::time::now_ms;
 use crate::world::World;
@@ -151,7 +152,8 @@ pub struct App {
     backdrop: Option<Backdrop>,
     camera: Camera,
     trackball: Trackball,
-    clocks: Clocks,
+    pacer: Pacer,
+    motion: ReducedMotion,
     follow: Follow,
     /// The surf's frame, kept here rather than per world: every cached size shows the same surf,
     /// so a size brought back on screen does not show the frame it was left at.
@@ -244,7 +246,7 @@ impl Input {
 impl App {
     /// An app showing the default world (`n = 8`, the prototype's default seed for that size).
     pub fn new(attributes: WindowAttributes) -> Self {
-        let reduced = crate::platform::prefers_reduced_motion();
+        let motion = ReducedMotion::new();
         Self {
             window: None,
             gpu: Rc::new(RefCell::new(None)),
@@ -264,8 +266,9 @@ impl App {
             trackball: Trackball::default(),
             // Timed from here, as the prototype times its sky from the script's start rather than
             // from its first frame.
-            clocks: Clocks::new(now_ms(), reduced),
-            follow: Follow::new(reduced),
+            pacer: Pacer::new(now_ms(), motion.get()),
+            follow: Follow::new(motion.get()),
+            motion,
             surf_frame: 0,
             input: Input::default(),
             cursor: (0.0, 0.0),
@@ -742,6 +745,16 @@ impl App {
         let gpu_cell = self.gpu.clone();
         let mut guard = gpu_cell.borrow_mut();
         let Some(gpu) = guard.as_mut() else { return };
+        // Paused — backgrounded or hidden — the frame is not drawn and no other is asked for, so
+        // the loop stops here until the app comes back. Inertia, idle drift, the camera follow and
+        // the animation clocks all advance below, so one redraw is one frame, timed by this one
+        // reading of the clock.
+        let reduced = self.motion.get();
+        let Some(paced) = self.pacer.frame(now_ms(), reduced) else {
+            return;
+        };
+        let tick = paced.tick;
+        self.follow.set_reduced(reduced);
         self.ensure_egui(&window, gpu);
         self.ensure_scene(gpu);
         self.apply_taps(gpu, false);
@@ -751,14 +764,13 @@ impl App {
         self.update_hover(gpu, over_ui);
         let info = self.hud_info(gpu);
 
-        // Inertia, idle drift, the camera follow and the animation clocks all advance here, so one
-        // redraw is one frame, timed by one reading of the clock.
-        let now = now_ms();
         if self.input.dragging {
             // A finger or button on the planet takes it back from the follow, where it is.
             self.follow.interrupt();
         }
-        if let Some(orientation) = self.follow.step(now) {
+        // The follow glides against the clock, so it takes the one that stood still while paused:
+        // a glide cut off by the app going away resumes where it stood rather than snapping on.
+        if let Some(orientation) = self.follow.step(paced.shown_ms) {
             self.trackball.orientation = orientation;
             self.trackball.hold();
         } else if !self.input.dragging {
@@ -766,7 +778,6 @@ impl App {
             // prototype's `if (!dragging)` has it.
             self.trackball.step(self.settings.drift);
         }
-        let tick = self.clocks.advance(now);
         if let Some(frame) = tick.surf {
             self.surf_frame = frame;
         }
@@ -816,7 +827,15 @@ impl App {
             edges: self.settings.edges,
         };
 
-        let Some(mut frame) = gpu.frame() else { return };
+        let Some(mut frame) = gpu.frame() else {
+            // A swapchain image that was not ready (a timeout, or the surface reconfigured on the
+            // first frame after a resume) skips this frame only: the loop asks for the next one.
+            // Without a surface at all it stops until the next resume attaches one.
+            if gpu.has_surface() {
+                window.request_redraw();
+            }
+            return;
+        };
         {
             // The backdrop clears the colour and writes no depth, exactly as the prototype's
             // `renderer.clear()` and its space pass do. The clear is what shows through where the
@@ -920,13 +939,56 @@ impl App {
         // prototype's requestAnimationFrame does.
         window.request_redraw();
     }
+
+    /// Follows a lifecycle change: coming back re-reads the reduce-motion switch, which may have
+    /// been flipped meanwhile, and restarts the redraw loop the pause stopped.
+    fn transition(&mut self, change: Transition, event_loop: &ActiveEventLoop) {
+        if change == Transition::Resumed {
+            self.motion.refresh(event_loop);
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+    }
+
+    /// Gives the GPU a swapchain on the window again after a suspend released it.
+    fn reattach_surface(&mut self) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let mut gpu = self.gpu.borrow_mut();
+        let Some(gpu) = gpu.as_mut() else { return };
+        if gpu.has_surface() {
+            return;
+        }
+        let size = window.inner_size();
+        if let Err(e) = gpu.attach_surface(
+            window.clone(),
+            size.width,
+            size.height,
+            window.scale_factor(),
+        ) {
+            // Frames are skipped until the next resume tries again.
+            log::error!("surface lost after resume: {e}");
+        }
+    }
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
+            self.reattach_surface();
+            // The web drops the `visibilitychange` of a page coming back from the back-forward
+            // cache (it lands before the page counts as resumed), so the page is asked directly.
+            if let Some(hidden) = crate::platform::page_hidden() {
+                self.pacer.occlude(hidden);
+            }
+            let change = self.pacer.resume();
+            self.transition(change, event_loop);
             return;
         }
+        // Before the first frame: Android has no activity to ask any earlier.
+        self.motion.refresh(event_loop);
         let window = Arc::new(
             event_loop
                 .create_window(self.attributes.clone())
@@ -960,10 +1022,20 @@ impl ApplicationHandler for App {
         pollster::block_on(init);
     }
 
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        self.pacer.suspend();
+        // Android destroys the native window right after this returns.
+        if SURFACE_DIES_ON_SUSPEND && let Some(gpu) = self.gpu.borrow_mut().as_mut() {
+            gpu.release_surface();
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if let (Some(window), Some(egui)) = (self.window.as_ref(), self.egui.as_mut()) {
             let response = egui.state.on_window_event(window, &event);
-            if response.repaint {
+            // egui asks for a repaint after every event, `RedrawRequested` included, so honouring
+            // it while paused would keep the loop going by itself.
+            if response.repaint && self.pacer.running() {
                 window.request_redraw();
             }
             // Whether a press or a release is the HUD's is decided here, by where it lands, and not
@@ -1093,6 +1165,11 @@ impl ApplicationHandler for App {
                     self.keys.push(intent);
                 }
             }
+            WindowEvent::Occluded(occluded) => {
+                let change = self.pacer.occlude(occluded);
+                self.transition(change, event_loop);
+            }
+            WindowEvent::Focused(true) => self.motion.refresh(event_loop),
             WindowEvent::RedrawRequested => self.redraw(),
             _ => {}
         }

@@ -330,6 +330,8 @@ pub fn build_terrain_atlas(
             wrap_t: Wrap::Clamp,
             filter: Filter::Nearest,
             repeat: [1.0, 1.0],
+            // A canvas in the prototype, so flipped: the cell rows are written for it.
+            flip_y: true,
         },
         cols,
         rows,
