@@ -88,3 +88,5 @@ jobs:
       - name: fail when findings exist
         if: steps.check.outputs.failed == 'true'
         run: exit 1
+      - name: test the pre-push hook
+        run: bash .github/policy/test-pre-push.sh

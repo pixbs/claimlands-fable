@@ -69,6 +69,15 @@ project settings disable attribution and block git commands carrying banned text
 on `main` require PR + `ci` + `policy`, forbid force pushes and non-linear history, and refuse the
 creation of branches whose names match the banned patterns.
 
+`pre-push` checks the same commits as the `policy` job: for any branch other than `main`,
+`origin/main..<pushed sha>`, so commits a merge of `main` brought in (such as squash merges carrying
+a bot's `Co-authored-by` trailer) are not judged again, while every commit new on the branch,
+locally authored merge commits included, is. A push of `main` itself checks
+`<remote sha>..<pushed sha>`. Without a local `origin/main` the hook falls back to
+`<remote sha>..<pushed sha>`, or the whole history for a new branch. It reads only local refs, so
+fetch first if `origin/main` is stale. `.github/policy/test-pre-push.sh` exercises these cases in a
+throwaway repository and runs in the `policy` job.
+
 ## After merge
 
 `main` deploys to the production preview URL and, with the nightly run, builds Android, iOS and web

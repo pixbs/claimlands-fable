@@ -14,6 +14,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::camera::{Camera, Trackball, spread};
+use crate::clocks::Clocks;
 use crate::planet::Planet;
 use crate::space::Backdrop;
 use crate::time::now_ms;
@@ -63,6 +64,7 @@ pub struct App {
     backdrop: Option<Backdrop>,
     camera: Camera,
     trackball: Trackball,
+    clocks: Clocks,
     input: Input,
     cursor: (f32, f32),
 }
@@ -132,6 +134,9 @@ impl App {
             backdrop: None,
             camera: Camera::default(),
             trackball: Trackball::default(),
+            // Timed from here, as the prototype times its sky from the script's start rather than
+            // from its first frame.
+            clocks: Clocks::new(now_ms(), crate::platform::prefers_reduced_motion()),
             input: Input::default(),
             cursor: (0.0, 0.0),
         }
@@ -248,8 +253,9 @@ impl App {
 
         self.ensure_scene(gpu);
 
-        // Inertia, idle drift and the surf all advance here, so one redraw is one frame.
+        // Inertia, idle drift and the animation clocks all advance here, so one redraw is one frame.
         self.trackball.step(false);
+        let tick = self.clocks.advance(now_ms());
         let (tw, th) = gpu.target_extent();
         let aspect = tw as f32 / th as f32;
         if let Some(renderer) = &self.renderer {
@@ -262,7 +268,10 @@ impl App {
             );
         }
         if let Some(planet) = &mut self.planet {
-            planet.animate(&gpu.queue, now_ms());
+            if let Some(frame) = tick.surf {
+                planet.set_surf_frame(&gpu.queue, frame);
+            }
+            planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());
             planet.set_camera_distance(&gpu.queue, self.camera.distance());
         }
@@ -272,6 +281,9 @@ impl App {
         }
         if let (Some(renderer), Some(backdrop)) = (&self.renderer, &mut self.backdrop) {
             backdrop.resize(renderer, &gpu.device, tw, th);
+            if let Some(t) = tick.stars {
+                backdrop.flicker(renderer, &gpu.queue, t);
+            }
         }
 
         let Some(mut frame) = gpu.frame() else { return };
@@ -361,7 +373,7 @@ impl App {
         if let HudAction::SetPixelScale(s) = action {
             gpu.set_pixel_scale(s);
         }
-        // The surf steps and a flick decays on a clock, so the loop runs continuously, as the
+        // The clocks step and a flick decays with time, so the loop runs continuously, as the
         // prototype's requestAnimationFrame does.
         window.request_redraw();
     }

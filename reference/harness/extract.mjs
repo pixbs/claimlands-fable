@@ -411,7 +411,10 @@ step('clouds', () => {
 
 // ---------------------------------------------------------------- 6. territory border ribbons (n=4 default world)
 step('border', () => {
-  G('rebuild')(4);
+  // The prototype keeps one world per frequency, and the worlds step built n4-s1234 last; drop it so
+  // the fixture is taken in the n4-s31676 world its name says.
+  G('worlds').delete(4);
+  G('rebuild')(4, 31676);
   const tiles = G('tiles');
   const owned = tiles.filter((t) => t.level >= 0 && t.id < 60).map((t) => t.id);
   for (const t of tiles) t.owner = owned.includes(t.id) ? 0 : null;
