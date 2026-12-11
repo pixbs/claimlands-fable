@@ -100,7 +100,9 @@ pub struct Texture {
     /// prototype draws on a canvas has it on (the `CanvasTexture` default), so its top canvas row
     /// is sampled at `v = 1`; the one it builds from raw bytes, the cloud sky's `DataTexture`, has
     /// it off, so its first row is sampled at `v = 0`. Each `v` the port computes assumes the
-    /// prototype's setting for that texture, so it travels with the image.
+    /// prototype's setting for that texture — the atlas' `rows - 1 - cellRow` and the surf sheet's
+    /// frame order are written for a flipped sheet, the cloud shell's latitude for an unflipped
+    /// one — so the setting travels with the image.
     pub flip_y: bool,
 }
 

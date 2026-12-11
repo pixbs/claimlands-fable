@@ -232,7 +232,7 @@ mod tests {
                 // of sines `2 j / H - 1 .. 2 (j + 1) / H - 1`. A direction on a band's edge is
                 // shared by two rows and either may be read, so it proves nothing either way.
                 let band = (n[1] + 1.0) / 2.0 * h as f64;
-                if (band - band.round()).abs() < 1e-4 {
+                if (band - cl_noise::js::round(band)).abs() < 1e-4 {
                     edges += 1;
                     continue;
                 }
@@ -248,7 +248,10 @@ mod tests {
         }
         // One fan centre per triangle, for every deck. The tiling is icosahedral, so whole rings of
         // tiles sit at sines such as ±1/2 and the poles, which fall on band edges; most do not.
-        assert_eq!(checked + edges, sky.decks.len() * shell.mesh.vertex_count() / 3);
+        assert_eq!(
+            checked + edges,
+            sky.decks.len() * shell.mesh.vertex_count() / 3
+        );
         assert!(edges * 4 < checked, "{edges} on an edge, {checked} checked");
     }
 

@@ -5,7 +5,7 @@
 //! vertex colours, the alphaTest threshold, the see-through hole — is a uniform, so the pipeline
 //! set stays small: one per distinct combination of cull, blend, depth, bias and topology.
 
-use cl_model::{Filter, MeshData, RgbaImage, Texture, Wrap};
+use cl_model::{Filter, MeshData, Texture, Wrap};
 use wgpu::util::DeviceExt;
 
 /// Depth format of the low-resolution target. `Depth24Plus` is renderable everywhere the game runs,
