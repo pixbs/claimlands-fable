@@ -154,6 +154,8 @@ pub enum Topology {
     Triangles,
     /// A connected line strip.
     LineStrip,
+    /// Separate segments, one per pair of vertices: many closed rings in one draw.
+    LineList,
 }
 
 /// Everything about a material that has to be baked into a pipeline. The rest — map, colour,
@@ -671,6 +673,7 @@ impl Renderer {
                 topology: match desc.topology {
                     Topology::Triangles => wgpu::PrimitiveTopology::TriangleList,
                     Topology::LineStrip => wgpu::PrimitiveTopology::LineStrip,
+                    Topology::LineList => wgpu::PrimitiveTopology::LineList,
                 },
                 strip_index_format: None,
                 front_face: wgpu::FrontFace::Ccw,
