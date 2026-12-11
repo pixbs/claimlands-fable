@@ -21,7 +21,7 @@ reference pack (`reference/designs/`).
 | `build_houses(&sphere, &frames, &snapshot, px, seed)` -> `Option<Houses>` (every house and wing in one mesh, plus zone, tile, house and wing counts) | `buildHouses` | ported |
 | `build_units(&snapshot, &frames, &look)` -> `MeshData`: every unit figure, `face_tile` per triangle; `UnitLook` (pawn look A/B, faction tints), `cover_top`, `unit_floor`, `unit_height`, `subject_top` | `reference/designs/pawn-a.js`, `pawn-b.js`, `warrior.js`, `knight.js` | ported |
 | `build_stars(&snapshot, &frames, &look, mount, seconds)` -> `MeshData`: one star per R-UI-01/R-UI-02 tile, turned for one frame; `StarClock`, `star_spin`, `star_lift` | `reference/designs/star.js` | ported |
-| `build_border`, `hover_ring` | `rebuildBorder`, `setRing` | issue M1 |
+| `build_border(&sphere, &frames, &snapshot)` (outline ribbons, positions only), `cover_lift(&frames, &snapshot, tile)`, `hover_ring(&sphere, &frames, &snapshot, tile)` -> one `[f32; 3]` per corner for a line loop, `paint_tile(&mut terrain, &snapshot, tile)` (one tile whose owner changed) / `paint_territory(&mut terrain, &snapshot)` (every tile, after a terrain rebuild) / `territory_tint(owned)`, `TERRITORY_COLOR`, `HOVER_COLOR` | `rebuildBorder`, `coverLift`, `setRing`, `paintTile` | ported |
 | `build_space(w, h)` -> `Space` (vignette, star quads, `Star` list), `step_stars(&mut colors, &list, t)` | `buildSpace`, `stepStars` | ported |
 | `pick(ray, …)` | raycast to tile via `faceTile` / `wallTile` | issue M1 |
 | `Shell` | radius plus mesh, for shells whose radius the app needs | ported |
@@ -54,6 +54,13 @@ reference pack (`reference/designs/`).
   the camera closes in. Its window (6.0 down to 5.0) sits almost at full zoom-out on purpose — the
   camera opens at 3.3, so the hole is already open on the first frame. A deck with the hole left
   shut reads as a solid blanket, which is what the prototype shows only at the top of the range.
+- A claimed tile is outlined only where its neighbour has a different owner (or none), so one
+  faction's connected land reads as one shape; where two factions meet, both draw their side. The
+  outline rides `cover_lift` above the facet, the hover ring 15 % higher still (at least 0.4 % of
+  the radius). A capital lifts like a village until its castle mesh exists (#72).
+- Territory never rebuilds the terrain: `paint_tile` rewrites one tile's ground vertex colours in
+  place through `vertex_start` / `vertex_count`, and only the border mesh is rebuilt. A rebuilt
+  terrain comes out white, so `paint_territory` repaints every tile after it.
 - Units and stars come from the supplemental reference pack, not the frozen prototype, so they have
   no fixtures; their dimensions are the pack's world-pixel numbers, scaled by `frames.px` and stood
   square to the tile's facet, facing the `+y` pole.
@@ -74,23 +81,26 @@ reference pack (`reference/designs/`).
   else; the fixture is compared through the plane's index.
 
 ## Testing
-`tests/fixtures.rs` compares each ported builder with `fixtures/scenery/*.json`: vertex counts,
-the exact `sha256` of the little-endian `f32` bytes, and the first 64 floats for readable diffs.
-Farmland, the wood and the villages also have their zone, parcel, fence, tile, crown, house and
-wing counts pinned, and their constants are checked against `fixtures/constants.json`. The cloud
-stack is pinned against `fixtures/scenery/clouds-n8.json` — shell radius, tile count, and per deck
-the scale to the bit, the draw order, the tint, `alphaTest`, the sides and the resting hole angles.
-`uFocus` is not compared: the harness's `Vector3` shim drops its arguments, so the fixture records
-`(0,0,0)` where the prototype passes `(0,0,1)`, and pinning it would pin the shim. The backdrop is
-compared float for float at both fixture sizes — vignette, star quads, the whole `Star` list, and the
-star colours after two flicker steps. The polygon kit and the zone machinery carry unit tests on
-hand-made shapes, where the expected answer can be read off by hand. Units and stars are tested on
-counts and placement: each figure's approved height and triangle count, Pawn A's cap meeting the
-skin at 6 without overlap, the shield's inward 20-degree turn, a unit's floor and top over every
-cover, the cover bounds against forests, villages and farmland grown for 24 seeds at three
-frequencies, the capital
-star's anchor, R-UI-01/R-UI-02 visibility, and the star's orientation at 0, 2, 4 and 8 seconds on
-two camera mounts.
+`tests/fixtures.rs` compares each ported builder with `fixtures/scenery/*.json`: vertex counts, the
+exact `sha256` of the little-endian `f32` bytes, and the first 64 floats for readable diffs.
+Farmland, the wood and the villages also have their zone, parcel, fence, tile, crown, house and wing
+counts pinned, and their constants are checked against `fixtures/constants.json`. The cloud stack is
+pinned against `fixtures/scenery/clouds-n8.json` — shell radius, tile count, and per deck the scale
+to the bit, the draw order, the tint, `alphaTest`, the sides and the resting hole angles. `uFocus`
+is not compared: the harness's `Vector3` shim drops its arguments, so the fixture records `(0,0,0)`
+where the prototype passes `(0,0,1)`, and pinning it would pin the shim. The backdrop is compared
+float for float at both fixture sizes — vignette, star quads, the whole `Star` list, and the star
+colours after two flicker steps. The territory outline is pinned against `n4-s31676-border.json`
+(exact hash, plus `coverLift` for every tile to the bit) and the hover ring against
+`n4-s31676-ring.json` (a pentagon and a wooded tile). A test checks the fixture's `owned` list
+against that world's land: the prototype keeps one world per frequency, so a harness that builds
+another n = 4 world last would otherwise take them in the wrong world unnoticed. The polygon kit and the zone machinery carry unit tests on hand-made
+shapes, where the expected answer can be read off by hand.
+Units and stars are tested on counts and placement: each figure's approved height and triangle
+count, Pawn A's cap meeting the skin at 6 without overlap, the shield's inward 20-degree turn, a
+unit's floor and top over every cover, the cover bounds against forests, villages and farmland
+grown for 24 seeds at three frequencies, the capital star's anchor, R-UI-01/R-UI-02 visibility, and
+the star's orientation at 0, 2, 4 and 8 seconds on two camera mounts.
 
 ## Non-goals
 GPU resources, materials and shaders (`cl-render`), gameplay.
