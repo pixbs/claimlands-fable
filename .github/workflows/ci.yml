@@ -134,6 +134,16 @@ jobs:
           path: dist
       - name: compare with fixtures/baseline
         run: cargo xtask screenshot --check
+      - name: debug gpu
+        if: always()
+        run: |
+          ls /usr/lib/x86_64-linux-gnu | grep -i vulkan || true
+          cd xtask/screenshot && node -e "
+          const {chromium}=require('playwright');
+          (async()=>{for (const args of [['--enable-unsafe-webgpu','--use-webgpu-adapter=swiftshader','--enable-features=Vulkan','--use-vulkan=swiftshader','--use-angle=vulkan'],['--enable-unsafe-webgpu','--use-webgpu-adapter=swiftshader','--use-angle=swiftshader'],['--enable-unsafe-webgpu']]){
+          const b=await chromium.launch({args}); const p=await b.newPage();
+          await p.goto('chrome://gpu'); await p.waitForTimeout(3000);
+          console.log('=== '+args.join(' ')); console.log((await p.evaluate(()=>document.body.innerText)).slice(0,4000)); await b.close();}})();"
       - name: debug dump
         if: always()
         run: for f in target/screenshot/actual/*.png; do echo "BEGIN $f"; base64 -w 0 "$f"; echo; echo "END $f"; done
