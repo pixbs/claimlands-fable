@@ -55,7 +55,8 @@ the replay viewer or its world on screen), then brings the planet up to date and
 |---|---|
 | tap a tile | select it; on a unit of the human's with a move left, select the unit and ring its range |
 | tap a ringed tile | `MoveUnit` there; the selection follows the unit |
-| tap the selected tile, tap space, `Escape` | deselect |
+| tap the selected tile, tap space | deselect |
+| `Escape` | the main menu, which pauses the match (#134) |
 | `R`, `F`, `T`, `U`, or the game buttons | `RecruitPawn`, `BuildField`, `BuildTown`, `Upgrade` on the selected tile |
 | `Backspace`, `Ctrl`/`Cmd`+`Z` | undo the last command of the turn (R-TURN-03) |
 | `Enter` | end the turn; the opponents then play one turn a frame, each once the camera has followed the one before, and the human is up again |

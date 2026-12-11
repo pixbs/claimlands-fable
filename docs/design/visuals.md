@@ -48,7 +48,7 @@ constant of the prototype) and in the crate that ports them; tests compare the t
 | Zoom | wheel ×1.09 per notch, pinch ratio, clamped to 1.35–6 |
 | Tap | under 6 px of movement picks the tile under the pointer (cliffs resolve to the tile above) |
 | Tap in a match | selects the tile (its territory in the readout) and, on a unit of the faction a human moves, the unit and its range; a tap on a ranged tile moves the unit there; a tap on the selected tile or on space deselects |
-| Keys in a match | `Escape` deselects, `Enter` ends the turn, `Backspace` or `Ctrl`/`Cmd`+`Z` undoes, `R` `F` `T` `U` recruit, field, town and upgrade on the selection |
+| Keys in a match | `Enter` ends the turn, `Backspace` or `Ctrl`/`Cmd`+`Z` undoes, `R` `F` `T` `U` recruit, field, town and upgrade on the selection |
 | Idle drift (optional) | 0.0009 rad per frame |
 | Reduced motion | drift, flicker and surf stop; see-through still follows zoom; the camera follow jumps instead of gliding |
 | Camera follow (R-TURN-04) | the planet turns along the shortest arc that brings the acted tile to the sub-camera point; glide 250 ms + 650 ms × angle / π, smoothstep; 450 ms rest per stop; at most 8 s per turn, every glide and rest scaled by one factor when more is queued |

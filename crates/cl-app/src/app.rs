@@ -81,33 +81,24 @@ fn startup_size(at_creation: (u32, u32), now: (u32, u32)) -> (u32, u32) {
     }
 }
 
-/// What a key asks of the match.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Intent {
-    /// Clear the selection.
-    Deselect,
-    /// What the game button of the same name does.
-    Act(GameAction),
-}
-
-/// The match's keys: `Escape` deselects; `Enter` ends the turn; `Backspace` or `Ctrl`/`Cmd`+`Z`
-/// undoes; `R`, `F`, `T`, `U` recruit, build a field, build a town and upgrade on the selected tile.
-/// Every key but `Escape` is a game button's [`GameAction`], so it goes through [`Game::act`] and
-/// is off exactly when that button is. Any other combination with `Ctrl`, `Cmd` or `Alt` is not
-/// the match's.
-fn key_intent(key: &Key, modifiers: ModifiersState) -> Option<Intent> {
+/// The match's keys: `Enter` ends the turn; `Backspace` or `Ctrl`/`Cmd`+`Z` undoes; `R`, `F`, `T`,
+/// `U` recruit, build a field, build a town and upgrade on the selected tile. Each is a game
+/// button's [`GameAction`], so it goes through [`Game::act`] and is off exactly when that button
+/// is. `Escape` is the menu's (it opens the main menu over the match), and any other combination
+/// with `Ctrl`, `Cmd` or `Alt` is not the match's. A key egui takes, for a focused field or button,
+/// never gets here.
+fn key_action(key: &Key, modifiers: ModifiersState) -> Option<GameAction> {
     let chord = modifiers.control_key() || modifiers.super_key();
     if modifiers.alt_key() {
         return None;
     }
     match key {
-        Key::Named(NamedKey::Escape) if !chord => Some(Intent::Deselect),
-        Key::Named(NamedKey::Enter) if !chord => Some(Intent::Act(GameAction::EndTurn)),
-        Key::Named(NamedKey::Backspace) if !chord => Some(Intent::Act(GameAction::Undo)),
+        Key::Named(NamedKey::Enter) if !chord => Some(GameAction::EndTurn),
+        Key::Named(NamedKey::Backspace) if !chord => Some(GameAction::Undo),
         Key::Character(c) => {
             let c = c.to_lowercase();
             if chord {
-                return (c == "z").then_some(Intent::Act(GameAction::Undo));
+                return (c == "z").then_some(GameAction::Undo);
             }
             let action = match c.as_str() {
                 "r" => GameAction::Recruit,
@@ -116,7 +107,7 @@ fn key_intent(key: &Key, modifiers: ModifiersState) -> Option<Intent> {
                 "u" => GameAction::Upgrade,
                 _ => return None,
             };
-            Some(Intent::Act(action))
+            Some(action)
         }
         _ => None,
     }
@@ -180,7 +171,7 @@ pub struct App {
     picked: Option<TileId>,
     /// What the keys pressed since the last frame ask of the match, applied in the frame that
     /// follows, where the GPU is at hand.
-    keys: Vec<Intent>,
+    keys: Vec<GameAction>,
     modifiers: ModifiersState,
     /// Where a read for the menu's PASTE lands.
     menu_paste: ClipboardSlot,
@@ -794,17 +785,8 @@ impl App {
 
     /// Applies the keys pressed since the last frame.
     fn apply_keys(&mut self, gpu: &Gpu) {
-        for intent in std::mem::take(&mut self.keys) {
-            match intent {
-                Intent::Deselect => {
-                    if !self.paused()
-                        && let Some(game) = self.game.as_mut()
-                    {
-                        game.select(None);
-                    }
-                }
-                Intent::Act(action) => self.act(gpu, action),
-            }
+        for action in std::mem::take(&mut self.keys) {
+            self.act(gpu, action);
         }
     }
 
@@ -1518,9 +1500,9 @@ impl ApplicationHandler for App {
                 if self.game.is_some()
                     && event.state == ElementState::Pressed
                     && !event.repeat
-                    && let Some(intent) = key_intent(&event.logical_key, self.modifiers)
+                    && let Some(action) = key_action(&event.logical_key, self.modifiers)
                 {
-                    self.keys.push(intent);
+                    self.keys.push(action);
                 }
             }
             WindowEvent::Occluded(occluded) => {
@@ -1761,25 +1743,23 @@ mod tests {
     fn the_match_keys_map_to_the_game_buttons() {
         let none = ModifiersState::empty();
         let ch = |c: &str| Key::Character(c.into());
-        let act = |a| Some(Intent::Act(a));
+        let act = Some;
+        // Escape opens the menu; it is not the match's.
+        assert_eq!(key_action(&Key::Named(NamedKey::Escape), none), None);
         assert_eq!(
-            key_intent(&Key::Named(NamedKey::Escape), none),
-            Some(Intent::Deselect)
-        );
-        assert_eq!(
-            key_intent(&Key::Named(NamedKey::Enter), none),
+            key_action(&Key::Named(NamedKey::Enter), none),
             act(GameAction::EndTurn)
         );
         assert_eq!(
-            key_intent(&Key::Named(NamedKey::Backspace), none),
+            key_action(&Key::Named(NamedKey::Backspace), none),
             act(GameAction::Undo)
         );
         assert_eq!(
-            key_intent(&ch("z"), ModifiersState::CONTROL),
+            key_action(&ch("z"), ModifiersState::CONTROL),
             act(GameAction::Undo)
         );
         assert_eq!(
-            key_intent(&ch("Z"), ModifiersState::SUPER),
+            key_action(&ch("Z"), ModifiersState::SUPER),
             act(GameAction::Undo)
         );
         for (c, action) in [
@@ -1788,21 +1768,21 @@ mod tests {
             ("t", GameAction::BuildTown),
             ("u", GameAction::Upgrade),
         ] {
-            assert_eq!(key_intent(&ch(c), none), act(action), "{c}");
+            assert_eq!(key_action(&ch(c), none), act(action), "{c}");
             // A browser or system shortcut is not the match's.
             assert_eq!(
-                key_intent(&ch(c), ModifiersState::CONTROL),
+                key_action(&ch(c), ModifiersState::CONTROL),
                 None,
                 "ctrl {c}"
             );
         }
-        assert_eq!(key_intent(&ch("z"), none), None);
-        assert_eq!(key_intent(&ch("z"), ModifiersState::ALT), None);
+        assert_eq!(key_action(&ch("z"), none), None);
+        assert_eq!(key_action(&ch("z"), ModifiersState::ALT), None);
         assert_eq!(
-            key_intent(&Key::Named(NamedKey::Enter), ModifiersState::CONTROL),
+            key_action(&Key::Named(NamedKey::Enter), ModifiersState::CONTROL),
             None
         );
-        assert_eq!(key_intent(&Key::Named(NamedKey::Tab), none), None);
+        assert_eq!(key_action(&Key::Named(NamedKey::Tab), none), None);
     }
 
     #[test]
