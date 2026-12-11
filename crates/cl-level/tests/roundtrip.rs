@@ -1,5 +1,6 @@
 #![allow(clippy::pedantic, clippy::print_stderr, clippy::print_stdout)]
-//! Property test: any valid `Level` serialises to a line that parses back to the same `Level`.
+//! Property tests: any valid `Level` serialises to a line that parses back to the same `Level`, and
+//! the parser turns any text into a `Level` or an error, never a panic.
 
 use cl_level::{AiSpec, Level, TileDiff, Victory};
 use cl_model::world::tile_count;
@@ -111,6 +112,59 @@ fn level() -> impl Strategy<Value = Level> {
     })
 }
 
+/// Levels with every field drawn from a range wider than the format allows, so that valid and
+/// invalid levels both come up.
+fn loose_level() -> impl Strategy<Value = Level> {
+    let diff = (
+        0..1500u32,
+        0..1500u32,
+        prop::option::of(
+            prop::bool::ANY.prop_map(|b| if b { Terrain::Land } else { Terrain::Sea }),
+        ),
+        prop::option::of(Just(Cover::Town)),
+        prop::option::of(prop::option::of(faction())),
+        prop::option::of(Just(UnitKind::Pawn)),
+    )
+        .prop_map(|(from, to, terrain, cover, owner, unit)| TileDiff {
+            from,
+            to,
+            terrain,
+            cover,
+            owner,
+            unit,
+        });
+    (
+        prop::option::of("[A-Za-z0-9_.; -]{0,6}"),
+        0..=14u8,
+        0..=5u8,
+        prop::collection::vec(faction(), 0..=3),
+        prop::collection::vec((faction(), 0..=110u8, 0..=4u8), 0..=3),
+        (0..=110u8, 0..=110u8, 0..=101u8, 0..=101u8),
+        prop::collection::vec(diff, 0..=3),
+    )
+        .prop_map(
+            |(name, frequency, players, humans, ai, (land, forest, percent, turns), tiles)| Level {
+                name,
+                frequency,
+                seed: 7,
+                players,
+                humans,
+                ai: ai
+                    .into_iter()
+                    .map(|(faction, hostility, intelligence)| AiSpec {
+                        faction,
+                        hostility,
+                        intelligence,
+                    })
+                    .collect(),
+                land_percent: land,
+                forest_percent: forest,
+                victory: Victory::Majority { percent, turns },
+                tiles,
+            },
+        )
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
 
@@ -126,8 +180,61 @@ proptest! {
     fn snapshot_is_valid_or_the_error_names_a_tile(level in level()) {
         match level.to_snapshot() {
             Ok(w) => prop_assert!(w.validate().is_ok()),
-            Err(cl_level::LevelError::Invalid(m)) => prop_assert!(m.starts_with("tile #"), "{m}"),
+            Err(cl_level::LevelError::Invalid { field: "tiles", message }) => {
+                prop_assert!(message.starts_with("tile #"), "{message}")
+            }
             Err(e) => prop_assert!(false, "unexpected error {e}"),
+        }
+    }
+
+    #[test]
+    fn validate_accepts_exactly_what_parse_accepts(level in loose_level()) {
+        let text = level.to_string();
+        match level.validate() {
+            Ok(()) => prop_assert_eq!(Level::parse(&text), Ok(level), "{}", text),
+            Err(e) => prop_assert!(Level::parse(&text).is_err(), "{} parses but validate says {}", text, e),
+        }
+    }
+}
+
+/// Text built from the pieces of the format plus arbitrary characters, so that the parser meets
+/// near-valid and outright garbage input alike.
+fn level_text() -> impl Strategy<Value = String> {
+    let piece = prop_oneof![
+        Just("CL1".to_owned()),
+        Just(";ai=Y:".to_owned()),
+        Just(";tiles=".to_owned()),
+        Just(";victory=majority:".to_owned()),
+        Just(";".to_owned()),
+        Just("=".to_owned()),
+        Just(",".to_owned()),
+        Just(":".to_owned()),
+        Just("-".to_owned()),
+        prop::sample::select(vec![
+            "n", "seed", "players", "human", "ai", "land", "forest", "victory", "tiles", "name",
+            "majority", "h", "i",
+        ])
+        .prop_map(str::to_owned),
+        "[0-9]{1,4}",
+        "[LSEFOTCRYGBNpwk]{1,4}",
+        any::<char>().prop_map(String::from),
+        "\\PC{0,3}",
+    ];
+    prop::collection::vec(piece, 0..24).prop_map(|v| format!("CL1;n=2;{}", v.concat()))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 2048, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn parse_never_panics_and_what_it_accepts_round_trips(text in level_text()) {
+        if let Ok(level) = Level::parse(&text) {
+            let canonical = level.to_string();
+            prop_assert_eq!(Level::parse(&canonical), Ok(level.clone()), "{}", canonical);
+            prop_assert!(level.validate().is_ok());
+            if let Err(e) = level.to_snapshot() {
+                prop_assert_eq!(e.field(), "tiles", "{}", e);
+            }
         }
     }
 }

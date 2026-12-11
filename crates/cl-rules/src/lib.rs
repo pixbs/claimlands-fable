@@ -8,11 +8,13 @@ mod command;
 pub mod constants;
 mod feeding;
 mod forest;
+mod movement;
 mod state;
 mod upkeep;
 
 pub use apply::apply;
 pub use command::{Command, DeathCause, Event, RuleError};
+pub use movement::reachable;
 pub use state::{
     GameState, Settings, Stats, Territory, Tile, Treasury, Unit, VictoryRule, territories,
     territory_of,

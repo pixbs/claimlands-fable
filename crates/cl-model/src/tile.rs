@@ -90,7 +90,7 @@ pub enum Cover {
     None,
     /// Farmland: +2 wheat per turn.
     Field,
-    /// Woods: yields nothing, spreads onto empty neighbours, cleared when a pawn enters.
+    /// Woods: yields nothing, spreads onto empty neighbours, cleared when a unit enters.
     Forest,
     /// Village: +2 gold, -3 wheat per turn.
     Town,

@@ -11,6 +11,7 @@ use crate::constants::{
 };
 use crate::feeding::feed_towns;
 use crate::forest::grow_forests;
+use crate::movement::move_unit;
 use crate::state::{GameState, Territory, Treasury, Unit, territories, territory_of};
 use crate::upkeep::pay_upkeep;
 
@@ -29,11 +30,11 @@ pub fn apply(
         Command::BuildTown { at } => build(state, board, at, Cover::Town),
         Command::RecruitPawn { at } => recruit(state, board, at),
         Command::Upgrade { at } => upgrade(state, board, at),
-        Command::MoveUnit { .. } => Err(RuleError::NotYetImplemented("R-UNIT-04")),
+        Command::MoveUnit { from, to } => move_unit(state, board, from, to),
     }
 }
 
-fn check_tile(state: &GameState, id: TileId) -> Result<(), RuleError> {
+pub(crate) fn check_tile(state: &GameState, id: TileId) -> Result<(), RuleError> {
     if id.index() >= state.tiles.len() {
         return Err(RuleError::NoSuchTile(id));
     }
