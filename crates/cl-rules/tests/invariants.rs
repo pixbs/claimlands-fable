@@ -55,13 +55,12 @@ const MAX_START_TILES: usize = 8;
 const STEPS: std::ops::RangeInclusive<usize> = 150..=300;
 
 /// Games per run: about 18 000 accepted commands, each preceded by a check that `apply` accepts
-/// every listed command. Measured on a 4-core container for this many games: 0.8 s under the
-/// `test` profile (`opt-level = 2`), which CI's `cargo nextest run` and `cargo xtask test` use;
-/// 0.5 s in release; 4 s with optimisation off. That keeps the test inside the 10 s budget of
-/// issue #32 even unoptimised or under coverage instrumentation; twice the games would come close
-/// to it unoptimised. A typical run takes about 850 units and 550 capitals, founds or moves about
-/// 560 capitals and starves about 350 units; about 50 games end in a victory, three in four of them
-/// by majority (R-VIC-02) and the rest by the last capital (R-VIC-01).
+/// every listed command. Measured on a 4-core container, with the fixed games of
+/// [`r_stat_02_fixed_games_reach_every_rule`] running beside it: 0.6 s under the `test` profile
+/// (`opt-level = 2`), which CI's `cargo nextest run` and `cargo xtask test` use; 3.2 s with
+/// optimisation off. That keeps the test inside the 10 s budget of issue #32 even unoptimised or
+/// under coverage instrumentation; twice the games would come close to it unoptimised. What the
+/// games reach is measured and guarded by the fixed games.
 const CASES: u32 = 128;
 
 // ---------------------------------------------------------------------------------------------
@@ -221,7 +220,12 @@ fn arb_setup() -> impl Strategy<Value = Setup> {
                     MAX_TILES,
                 ),
                 prop::collection::vec((0..=20i64, 0..=20i64), 4),
-                (50..=100u8, 1..=4u8),
+                // Round percents half the time, so that a faction often owns exactly the
+                // share (R-VIC-02 compares with `>=`).
+                (
+                    prop_oneof![prop::sample::select(vec![50u8, 60, 75, 80]), 50..=100u8,],
+                    1..=4u8,
+                ),
                 any::<u32>(),
             )
                 .prop_map(
@@ -654,45 +658,55 @@ fn check_step(
         }
     }
 
-    // R-STAT-01: kills, losses and all-time gold only grow, by exactly what the events report.
-    let captured = events
-        .iter()
-        .filter(|e| {
-            matches!(
-                e,
-                Event::UnitDied {
-                    cause: DeathCause::Captured,
-                    ..
-                }
-            )
-        })
-        .count() as u32;
-    let died = events
-        .iter()
-        .filter(|e| matches!(e, Event::UnitDied { .. }))
-        .count() as u32;
-    let total = |m: &BTreeMap<Faction, u32>| m.values().sum::<u32>();
-    if total(&after.stats.killed) != total(&before.stats.killed) + captured {
-        out.push(format!(
-            "[R-STAT-01] {captured} units were taken but kills went from {} to {}",
-            total(&before.stats.killed),
-            total(&after.stats.killed)
-        ));
-    }
-    if total(&after.stats.lost) != total(&before.stats.lost) + died {
-        out.push(format!(
-            "[R-STAT-01] {died} units died but losses went from {} to {}",
-            total(&before.stats.lost),
-            total(&after.stats.lost)
-        ));
-    }
+    // R-STAT-01: kills, losses and all-time gold grow by exactly what the events report. A
+    // taken unit is a kill of the mover and a loss of its owner; a starved unit is a loss of its
+    // owner. All-time gold grows only at its faction's EndTurn, by the gold credits of that
+    // EndTurn (capital income and fed towns; upkeep only debits), never by captured gold.
     for f in Faction::ALL {
-        let get = |s: &GameState| s.stats.all_time_gold.get(&f).copied().unwrap_or(0);
-        if get(after) < get(before) {
+        let mut taken = 0;
+        let mut lost = 0;
+        for e in events {
+            if let Event::UnitDied { tile, cause, .. } = e {
+                if before.tile(*tile).unit.map(|u| u.owner) == Some(f) {
+                    lost += 1;
+                }
+                if *cause == DeathCause::Captured && f == mover {
+                    taken += 1;
+                }
+            }
+        }
+        let get = |m: &BTreeMap<Faction, u32>| m.get(&f).copied().unwrap_or(0);
+        if get(&after.stats.killed) != get(&before.stats.killed) + taken {
             out.push(format!(
-                "[R-STAT-01] all-time gold of {f:?} fell from {} to {}",
-                get(before),
-                get(after)
+                "[R-STAT-01] {f:?} took {taken} units but its kills went from {} to {}",
+                get(&before.stats.killed),
+                get(&after.stats.killed)
+            ));
+        }
+        if get(&after.stats.lost) != get(&before.stats.lost) + lost {
+            out.push(format!(
+                "[R-STAT-01] {f:?} lost {lost} units but its losses went from {} to {}",
+                get(&before.stats.lost),
+                get(&after.stats.lost)
+            ));
+        }
+        let earned: i64 = if cmd == Command::EndTurn && f == mover {
+            events
+                .iter()
+                .map(|e| match e {
+                    Event::TreasuryChanged { gold, .. } => (*gold).max(0),
+                    _ => 0,
+                })
+                .sum()
+        } else {
+            0
+        };
+        let gold = |s: &GameState| s.stats.all_time_gold.get(&f).copied().unwrap_or(0);
+        if gold(after) != gold(before) + earned {
+            out.push(format!(
+                "[R-STAT-01] {f:?} earned {earned} gold but its all-time gold went from {} to {}",
+                gold(before),
+                gold(after)
             ));
         }
     }
@@ -1162,7 +1176,6 @@ fn r_stat_02_fixed_games_reach_every_rule() {
             Err(e) => panic!("fixed game {game} broke an invariant: {e}\n{setup:?}"),
         }
     }
-    println!("{total:#?}");
     let floors = [
         ("accepted", total.accepted, 2_000),
         ("refused", total.refused, 300),
@@ -1338,7 +1351,19 @@ fn check_step_reports_each_broken_invariant_under_its_rule() {
     killed.stats.killed.insert(Faction::Red, 1);
     has(
         report(&killed, &events),
-        "[R-STAT-01] 0 units were taken but kills went from 0 to 1",
+        "[R-STAT-01] Red took 0 units but its kills went from 0 to 1",
+    );
+    let mut lost = after.clone();
+    lost.stats.lost.insert(Faction::Yellow, 1);
+    has(
+        report(&lost, &events),
+        "[R-STAT-01] Yellow lost 0 units but its losses went from 0 to 1",
+    );
+    let mut earned = after.clone();
+    earned.stats.all_time_gold.insert(Faction::Red, 1);
+    has(
+        report(&earned, &events),
+        "[R-STAT-01] Red earned 0 gold but its all-time gold went from 0 to 1",
     );
 
     let mut ended = start.clone();
@@ -1361,6 +1386,13 @@ fn check_step_reports_each_broken_invariant_under_its_rule() {
     has(
         check_step(&start, &won, Command::EndTurn, &events),
         "[R-VIC] a won EndTurn must end with exactly one Victory",
+    );
+    // Red owns 4 of the 7 tiles, under the default 60 %.
+    let mut streak = ended.clone();
+    streak.majority_streak.insert(Faction::Red, 1);
+    has(
+        check_step(&start, &streak, Command::EndTurn, &events),
+        "[R-VIC-02] Red's EndTurn moved the streak of Red from None to Some(1) (mover holds the majority: false)",
     );
     let mut stuck = ended.clone();
     stuck.current = Faction::Red;
