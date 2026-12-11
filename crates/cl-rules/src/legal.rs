@@ -327,6 +327,36 @@ mod tests {
     }
 
     #[test]
+    fn legal_commands_end_with_a_victory_won_through_the_list() {
+        // R-VIC-01 played from the list: Red's knight takes Yellow's only capital, Red ends the
+        // turn and wins; from then on nothing is listed and `apply` refuses every command.
+        let board = GraphBoard::flower();
+        let mut state = land(&board);
+        own(&mut state, Faction::Red, &[0, 1]);
+        own(&mut state, Faction::Yellow, &[4]);
+        capital(&mut state, 0, 9);
+        capital(&mut state, 4, 9);
+        put(&mut state, 1, UnitKind::Knight, Faction::Red);
+        let capture = mv(1, 4);
+        assert!(legal_commands(&state, &board).contains(&capture));
+        apply(&mut state, &board, capture).unwrap();
+        assert_eq!(state.winner, None, "the check runs at EndTurn");
+        assert!(legal_commands(&state, &board).contains(&Command::EndTurn));
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert_eq!(state.winner, Some(Faction::Red));
+
+        assert!(legal_commands(&state, &board).is_empty());
+        assert_eq!(availability(&state, &board), Availability::default());
+        for cmd in every_command(&state) {
+            assert_eq!(
+                apply(&mut state.clone(), &board, cmd),
+                Err(crate::RuleError::GameOver),
+                "{cmd:?}"
+            );
+        }
+    }
+
+    #[test]
     fn legal_commands_skip_a_territory_without_a_capital() {
         let board = GraphBoard::flower();
         let mut state = land(&board);
