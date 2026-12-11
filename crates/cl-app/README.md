@@ -177,9 +177,7 @@ brings the planet up to date and tells the camera.
   hand the planet over mid-glide.
 - Every human command goes through `Game::tap` or `Game::act`, which apply a command only when it
   is in `cl_rules::legal_commands` for the state at hand; the range preview is exactly the selected
-  unit's legal `MoveUnit` destinations. An input that plays nothing changes nothing. The unit
-  figures and the availability stars are drawn by #130; until it lands a unit shows as its tile's
-  ownership and the selection.
+  unit's legal `MoveUnit` destinations. An input that plays nothing changes nothing.
 - An opponent's turn is played only while the camera is not following, and the human's orders are
   held while it is, so a turn never starts mid-glide. A press on the planet still stops the follow
   at once (R-TURN-04), so a tap is never held.
