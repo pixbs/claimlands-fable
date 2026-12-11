@@ -60,6 +60,8 @@ pub fn make_glow() -> Texture {
         wrap_t: Wrap::Clamp,
         filter: Filter::Linear,
         repeat: [1.0, 1.0],
+        // A `CanvasTexture`, flipped by default; the glow is symmetric, so it shows either way.
+        flip_y: true,
     }
 }
 
