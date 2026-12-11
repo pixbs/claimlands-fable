@@ -22,9 +22,9 @@ pub struct Block {
 }
 
 /// Opacity of the back rows of the fields icon.
-const FIELD_BACK: f32 = 0.55;
+pub(crate) const FIELD_BACK: f32 = 0.55;
 /// Opacity of the second tree and of the house body.
-const SECOND: f32 = 0.62;
+pub(crate) const SECOND: f32 = 0.62;
 
 const fn block(x: u8, y: u8, w: u8, h: u8, alpha: f32) -> Block {
     Block { x, y, w, h, alpha }
