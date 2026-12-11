@@ -238,6 +238,18 @@ mod tests {
     }
 
     #[test]
+    fn the_hover_ring_closes_on_its_first_corner() {
+        let w = world();
+        for t in [w.sphere.pentagons()[0], first(&w.snapshot, true)] {
+            let ring = w.ring(t).unwrap();
+            let sides = w.sphere.tile(t).corners.len();
+            assert_eq!(ring.positions.len(), (sides + 1) * 3, "#{}", t.0);
+            assert_eq!(ring.positions[..3], ring.positions[sides * 3..]);
+        }
+        assert_eq!(w.ring(TileId(10_000)), None);
+    }
+
+    #[test]
     fn a_ray_down_onto_a_tile_picks_it() {
         let w = world();
         for i in 0..w.snapshot.tiles.len() as u32 {

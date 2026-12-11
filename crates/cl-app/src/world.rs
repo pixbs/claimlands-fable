@@ -6,7 +6,7 @@ use cl_model::{MeshData, TileId, WorldSnapshot};
 use cl_pixelart::{Atlas, build_terrain_atlas};
 use cl_scenery::{
     Fields, Forest, Houses, Ray, Terrain, build_border, build_fields, build_forest, build_houses,
-    build_terrain, paint_territory, paint_tile, pick,
+    build_terrain, hover_ring, paint_territory, paint_tile, pick,
 };
 use cl_ui::{FieldCount, Readout, TileLine, TownCount, WoodCount};
 
@@ -129,6 +129,21 @@ impl World {
             cover: t.cover,
             claimed: t.owner.is_some(),
         })
+    }
+
+    /// The hover ring around `tile` (`setRing`) as a closed line strip: its corners in order and
+    /// the first again at the end, since the prototype's `LineLoop` closes itself and a strip does
+    /// not. `None` for an id outside this world.
+    pub fn ring(&self, tile: TileId) -> Option<MeshData> {
+        if tile.index() >= self.snapshot.tiles.len() {
+            return None;
+        }
+        let corners = hover_ring(&self.sphere, &self.frames, &self.snapshot, tile);
+        let mut mesh = MeshData::default();
+        for p in corners.iter().chain(corners.first()) {
+            mesh.positions.extend(p);
+        }
+        Some(mesh)
     }
 
     /// The tile a ray in planet space meets first, ground or cliff: the prototype's `pickTile`.

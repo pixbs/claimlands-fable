@@ -100,6 +100,9 @@ pub struct App {
     camera: Camera,
     trackball: Trackball,
     clocks: Clocks,
+    /// The surf's frame, kept here rather than per world: every cached size shows the same surf,
+    /// so a size brought back on screen does not show the frame it was left at.
+    surf_frame: u32,
     input: Input,
     cursor: (f32, f32),
     /// Taps since the last frame, applied in the frame that follows.
@@ -201,6 +204,7 @@ impl App {
             // Timed from here, as the prototype times its sky from the script's start rather than
             // from its first frame.
             clocks: Clocks::new(now_ms(), crate::platform::prefers_reduced_motion()),
+            surf_frame: 0,
             input: Input::default(),
             cursor: (0.0, 0.0),
             taps: Vec::new(),
@@ -515,6 +519,9 @@ impl App {
             self.trackball.step(self.settings.drift);
         }
         let tick = self.clocks.advance(now_ms());
+        if let Some(frame) = tick.surf {
+            self.surf_frame = frame;
+        }
         let (tw, th) = gpu.target_extent();
         let aspect = tw as f32 / th as f32;
         if let Some(renderer) = &self.renderer {
@@ -526,10 +533,12 @@ impl App {
                 },
             );
         }
-        if let Some(planet) = self.planets.get_mut(&self.active) {
-            if let Some(frame) = tick.surf {
-                planet.set_surf_frame(&gpu.queue, frame);
-            }
+        if let (Some(planet), Some(renderer)) =
+            (self.planets.get_mut(&self.active), self.renderer.as_mut())
+        {
+            // The ring follows the mouse only, never the picked tile, as the prototype's does.
+            planet.set_hover(renderer, &gpu.device, self.hovered);
+            planet.set_surf_frame(&gpu.queue, self.surf_frame);
             planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());
             planet.set_camera_distance(&gpu.queue, self.camera.distance());

@@ -7,16 +7,18 @@
 
 use std::rc::Rc;
 
-use cl_model::{Texture, WorldSnapshot, hex_rgb};
+use cl_model::{Texture, TileId, WorldSnapshot, hex_rgb};
 use cl_pixelart::{
     DITHER_FLOOR, FOAM_FRAMES, make_cliff_texture, make_cloud_sky, make_field_texture,
     make_foam_texture, palette, sky_seed,
 };
 use cl_render::{
     DrawUniform, FLAG_CLOUD_HOLE, FLAG_TEXTURED, FLAG_VERTEX_COLOR, GpuTexture, Material,
-    MaterialDesc, Mesh, Renderer,
+    MaterialDesc, Mesh, Renderer, Topology,
 };
-use cl_scenery::{TERRITORY_COLOR, build_atmosphere, build_clouds, hole_at, hole_rest};
+use cl_scenery::{
+    HOVER_COLOR, TERRITORY_COLOR, build_atmosphere, build_clouds, hole_at, hole_rest,
+};
 
 use crate::dirty::Dirty;
 use crate::world::World;
@@ -159,6 +161,8 @@ pub struct Planet {
     air: Part,
     /// The territory outline, drawn unlit over whatever it lies on.
     border: Part,
+    /// The hover ring and the tile it is drawn around, while one is hovered.
+    ring: Option<(TileId, Part)>,
     clouds: CloudStack,
     /// Field tops and sides, the fence posts, the crowns, then the villages — the prototype's
     /// cover order. Empty where the world grew no cover at all.
@@ -333,6 +337,7 @@ impl Planet {
             edges,
             air,
             border,
+            ring: None,
             clouds,
             cover,
         }
@@ -409,6 +414,44 @@ impl Planet {
                 None,
             );
         }
+        // The ring rides above the hovered tile's cover and level, which the update may have moved.
+        if let Some((tile, _)) = self.ring.take() {
+            self.set_hover(renderer, device, Some(tile));
+        }
+    }
+
+    /// Draws the hover ring around `tile`, or hides it: the prototype's `setRing(hoverRing, …)`.
+    /// Rebuilds only when the tile changes, so the redraw can call it every frame.
+    pub fn set_hover(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        tile: Option<TileId>,
+    ) {
+        if self.ring.as_ref().map(|(t, _)| *t) == tile {
+            return;
+        }
+        let model = self.ground.uniform.model;
+        self.ring = tile.and_then(|t| {
+            let mesh = self.world.ring(t)?;
+            let part = Part::upload(
+                renderer,
+                device,
+                &mesh,
+                // `LineBasicMaterial`: flat colour, no lighting, a one-pixel line.
+                MaterialDesc {
+                    topology: Topology::LineStrip,
+                    ..MaterialDesc::unlit_double_sided()
+                },
+                DrawUniform {
+                    color: color_rgb(HOVER_COLOR),
+                    model,
+                    ..DrawUniform::default()
+                },
+                None,
+            );
+            Some((t, part))
+        });
     }
 
     /// Shows frame `frame` of the surf sheet. [`crate::clocks::Surf`] says which and when.
@@ -444,7 +487,8 @@ impl Planet {
             &mut self.air,
             &mut self.border,
         ];
-        for part in fixed.into_iter().chain(self.cover.iter_mut()) {
+        let ring = self.ring.as_mut().map(|(_, p)| p);
+        for part in fixed.into_iter().chain(self.cover.iter_mut()).chain(ring) {
             part.uniform.model = model;
             part.flush(queue);
         }
@@ -485,6 +529,8 @@ impl Planet {
             .chain(self.cover.iter())
             .chain(air)
             .chain([&self.border, &self.foam])
+            // The ring last of the solids: its `renderOrder` is 2.
+            .chain(self.ring.as_ref().map(|(_, p)| p))
         {
             renderer.draw(pass, &part.material, &part.mesh);
         }

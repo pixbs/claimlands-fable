@@ -83,7 +83,6 @@ Decided where the prototype gives no answer:
 | Capitals | the debug edits leave a capital tile untouched; the prototype has no capitals, and releasing one would leave a seat without an owner | decided |
 | Claim owner | the claimant is `Faction::Red`, the prototype's owner `0` | decided |
 | Readout extras | `Seed` and `Target` rows follow the prototype's nine, to reproduce a screenshot | decided |
-| Hover ring | the tile line follows the hover; the ring itself is not drawn yet (`cl_scenery::hover_ring` exists, wiring it is #16) | decided |
 
 ## Fidelity checks
 
