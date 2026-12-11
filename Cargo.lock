@@ -3420,6 +3420,7 @@ dependencies = [
  "cl-level",
  "cl-model",
  "clap",
+ "image",
  "regex",
  "serde_json",
  "tiny_http",
