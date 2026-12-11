@@ -14,7 +14,7 @@
 //! Every batch the session accepts here — a command of the human's or a computer's whole turn —
 //! also leaves its notices (R-UI-03) in [`Game::notices`]: the batch's events read against the board
 //! before it ([`crate::notices`]) and grouped by [`cl_ui::group`]. An undo takes back the notices of
-//! the command it undoes.
+//! the command it undoes; a computer's turn holds its notices back until the camera has shown it.
 
 use std::collections::BTreeSet;
 
@@ -67,6 +67,10 @@ pub struct Game {
     own: Vec<u64>,
     /// The tag the next command of the human's gets.
     next_tag: u64,
+    /// The notices of the computer's last turn, held back until the camera has shown that turn
+    /// ([`Game::show_held`]): pushed at once they would tell its outcome before the planet does,
+    /// and could be gone before the turn has finished playing out.
+    held: Vec<cl_ui::Notice>,
 }
 
 impl Game {
@@ -89,6 +93,7 @@ impl Game {
             notices: Notices::default(),
             own: Vec::new(),
             next_tag: 0,
+            held: Vec::new(),
         }
     }
 
@@ -100,6 +105,14 @@ impl Game {
     /// The notices on screen, for the frame clock to age.
     pub fn notices_mut(&mut self) -> &mut Notices {
         &mut self.notices
+    }
+
+    /// Puts the held notices of the computer's last turn on screen: the app calls it once the
+    /// camera has finished showing that turn.
+    pub fn show_held(&mut self) {
+        if !self.held.is_empty() {
+            self.notices.push(std::mem::take(&mut self.held), None);
+        }
     }
 
     /// The session, for the planet and the camera.
@@ -199,12 +212,16 @@ impl Game {
     }
 
     /// Lets the computer play one whole turn when it is on turn and the match goes on. Returns
-    /// that turn's events; `None` when a human is up or the match is over.
+    /// that turn's events; `None` when a human is up or the match is over. The turn's notices, its
+    /// summary among them, are held until [`Game::show_held`]; those of an earlier turn still held
+    /// go on screen first.
     pub fn advance(&mut self) -> Option<Vec<Event>> {
         let before = Before::of(self.session.state());
         let events = self.session.play_ai()?;
+        self.show_held();
+        let facts = facts(&before, &events, &self.session.state().living_factions());
         // Each opponent's turn ends with its summary.
-        self.notify(&before, &events, true, None);
+        self.held = cl_ui::group(before.mover(), true, &facts);
         self.refresh();
         Some(events)
     }
@@ -225,15 +242,10 @@ impl Game {
             Some(tag) => self.own.push(tag),
             None => self.own.clear(),
         }
-        self.notify(&before, &events, false, tag);
-        Some(events)
-    }
-
-    /// Leaves the notices of `events`, played from `before`.
-    fn notify(&mut self, before: &Before, events: &[Event], summary: bool, tag: Option<u64>) {
-        let facts = facts(before, events, &self.session.state().living_factions());
+        let facts = facts(&before, &events, &self.session.state().living_factions());
         self.notices
-            .push(cl_ui::group(before.mover(), summary, &facts), tag);
+            .push(cl_ui::group(before.mover(), false, &facts), tag);
+        Some(events)
     }
 
     fn refresh(&mut self) {
@@ -687,7 +699,14 @@ mod tests {
             notice_texts(&game).iter().all(|t| !t.starts_with("Red:")),
             "the human's own turn has no summary"
         );
+        let human = notice_texts(&game);
         game.advance().unwrap();
+        assert_eq!(
+            notice_texts(&game),
+            human,
+            "held while the camera shows the turn"
+        );
+        game.show_held();
         let shown = game.notices().shown(false);
         let summary = &shown[0].notice;
         assert_eq!(summary.faction, Faction::Yellow);
@@ -698,12 +717,17 @@ mod tests {
         game.act(GameAction::BuildField).unwrap();
         game.act(GameAction::Undo).unwrap();
         assert_eq!(notice_texts(&game), before);
+        // Shown once: nothing is left held to show again.
+        game.show_held();
+        assert_eq!(notice_texts(&game), before);
     }
 
     #[test]
     fn r_ui_03_a_long_match_keeps_at_most_four_notices() {
         let mut game = Game::start(first_campaign_level()).unwrap();
-        for _ in 0..60 {
+        // 200 rounds of a human who only ends turns, the camera done after every computer turn.
+        for _ in 0..200 * game.session().state().settings.factions.len() {
+            game.show_held();
             if game.advance().is_none() {
                 if game.session().state().winner.is_some() {
                     break;
@@ -711,6 +735,8 @@ mod tests {
                 game.act(GameAction::EndTurn).unwrap();
             }
             assert!(game.notices().len() <= cl_ui::MAX_NOTICES);
+            // One turn held at most: each kind once per faction, a summary, a winner.
+            assert!(game.held.len() <= 7 * Faction::ALL.len() + 1);
             game.notices_mut().advance(16.0);
         }
         assert!(!game.notices().is_empty());

@@ -1043,7 +1043,12 @@ impl App {
         if self.follow.busy() || self.paused() {
             return;
         }
-        if let Some(events) = self.game.as_mut().and_then(Game::advance) {
+        let Some(game) = self.game.as_mut() else {
+            return;
+        };
+        // The camera has shown the computer's last turn: its notices may tell it now (R-UI-03).
+        game.show_held();
+        if let Some(events) = game.advance() {
             self.play_game(gpu, &events, false);
         }
     }

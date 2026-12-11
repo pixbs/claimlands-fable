@@ -1022,9 +1022,10 @@ mod tests {
     #[test]
     fn the_game_panels_never_overlap_the_debug_panels() {
         let phone = Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0));
+        let small = Rect::from_min_size(Pos2::ZERO, vec2(360.0, 740.0));
         let sideways = Rect::from_min_size(Pos2::ZERO, vec2(844.0, 390.0));
         let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
-        for screen in [SCREEN, phone, desktop, sideways] {
+        for screen in [SCREEN, phone, small, desktop, sideways] {
             for debug in [false, true] {
                 let ctx = context();
                 let mut hud = Hud {
@@ -1195,6 +1196,7 @@ mod tests {
     #[test]
     fn r_ui_03_notices_stay_in_the_safe_area_and_clear_of_the_hud() {
         let phone = Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0));
+        let small = Rect::from_min_size(Pos2::ZERO, vec2(360.0, 740.0));
         let sideways = Rect::from_min_size(Pos2::ZERO, vec2(844.0, 390.0));
         let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
         // A notch and a home indicator on the phone, a notch at the side when it lies down.
@@ -1210,6 +1212,7 @@ mod tests {
             (SCREEN, insets(0.0, 0.0, 0.0)),
             (desktop, insets(0.0, 0.0, 0.0)),
             (phone, insets(47.0, 0.0, 34.0)),
+            (small, insets(24.0, 0.0, 0.0)),
             (sideways, insets(0.0, 47.0, 21.0)),
         ];
         for (screen, safe) in cases {
