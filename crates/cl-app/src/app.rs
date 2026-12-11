@@ -9,7 +9,8 @@ use cl_model::TileId;
 use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
 use cl_noise::Mulberry32;
 use cl_render::{Gpu, Renderer, SceneUniform};
-use cl_rules::{Event, GameState};
+use cl_rules::Event;
+use cl_session::{Recording, Session};
 use cl_ui::{Hud, HudAction, HudInfo, Settings, VictoryAction, VictoryInfo};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
@@ -24,6 +25,7 @@ use crate::planet::{Layers, Planet, Shared};
 use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
 use crate::space::Backdrop;
 use crate::time::now_ms;
+use crate::viewer::Viewer;
 use crate::world::World;
 
 /// The prototype's clear colour behind the space pass ([`cl_scenery::SKY_RIM`]), as raw 0–1 values.
@@ -122,10 +124,31 @@ pub struct App {
     /// The tile under the mouse, and the last tile tapped.
     hovered: Option<TileId>,
     picked: Option<TileId>,
-    /// The victory screen of the match that just ended, on show until the player leaves it. It
-    /// opens by itself when the match reports its winner; the game HUD (#33) must keep it
-    /// reachable once the player can close it.
-    victory: Option<VictoryInfo>,
+    /// The victory screen of the match that just ended, with that match's recording, on show until
+    /// the player leaves it. It opens by itself when the match reports its winner; the game HUD
+    /// (#33) must keep it reachable once the player can close it.
+    victory: Option<Finished>,
+    /// The replay viewer: the loaded recording, its autoplay and its clipboard traffic.
+    viewer: Viewer,
+    /// The worlds a replay on screen replaced, put back when the viewer closes; `None` while no
+    /// replay is on screen.
+    live: Option<Live>,
+}
+
+/// What the scene showed before a replay took it over.
+struct Live {
+    /// The size on show.
+    active: u8,
+    /// Each size the replay drew on, with the world it had then; `None` for a size not built yet.
+    worlds: BTreeMap<u8, Option<cl_model::WorldSnapshot>>,
+}
+
+/// A decided match as the victory screen shows it.
+struct Finished {
+    /// What the screen draws.
+    info: VictoryInfo,
+    /// The whole match, for `REPLAY`.
+    recording: Recording,
 }
 
 /// A tap waiting for the next frame.
@@ -225,15 +248,20 @@ impl App {
             cursor_in: false,
             hovered: None,
             picked: None,
+            viewer: Viewer::default(),
+            live: None,
             victory: None,
         }
     }
 
-    /// Takes the events of a command the match applied, with the state they left. The command
-    /// that decides the match (R-VIC-01/02) opens the victory screen on that state's statistics.
-    pub fn observe(&mut self, state: &GameState, events: &[Event]) {
+    /// Takes the events of a command `session` applied. The command that decides the match
+    /// (R-VIC-01/02) opens the victory screen on the session's statistics and recording.
+    pub fn observe(&mut self, session: &Session, events: &[Event]) {
         if crate::victory::decides(events) {
-            self.victory = crate::victory::victory_info(state);
+            self.victory = crate::victory::victory_info(session.state()).map(|info| Finished {
+                info,
+                recording: session.recording(),
+            });
         }
     }
 
@@ -242,16 +270,27 @@ impl App {
     /// on screen stays the one the app opened on.
     pub fn show_scripted_victory(&mut self) {
         let (session, events) = crate::victory::scripted_victory();
-        self.observe(session.state(), &events);
+        self.observe(&session, &events);
     }
 
-    /// Carries out what the victory screen asked for.
+    /// Carries out what the victory screen asked for. Both buttons leave the screen.
     fn apply_victory_action(&mut self, action: VictoryAction) {
+        let Some(finished) = self.victory.take() else {
+            return;
+        };
         match action {
-            // TODO(#44): open the replay viewer on the finished match's recording.
-            VictoryAction::Replay => log::info!("replay asked for; the viewer is not wired yet"),
+            // The replay viewer lives behind the debug panels; it loads the match through its own
+            // text form, as a pasted recording would, and opens on its first command.
+            VictoryAction::Replay => {
+                self.hud.debug = true;
+                self.hud.replay.open = true;
+                self.viewer.act(
+                    cl_ui::ReplayAction::Load(finished.recording.to_string()),
+                    &mut self.hud.replay,
+                );
+            }
             // TODO(#40): go to the main menu to set up the next match.
-            VictoryAction::NewMatch => self.victory = None,
+            VictoryAction::NewMatch => {}
         }
     }
 
@@ -432,6 +471,10 @@ impl App {
     /// The prototype's `regenTerrain`: the current size regrown from a new seed. Its edits do not
     /// survive.
     fn reroll(&mut self, gpu: &Gpu) {
+        // A replay on screen holds the world, as it does for edits.
+        if self.live.is_some() {
+            return;
+        }
         let seed = reroll_seed(&mut self.reroll);
         self.build(gpu, self.active, seed);
         self.show(gpu, self.active);
@@ -495,7 +538,13 @@ impl App {
 
     /// Runs `edit` on the snapshot of the world on show, then rebuilds and uploads what the
     /// tiles it changed reach.
+    ///
+    /// Nothing changes while a replay is on screen: the world shown is the recording's, and the
+    /// live world it replaced comes back untouched when the viewer closes.
     fn edit(&mut self, gpu: &Gpu, edit: impl FnOnce(&mut cl_model::WorldSnapshot)) {
+        if self.live.is_some() {
+            return;
+        }
         let (Some(renderer), Some(planet)) =
             (self.renderer.as_mut(), self.planets.get_mut(&self.active))
         else {
@@ -506,6 +555,112 @@ impl App {
         let dirty = Dirty::between(&planet.world().snapshot, &next);
         if !dirty.is_clean() {
             planet.update(renderer, &gpu.device, &gpu.queue, next, &dirty);
+        }
+    }
+
+    /// Brings the scene to the replay's world when the replay moved. On the world already built for
+    /// its size the change goes through [`Planet::update`] with the tiles [`Dirty::between`] finds,
+    /// the path an undo takes, so a step either way rebuilds only what it touched. A recording on
+    /// another world (seed) replaces that size's world, as "New continents" does, and is shown.
+    fn sync_replay(&mut self, gpu: &Gpu) {
+        let Some((sphere, snapshot)) = self.viewer.take_change() else {
+            return;
+        };
+        let n = snapshot.frequency;
+        let before = self.planets.get(&n).map(|p| p.world().snapshot.clone());
+        let live = self.live.get_or_insert_with(|| Live {
+            active: self.active,
+            worlds: BTreeMap::new(),
+        });
+        live.worlds.entry(n).or_insert(before);
+        let same_world = self
+            .planets
+            .get(&n)
+            .is_some_and(|p| p.world().snapshot.seed == snapshot.seed);
+        if !same_world {
+            let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref())
+            else {
+                return;
+            };
+            let planet = Planet::new(
+                renderer,
+                &gpu.device,
+                &gpu.queue,
+                Rc::clone(shared),
+                World::build(sphere, snapshot),
+            );
+            self.planets.insert(n, planet);
+            self.show(gpu, n);
+            return;
+        }
+        if n != self.active {
+            self.show(gpu, n);
+        }
+        let (Some(renderer), Some(planet)) = (self.renderer.as_mut(), self.planets.get_mut(&n))
+        else {
+            return;
+        };
+        let dirty = Dirty::between(&planet.world().snapshot, &snapshot);
+        if !dirty.is_clean() {
+            planet.update(renderer, &gpu.device, &gpu.queue, snapshot, &dirty);
+        }
+    }
+
+    /// Puts back what the replay replaced, once the viewer is closed: each world it drew on, by
+    /// the same [`Dirty::between`] path when the seed is the same and rebuilt when not, and the
+    /// size that was on show.
+    fn leave_replay(&mut self, gpu: &Gpu) {
+        let Some(live) = self.live.take() else {
+            return;
+        };
+        for (n, world) in live.worlds {
+            let Some(world) = world else {
+                // Built for the replay alone; the slider builds it afresh when it is asked for.
+                self.planets.remove(&n);
+                continue;
+            };
+            let Some(renderer) = self.renderer.as_mut() else {
+                return;
+            };
+            match self.planets.get_mut(&n) {
+                Some(planet) if planet.world().snapshot.seed == world.seed => {
+                    let dirty = Dirty::between(&planet.world().snapshot, &world);
+                    if !dirty.is_clean() {
+                        planet.update(renderer, &gpu.device, &gpu.queue, world, &dirty);
+                    }
+                }
+                current => {
+                    let sphere = match current {
+                        Some(planet) => planet.world().sphere.clone(),
+                        None => cl_hexsphere::HexSphere::build(n),
+                    };
+                    let Some(shared) = self.shared.as_ref() else {
+                        return;
+                    };
+                    let planet = Planet::new(
+                        renderer,
+                        &gpu.device,
+                        &gpu.queue,
+                        Rc::clone(shared),
+                        World::build(sphere, world),
+                    );
+                    self.planets.insert(n, planet);
+                }
+            }
+        }
+        self.show(gpu, live.active);
+    }
+
+    /// Carries out a replay control. PASTE needs the platform's clipboard, which egui-winit holds
+    /// natively; everything else is the viewer's.
+    fn replay_action(&mut self, action: cl_ui::ReplayAction) {
+        match action {
+            cl_ui::ReplayAction::Paste => {
+                if let Some(egui) = self.egui.as_mut() {
+                    crate::platform::read_clipboard(&mut egui.state, &self.viewer.clipboard_slot());
+                }
+            }
+            action => self.viewer.act(action, &mut self.hud.replay),
         }
     }
 
@@ -581,6 +736,22 @@ impl App {
         self.follow.set_reduced(reduced);
         self.ensure_egui(&window, gpu);
         self.ensure_scene(gpu);
+        self.viewer.poll_clipboard(&mut self.hud.replay);
+        if self.hud.replay_open() {
+            // Autoplay runs on the clock that stands still while the app is paused, as the follow
+            // does, so a replay left playing in a hidden tab resumes where it stood.
+            self.viewer.tick(paced.shown_ms);
+            self.sync_replay(gpu);
+        } else {
+            // A closed viewer does not play, and hands the scene back to the live world; on
+            // opening again it shows the replay where it was left.
+            self.viewer.pause();
+            if self.live.is_some() {
+                self.leave_replay(gpu);
+                self.viewer.reshow();
+            }
+        }
+        let replay_info = self.viewer.info();
         self.apply_taps(gpu, false);
         let over_ui = self.over_hud(self.cursor);
         self.update_hover(gpu, over_ui);
@@ -681,12 +852,19 @@ impl App {
         let hud = &mut self.hud;
         let victory = self.victory.as_ref();
         let mut actions = Vec::new();
+        let mut replay_action = None;
         let mut victory_action = None;
         let output = egui.ctx.run_ui(raw_input, |ctx| {
             actions = hud.ui(ctx, &info);
-            victory_action = victory.and_then(|v| cl_ui::victory_ui(ctx, v));
+            replay_action = hud.replay_ui(ctx, replay_info.as_ref());
+            victory_action = victory.and_then(|v| cl_ui::victory_ui(ctx, &v.info));
         });
         self.hud_input = false;
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                crate::platform::write_clipboard(text, &self.viewer.clipboard_slot());
+            }
+        }
         egui.state
             .handle_platform_output(&window, output.platform_output);
         let clipped = egui.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -738,6 +916,9 @@ impl App {
         frame.finish();
 
         self.apply_actions(gpu, actions);
+        if let Some(action) = replay_action {
+            self.replay_action(action);
+        }
         if let Some(action) = victory_action {
             self.apply_victory_action(action);
         }
@@ -1058,25 +1239,47 @@ mod tests {
     #[test]
     fn r_stat_01_the_victory_screen_opens_when_the_match_is_decided() {
         let mut app = App::new(WindowAttributes::default());
-        assert_eq!(app.victory, None, "no match has ended");
+        let shown = |app: &App| app.victory.as_ref().map(|f| f.info.clone());
+        assert_eq!(shown(&app), None, "no match has ended");
         let level = cl_level::Level::parse(crate::victory::SCRIPTED_LEVEL).unwrap();
-        let mut session = cl_session::Session::start(level).unwrap();
+        let mut session = Session::start(level).unwrap();
         // An ordinary turn leaves the screen closed.
         let events = session.apply(cl_rules::Command::EndTurn).unwrap();
-        app.observe(session.state(), &events);
-        assert_eq!(app.victory, None);
-        // The deciding `EndTurn` opens it on the final state.
+        app.observe(&session, &events);
+        assert_eq!(shown(&app), None);
+        // The deciding `EndTurn` opens it on the final state, with the match's recording.
         let (won, events) = crate::victory::scripted_victory();
-        app.observe(won.state(), &events);
-        assert_eq!(app.victory, crate::victory::victory_info(won.state()));
-        assert!(app.victory.is_some());
-        // Replay is not wired yet and keeps the screen; a new match leaves it.
-        app.apply_victory_action(VictoryAction::Replay);
-        assert!(app.victory.is_some());
+        app.observe(&won, &events);
+        assert_eq!(shown(&app), crate::victory::victory_info(won.state()));
+        assert!(shown(&app).is_some());
+        assert_eq!(app.victory.as_ref().unwrap().recording, won.recording());
+        // A new match leaves the screen (the main menu is #40's).
         app.apply_victory_action(VictoryAction::NewMatch);
-        assert_eq!(app.victory, None);
+        assert_eq!(shown(&app), None);
+        assert!(!app.hud.debug, "a new match opens no panel");
         app.show_scripted_victory();
-        assert_eq!(app.victory, crate::victory::victory_info(won.state()));
+        assert_eq!(shown(&app), crate::victory::victory_info(won.state()));
+    }
+
+    #[test]
+    fn r_stat_02_replay_on_the_victory_screen_opens_the_viewer_on_the_match() {
+        let mut app = App::new(WindowAttributes::default());
+        app.show_scripted_victory();
+        let (won, _) = crate::victory::scripted_victory();
+        app.apply_victory_action(VictoryAction::Replay);
+        assert!(app.victory.is_none(), "the viewer replaces the screen");
+        assert!(app.hud.replay_open(), "the viewer window is on screen");
+        let replay = app.viewer.replay().expect("the match is loaded");
+        assert_eq!(replay.recording(), &won.recording());
+        assert_eq!(replay.len(), won.recording().commands.len());
+        assert_eq!(
+            replay.position(),
+            0,
+            "the viewer starts at the first command"
+        );
+        // Without a screen on show, a stray action does nothing.
+        app.apply_victory_action(VictoryAction::Replay);
+        assert_eq!(app.viewer.replay().unwrap().position(), 0);
     }
 
     #[test]

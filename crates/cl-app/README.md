@@ -26,10 +26,14 @@ no desktop binary. Local runs use the web build.
 | `Pacer`, `Transition`, `Frame` | the pause while backgrounded or hidden: suspend, resume and occlusion; the clocks advance only on drawn frames, and `Frame::shown_ms` is the frame time with the pauses taken out, for the camera follow | done |
 | Reduced motion per platform (`platform::ReducedMotion`) | `prefers-reduced-motion` on the web, *Remove animations* on Android, *Reduce Motion* on iOS | done |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
-| `App::observe(&state, &events)` | Takes a command's events; the one that decides the match (R-VIC-01/02) opens the victory screen. `App::show_scripted_victory` does it for the web build's `?victory` | new |
+| `App::observe(&session, &events)` | Takes a command's events; the one that decides the match (R-VIC-01/02) opens the victory screen on the session's statistics and keeps its recording for `REPLAY`, which loads it into the replay viewer. `App::show_scripted_victory` does it for the web build's `?victory` | new |
 | `victory` | `victory_info(&GameState)`, the screen's pure view model (every `Stats` field destructured, so a new one fails to compile until shown); `decides(&events)`; `scripted_victory()`, a real R-VIC-01 win on `SCRIPTED_LEVEL`; `asks_for_scripted_victory(query)` | new |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
+| `Viewer` | Replay viewer glue (opened from the debug panels' `REPLAY` toggle): `ReplayAction`s to `cl_session::Replay`, the `ReplayInfo` readout, autoplay on the frame clock, and each move of the replay handed to the scene once | done |
+| Replay scene update | A move of the replay goes through `Dirty::between` and `Planet::update` on the world built for its size, so a step either way rebuilds only what it touched; a recording on another seed replaces that size's world and is shown, as "New continents" does | done |
+| `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
+| Clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
 | `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
 
 ## Invariants
@@ -53,6 +57,16 @@ no desktop binary. Local runs use the web build.
   milliseconds.
 - "New continents" draws its seeds from a `Mulberry32` stream seeded with the opening world's seed
   rather than from `Math.random()`, so the rerolls of a session replay.
+- The replay advances on the paced clock (`Frame::shown_ms`, which stands still while the app is
+  paused), truncated to whole microseconds each frame;
+  `Replay::tick` takes differences of that one clock, so the truncation never accumulates and
+  autoplay keeps its rate at any frame rate.
+- The scene follows the replay only while the viewer is open, and only when the replay moves. While
+  a replay is on screen, click-mode edits, "New continents" and the clear buttons do nothing: the
+  live world is not touched. Closing the viewer (or the debug panels it rides with) pauses autoplay
+  and puts back every world the replay drew on and the size that was on show; opening it again
+  shows the replay where it was left.
+- PASTE refuses a clipboard over `MAX_PASTE_BYTES` before it reaches the text box.
 - The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the clocks step and
   a flick decays with time.
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
@@ -115,6 +129,9 @@ no desktop binary. Local runs use the web build.
   two distances, which keeps it the same multiple of the atmosphere at every zoom.
 
 ## Testing
+The replay glue (`viewer.rs`) is unit tested without a GPU: loading and its errors, every control,
+autoplay on frame times, that each move is handed to the scene once, and the clipboard round trip
+through the paste slot. The sample match is tested to replay and to build for both sides.
 The camera follow is unit tested (`r_turn_04_*`): which events are followed and which are not, that
 `aim` lands every tile of a sphere on the sub-camera point along the shortest arc, the antipodal
 and zero-length cases, that a glide stays on one great circle, the pause, reduced motion, the turn
@@ -141,7 +158,8 @@ Tap detection, the order of taps against HUD input, the prewarm order and the re
 tested in the app. The victory view model is tested with a distinct value per `Stats` field and
 faction, with factions missing from or added by the statistics, on a scripted R-VIC-01 win through
 `cl-session` and an R-VIC-02 win through `cl-rules`; the app opens the screen on the deciding
-events only, and `NEW MATCH` closes it. The GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
+events only, `NEW MATCH` closes it, and `REPLAY` opens the viewer on the match's recording at its
+first command. The GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
 Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI;
 behaviour is reviewed on the web preview and, from M1, by the screenshot regression test.
 
