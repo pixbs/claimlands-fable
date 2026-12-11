@@ -13,6 +13,11 @@ use crate::Recording;
 /// versions the level line inside it.
 pub const RECORDING_TAG: &str = "CLR1";
 
+/// Most commands a recording text may hold. Far above a real match (a hundred rounds of four
+/// factions making a dozen moves each is under 5 000), and low enough that a paste of noise that
+/// happens to parse cannot make the viewer replay and keep millions of commands.
+pub const MAX_COMMANDS: usize = 20_000;
+
 /// Longest stretch of a rejected token an error message quotes; a pasted page of noise should not
 /// turn into a page of error.
 const QUOTE_CHARS: usize = 24;
@@ -65,6 +70,9 @@ pub enum RecordingErrorKind {
     /// A tile id is not a decimal number that fits a tile id.
     #[error("{0:?} is not a tile id")]
     Tile(String),
+    /// More commands than [`MAX_COMMANDS`]; the line is the first one past the limit.
+    #[error("a recording holds at most {MAX_COMMANDS} commands")]
+    TooLong,
 }
 
 /// `token`, cut to [`QUOTE_CHARS`] characters with an ellipsis when longer.
@@ -158,8 +166,9 @@ fn parse_command(line: &str) -> Result<(Faction, Command), RecordingErrorKind> {
 impl Recording {
     /// Reads the text [`Recording`]'s `Display` writes. Accepts what a clipboard does to text on
     /// the way: `\r\n` line ends, blank lines, and whitespace around lines and words. The level
-    /// line must parse as a [`Level`]; whether the commands are legal is for
-    /// [`crate::Replay::load`] to find out, since that needs the rules.
+    /// line must parse as a [`Level`], and at most [`MAX_COMMANDS`] commands follow it; whether
+    /// the commands are legal is for [`crate::Replay::load`] to find out, since that needs the
+    /// rules.
     pub fn parse(text: &str) -> Result<Recording, RecordingError> {
         let mut lines = text
             .lines()
@@ -176,7 +185,13 @@ impl Recording {
             .ok_or(err(line, RecordingErrorKind::MissingLevel))?;
         Level::parse(level).map_err(|e| err(line, RecordingErrorKind::Level(e)))?;
         let commands = lines
-            .map(|(line, l)| parse_command(l).map_err(|kind| err(line, kind)))
+            .enumerate()
+            .map(|(i, (line, l))| {
+                if i >= MAX_COMMANDS {
+                    return Err(err(line, RecordingErrorKind::TooLong));
+                }
+                parse_command(l).map_err(|kind| err(line, kind))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Recording {
             level: level.to_owned(),
@@ -413,6 +428,23 @@ mod tests {
                 "line 1: a recording starts with CLR1, found \"{}…\"",
                 "x".repeat(24)
             )
+        );
+    }
+
+    #[test]
+    fn r_stat_02_a_recording_holds_at_most_max_commands() {
+        let full = format!("CLR1\n{}\n{}", LEVELS[0], "R end\n".repeat(MAX_COMMANDS));
+        assert_eq!(
+            Recording::parse(&full).unwrap().commands.len(),
+            MAX_COMMANDS
+        );
+        let over = format!("{full}\nY end\nY end\n");
+        assert_eq!(
+            Recording::parse(&over),
+            Err(RecordingError {
+                line: MAX_COMMANDS + 4,
+                kind: RecordingErrorKind::TooLong,
+            })
         );
     }
 

@@ -55,8 +55,12 @@ no desktop binary. Local runs use the web build.
 - The replay advances on the frame clock, truncated to whole microseconds each frame;
   `Replay::tick` takes differences of that one clock, so the truncation never accumulates and
   autoplay keeps its rate at any frame rate.
-- The scene follows the replay only when the replay moves: between moves the size slider and the
-  click modes still change what is on screen, and the next move brings the replay's world back.
+- The scene follows the replay only while the viewer is open, and only when the replay moves. While
+  a replay is on screen, click-mode edits, "New continents" and the clear buttons do nothing: the
+  live world is not touched. Closing the viewer (or the debug panels it rides with) pauses autoplay
+  and puts back every world the replay drew on and the size that was on show; opening it again
+  shows the replay where it was left.
+- PASTE refuses a clipboard over `MAX_PASTE_BYTES` before it reaches the text box.
 - The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the clocks step and
   a flick decays with time.
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's

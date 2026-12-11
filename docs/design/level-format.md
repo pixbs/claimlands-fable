@@ -98,6 +98,9 @@ between words. Reading accepts what clipboards do to text: `\r\n` line ends, bla
 extra whitespace around lines and between words. `CLR1` versions the command lines on their own;
 the level line keeps its own `CL1`.
 
+A recording holds at most 20 000 commands (`MAX_COMMANDS`), far above a real match, so a paste
+of noise cannot make the viewer replay and keep millions of commands.
+
 Parsing checks the syntax and that the level line parses; an error names the line (counting blank
 lines, as an editor does) and the problem, quoting at most 24 characters of the offending text.
 Whether the commands are legal is checked when the replay viewer loads the recording, which

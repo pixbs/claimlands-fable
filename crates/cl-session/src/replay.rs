@@ -2,9 +2,11 @@
 //! time or on its own at a chosen speed.
 //!
 //! Forward is [`Session::apply`]. Back is [`Session::undo`], which rebuilds the state from the
-//! start of the turn; when the step back crosses an `EndTurn`, the same rebuild starts from the
-//! previous turn's start instead. Every turn start is kept from the load, which already replays the
-//! whole recording to validate it, so no seek ever replays more than one turn's commands.
+//! start of the turn; when the step back crosses an `EndTurn`, the same rebuild starts from an
+//! earlier turn's start instead. The load, which already replays the whole recording to validate
+//! it, keeps a turn start at least every [`KEYFRAME_GAP`] commands, so no step or seek replays more
+//! than that many commands plus one turn's, and a recording of a thousand empty turns does not keep
+//! a thousand copies of the board.
 
 use std::num::NonZeroU64;
 
@@ -16,6 +18,17 @@ use crate::{Recording, Session, SessionError};
 
 /// Microseconds in a second, for converting autoplay rates.
 const MICROS_PER_SECOND: u64 = 1_000_000;
+
+/// Fewest commands between two kept turn starts. A turn start is kept when at least this many
+/// commands came since the last one kept, which bounds both the copies of the state held (one per
+/// this many commands) and the commands a rebuild replays (this many plus the turn being rebuilt).
+pub const KEYFRAME_GAP: usize = 32;
+
+/// Longest gap between two autoplay ticks that counts in full, in microseconds. A longer gap is a
+/// stall, not playback (a hidden browser tab stops drawing frames, a debugger halts the app), and
+/// counts as this much: coming back to the tab resumes the replay instead of jumping to its end.
+/// No frame of a running app comes near it, so the rate does not depend on the frame rate.
+pub const STALL_MICROS: u64 = MICROS_PER_SECOND;
 
 /// How fast autoplay runs, as the time between two commands. Whole microseconds, so the steps due
 /// after a stretch of time do not depend on how that stretch was cut into frames.
@@ -77,8 +90,9 @@ impl Default for Speed {
 pub struct Replay {
     recording: Recording,
     session: Session,
-    /// `(index of a turn's first command, state before it)` for every turn, in order; the first is
-    /// `(0, starting state)`. A recording that ends on `EndTurn` also has an entry at `len()`.
+    /// `(index of a turn's first command, state before it)` for the turns kept as keyframes, in
+    /// order: the first is `(0, starting state)`, then each turn start at least [`KEYFRAME_GAP`]
+    /// commands after the one kept before it. The last may sit at `len()`, after a final `EndTurn`.
     turn_starts: Vec<(usize, GameState)>,
     position: usize,
     playing: bool,
@@ -98,7 +112,10 @@ impl Replay {
         let mut session = Session::start(level)?;
         let mut turn_starts = vec![(0, session.state.clone())];
         session.apply_recorded(&recording.commands, |index, state| {
-            turn_starts.push((index, state.clone()));
+            let (kept, _) = turn_starts[turn_starts.len() - 1];
+            if index - kept >= KEYFRAME_GAP {
+                turn_starts.push((index, state.clone()));
+            }
         })?;
         let (_, start) = &turn_starts[0];
         session.rewind(start.clone(), &[]);
@@ -194,7 +211,8 @@ impl Replay {
     /// Takes back the last command and pauses. `false`, changing nothing, at the start.
     ///
     /// Within a turn this is [`Session::undo`]. Right after an `EndTurn` there is nothing to undo
-    /// in the new turn, so the previous turn is rebuilt from its start the same way.
+    /// in the new turn, so the previous turn is rebuilt the same way, from the kept turn start at
+    /// or before it.
     pub fn step_back(&mut self) -> bool {
         if self.at_start() {
             return false;
@@ -264,8 +282,9 @@ impl Replay {
     /// Advances autoplay to the time `now`, in microseconds on any clock that does not go back,
     /// and returns how many commands it applied. The first tick after play starts only reads the
     /// clock. Steps fall due every interval of the time since then, however the frames divide it,
-    /// so a slow frame applies several commands and a fast one may apply none. A clock that goes
-    /// back counts as no time passing. Autoplay stops at the end.
+    /// so a slow frame applies several commands and a fast one may apply none. A gap longer than
+    /// [`STALL_MICROS`] counts as that long, and a clock that goes back as no time passing.
+    /// Autoplay stops at the end.
     pub fn tick(&mut self, now: u64) -> usize {
         if !self.playing {
             return 0;
@@ -274,7 +293,8 @@ impl Replay {
             return 0;
         };
         let interval = self.speed.interval_micros();
-        self.carry = self.carry.saturating_add(now.saturating_sub(last));
+        let elapsed = now.saturating_sub(last).min(STALL_MICROS);
+        self.carry = self.carry.saturating_add(elapsed);
         let due = self.carry / interval;
         self.carry %= interval;
         let remaining = self.len() - self.position;
@@ -286,8 +306,8 @@ impl Replay {
         steps
     }
 
-    /// Moves to `target` (at most `len()`): forward by applying the commands in between when
-    /// `target` lies in the current turn, otherwise by rebuilding from the turn start before it.
+    /// Moves to `target` (at most `len()`): forward by applying the commands in between when no
+    /// kept turn start lies between the two, otherwise by rebuilding from the last one before it.
     fn advance_to(&mut self, target: usize) {
         let (start, _) = self.turn_starts[self.turn_of(target)];
         if target >= self.position && start <= self.position {
@@ -297,14 +317,15 @@ impl Replay {
         }
     }
 
-    /// The entry of [`Self::turn_starts`] for the turn `target` lies in: the latest start at or
+    /// The entry of [`Self::turn_starts`] to rebuild `target` from: the latest kept start at or
     /// before it.
     fn turn_of(&self, target: usize) -> usize {
         // The first entry is at 0, so at least one entry is at or before any target.
         self.turn_starts.partition_point(|(i, _)| *i <= target) - 1
     }
 
-    /// Rebuilds the state at `target` from the start of its turn, as [`Session::undo`] does.
+    /// Rebuilds the state at `target` from the kept turn start before it, as [`Session::undo`]
+    /// does from the start of the turn.
     fn rebuild(&mut self, target: usize) {
         let (start, state) = &self.turn_starts[self.turn_of(target)];
         self.session
@@ -539,11 +560,74 @@ mod tests {
         let mut replay = Replay::load(match_recording()).unwrap();
         replay.play();
         replay.tick(0);
-        assert_eq!(replay.tick(3600 * second()), 7);
+        let steps: usize = (1..=10).map(|s| replay.tick(s * second())).sum();
+        assert_eq!(steps, 7);
         assert!(replay.at_end() && !replay.is_playing());
         replay.play();
         assert!(replay.is_playing());
         assert_at(&replay, 0);
+    }
+
+    #[test]
+    fn r_stat_02_a_stall_counts_as_one_second() {
+        let mut replay = Replay::load(match_recording()).unwrap();
+        replay.set_speed(Speed::per_second(4).unwrap());
+        replay.play();
+        replay.tick(0);
+        assert_eq!(replay.tick(3600 * second()), 4, "an hour in a hidden tab");
+        assert!(replay.is_playing());
+        assert_at(&replay, 4);
+        assert_eq!(
+            replay.tick(3600 * second() + 250_000),
+            1,
+            "and on from there"
+        );
+    }
+
+    /// `turns` rounds of two factions where every turn is a lone `EndTurn`, then a field: the
+    /// shape that would keep one board per command if every turn start were kept.
+    fn empty_turns(turns: usize) -> Recording {
+        let mut commands = Vec::new();
+        for _ in 0..turns {
+            commands.push((Faction::Red, Command::EndTurn));
+            commands.push((Faction::Yellow, Command::EndTurn));
+        }
+        commands.push((Faction::Red, Command::BuildField { at: TileId(1) }));
+        Recording {
+            level: TINY.to_owned(),
+            commands,
+        }
+    }
+
+    #[test]
+    fn r_stat_02_turn_starts_are_kept_sparsely() {
+        let rec = empty_turns(200);
+        let len = rec.commands.len();
+        let replay = Replay::load(rec).unwrap();
+        assert_eq!(replay.turn_starts.len(), len / KEYFRAME_GAP + 1);
+        assert!(
+            replay
+                .turn_starts
+                .windows(2)
+                .all(|w| w[1].0 - w[0].0 >= KEYFRAME_GAP)
+        );
+    }
+
+    #[test]
+    fn r_stat_02_long_recordings_step_and_seek_exactly() {
+        let rec = empty_turns(50);
+        let len = rec.commands.len();
+        let mut replay = Replay::load(rec.clone()).unwrap();
+        replay.seek(len);
+        assert_at(&replay, len);
+        for n in (0..len).rev() {
+            assert!(replay.step_back());
+            assert_eq!(replay.state(), &reference(&rec, n), "state at {n}");
+        }
+        for to in [len, 1, 64, 63, 33, 32, 31, 0, 97] {
+            replay.seek(to);
+            assert_at(&replay, to);
+        }
     }
 
     #[test]

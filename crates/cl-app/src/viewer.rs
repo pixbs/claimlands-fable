@@ -6,11 +6,16 @@ use std::rc::Rc;
 
 use cl_hexsphere::HexSphere;
 use cl_model::WorldSnapshot;
-use cl_session::{Recording, Replay, Speed, command_line};
+use cl_session::{MAX_COMMANDS, Recording, Replay, Speed, command_line};
 use cl_ui::{ReplayAction, ReplayInfo, ReplayPanel};
 
 /// Microseconds in a millisecond, for handing the frame clock to [`Replay::tick`].
 const MICROS_PER_MS: f64 = 1000.0;
+
+/// Largest clipboard text PASTE takes, in bytes: twice a recording of [`MAX_COMMANDS`] long
+/// moves on the largest planet, room for what a clipboard adds. Anything bigger is not a
+/// recording, and putting it in the text box would stall every frame that lays the box out.
+pub const MAX_PASTE_BYTES: usize = 1 << 20;
 
 /// Where the clipboard answers: the text a read found, or why a read or a write failed, as a
 /// message for the player. On the web both finish after the frame that asked, so the answer waits
@@ -24,8 +29,10 @@ pub struct Viewer {
     /// The autoplay rate, kept across loads so the player sets it once.
     speed: Speed,
     pasted: ClipboardSlot,
-    /// The replay's world as last handed to the scene; `None` until a loaded recording is shown.
-    shown: Option<WorldSnapshot>,
+    /// The position last handed to the scene; `None` until a loaded recording is shown, and again
+    /// after a load or [`Self::reshow`]. Positions of one recording are states of one match, so
+    /// an unchanged position needs no new snapshot.
+    shown: Option<usize>,
 }
 
 /// `0.5/s`: an autoplay rate as the HUD labels it.
@@ -78,12 +85,22 @@ impl Viewer {
     /// or nothing is loaded.
     pub fn take_change(&mut self) -> Option<(HexSphere, WorldSnapshot)> {
         let r = self.replay.as_ref()?;
-        let world = r.snapshot();
-        if self.shown.as_ref() == Some(&world) {
+        if self.shown == Some(r.position()) {
             return None;
         }
-        self.shown = Some(world.clone());
-        Some((r.session().board().clone(), world))
+        self.shown = Some(r.position());
+        Some((r.session().board().clone(), r.snapshot()))
+    }
+
+    /// Hands the current position to the scene again on the next [`Self::take_change`], after the
+    /// scene went back to the live world.
+    pub fn reshow(&mut self) {
+        self.shown = None;
+    }
+
+    /// Stops autoplay, as when the viewer is closed.
+    pub fn pause(&mut self) {
+        self.with_replay(Replay::pause);
     }
 
     /// Picks up a finished clipboard read: the text goes into the box and is loaded.
@@ -92,6 +109,13 @@ impl Viewer {
             return;
         };
         match result {
+            Ok(text) if text.len() > MAX_PASTE_BYTES => {
+                panel.message = Some(format!(
+                    "the clipboard holds {} KiB; a recording is at most {} KiB",
+                    text.len() / 1024,
+                    MAX_PASTE_BYTES / 1024
+                ));
+            }
             Ok(text) => {
                 panel.text = text;
                 self.load_text(panel);
@@ -166,6 +190,7 @@ impl Viewer {
 #[allow(clippy::pedantic)]
 mod tests {
     use cl_model::Faction;
+    use proptest::prelude::*;
 
     use super::*;
 
@@ -234,6 +259,7 @@ mod tests {
         v.act(ReplayAction::SetSpeed(99), &mut p);
         v.act(ReplayAction::TogglePlay, &mut p);
         v.tick(0.0);
+        v.tick(1000.0);
         v.tick(1999.9994);
         assert_eq!(v.info().unwrap().position, 0, "half a command a second");
         v.tick(2000.0);
@@ -264,6 +290,81 @@ mod tests {
         assert_eq!(p.message.as_deref(), Some("no clipboard"));
         other.poll_clipboard(&mut p);
         assert_eq!(p.message.as_deref(), Some("no clipboard"), "read once");
+        // A clipboard too big to be a recording is refused before it reaches the box.
+        let huge = format!("{}{}", p.text, " ".repeat(MAX_PASTE_BYTES));
+        *other.clipboard_slot().borrow_mut() = Some(Ok(huge));
+        p.text = "kept".into();
+        other.poll_clipboard(&mut p);
+        assert_eq!(p.text, "kept");
+        assert_eq!(
+            p.message.as_deref(),
+            Some("the clipboard holds 1024 KiB; a recording is at most 1024 KiB")
+        );
+    }
+
+    #[test]
+    fn r_stat_02_the_scene_is_handed_each_position_once() {
+        let (mut v, mut p) = loaded();
+        assert!(v.take_change().is_some());
+        v.act(ReplayAction::StepForward, &mut p);
+        v.act(ReplayAction::StepBack, &mut p);
+        assert_eq!(v.take_change(), None, "back where the scene already is");
+        v.reshow();
+        assert!(
+            v.take_change().is_some(),
+            "shown again after the live world"
+        );
+        v.act(ReplayAction::TogglePlay, &mut p);
+        v.pause();
+        assert!(!v.info().unwrap().playing);
+    }
+
+    /// One line of a pasted recording: mostly the grammar's own words and plausible tile ids, so
+    /// that many texts parse and reach the rules, with some junk among them.
+    fn line() -> impl Strategy<Value = String> {
+        let word = prop_oneof![
+            Just("R".to_owned()),
+            Just("Y".to_owned()),
+            Just("G".to_owned()),
+            Just("end".to_owned()),
+            Just("field".to_owned()),
+            Just("town".to_owned()),
+            Just("recruit".to_owned()),
+            Just("upgrade".to_owned()),
+            Just("move".to_owned()),
+            (0u32..50).prop_map(|t| t.to_string()),
+            any::<u32>().prop_map(|t| t.to_string()),
+            "[ -~]{0,6}",
+        ];
+        prop::collection::vec(word, 0..5).prop_map(|w| w.join(" "))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+        #[test]
+        fn r_stat_02_any_pasted_text_loads_or_says_why(
+            lines in prop::collection::vec(line(), 0..30),
+            level in prop_oneof![Just(TINY.to_owned()), "[ -~]{0,30}"],
+            steps in prop::collection::vec(0u8..4, 0..20),
+        ) {
+            // The PASTE path end to end: the slot, the parser, the load and then the controls.
+            let mut v = Viewer::default();
+            let mut p = ReplayPanel::default();
+            let text = format!("CLR1\n{level}\n{}", lines.join("\n"));
+            *v.clipboard_slot().borrow_mut() = Some(Ok(text));
+            v.poll_clipboard(&mut p);
+            prop_assert!(p.message.is_some(), "a paste always reports");
+            for s in steps {
+                let action = match s {
+                    0 => ReplayAction::StepForward,
+                    1 => ReplayAction::StepBack,
+                    2 => ReplayAction::ToEnd,
+                    _ => ReplayAction::ToStart,
+                };
+                v.act(action, &mut p);
+                v.take_change();
+            }
+        }
     }
 
     #[test]

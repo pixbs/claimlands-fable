@@ -311,14 +311,23 @@ impl Hud {
         actions
     }
 
-    /// Draws the replay window when its toggle is on, in the same pass as [`Hud::ui`]. `info` is
-    /// `None` while no recording is loaded. Kept apart from [`HudAction`], which stays a plain
+    /// Whether the replay window is on screen: its toggle is on and the debug panels it rides
+    /// with are open. Closing either closes the viewer.
+    pub fn replay_open(&self) -> bool {
+        self.debug && self.replay.open
+    }
+
+    /// Draws the replay window when [`Hud::replay_open`], in the same pass as [`Hud::ui`]. `info`
+    /// is `None` while no recording is loaded. Kept apart from [`HudAction`], which stays a plain
     /// copyable value while a replay action can carry a whole recording's text.
     pub fn replay_ui(
         &mut self,
         ctx: &egui::Context,
         info: Option<&ReplayInfo>,
     ) -> Option<ReplayAction> {
+        if !self.replay_open() {
+            return None;
+        }
         self.replay.ui(ctx, info)
     }
 
@@ -625,6 +634,25 @@ mod tests {
         for _ in 0..3 {
             assert!(frame(&ctx, &mut hud, &info, vec![]).is_empty());
         }
+    }
+
+    #[test]
+    fn r_stat_02_the_replay_viewer_closes_with_the_debug_panels() {
+        let mut hud = Hud::default();
+        hud.replay.open = true;
+        assert!(!hud.replay_open(), "the toggle rides with the debug panels");
+        hud.debug = true;
+        assert!(hud.replay_open());
+        let ctx = context();
+        hud.debug = false;
+        let mut output = ctx.run_ui(RawInput::default(), |ctx| {
+            assert_eq!(hud.replay_ui(ctx, None), None);
+        });
+        output.textures_delta.clear();
+        assert!(
+            !covers(&ctx, pos2(SCREEN.right() - 40.0, SCREEN.bottom() - 40.0)),
+            "nothing drawn"
+        );
     }
 
     #[test]

@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 mod replay;
 mod text;
 
-pub use replay::{Replay, Speed};
-pub use text::{RECORDING_TAG, RecordingError, RecordingErrorKind, command_line};
+pub use replay::{KEYFRAME_GAP, Replay, STALL_MICROS, Speed};
+pub use text::{MAX_COMMANDS, RECORDING_TAG, RecordingError, RecordingErrorKind, command_line};
 
 /// Who controls a faction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
