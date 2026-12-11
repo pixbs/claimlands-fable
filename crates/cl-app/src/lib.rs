@@ -11,6 +11,7 @@ pub mod planet;
 pub mod platform;
 pub mod space;
 mod time;
+pub mod victory;
 pub mod world;
 
 pub use app::App;

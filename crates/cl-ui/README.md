@@ -17,7 +17,10 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 | `tile_line`, `tiles_label`, `cover_label`, `slider_value`, `slider_x` | The strings and slider mapping, pure and tested | ported |
 | `covers(ctx, pos)` | Whether a point is on a HUD panel or button as last laid out, so the app can route a press before egui's next pass | ported |
 | `icons` | The prototype's 12 × 12 pixel icons as rectangles | ported |
-| Game HUD (treasury, turn, build/recruit buttons, end turn, undo), menus, victory | game screens | issues M3, M6 |
+| `victory_ui(ctx, &VictoryInfo) -> Option<VictoryAction>` | The victory screen (R-STAT-01): winner, the rule that won, turns, killed / lost / all-time gold per faction, `REPLAY` and `NEW MATCH` (`docs/design/visuals.md`) | new |
+| `VictoryInfo`, `VictoryCondition`, `FactionTally`, `VictoryAction` | What the app fills from the decided state, and what the screen asks for; `describe`, `headline`, `cells` give its strings | new |
+| `panel_width`, `TOUCH`, `COLUMNS` | The screen's width on a given screen, the 40 px touch height, the table's headings | new |
+| Game HUD (treasury, turn, build/recruit buttons, end turn, undo), menus | game screens | issues M3, M6 |
 
 ## Invariants
 - Pure presentation: no game logic, no rendering resources; the app supplies data and applies actions.
@@ -27,14 +30,19 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
   button does no work.
 - The painting rail is always on screen and the `Click` segment shows the same `ClickMode`: both
   read `HudInfo::settings`, so they never disagree.
+- The victory screen never leaves the screen's 12 px gutters: it is at most 340 px wide and scrolls
+  when the screen is shorter than it. Its buttons are 40 px tall and at least as wide.
 
 ## Testing
 The strings (stats rows, tile line, slider label), the slider mapping, the defaults and
 `Settings::apply` are unit tested, and the HUD is driven headless through `egui::Context` with
 synthetic pointer events: the panels start hidden, the toggle opens and closes them, the rail emits
 its modes, an open panel draws without acting on its own, and `covers` reports the panels and
-buttons and nothing else. Visual review happens on the web
-preview.
+buttons and nothing else. The victory screen's strings are unit tested, and it is laid out
+headless on desktop and phone screens in both orientations: it stays inside the gutters, each
+button takes a tap along its whole 40 px height and returns its action, the table and the space
+around the panel return none, and a screen too short for it scrolls it. Visual review happens on
+the web preview (`?victory`).
 
 ## Non-goals
 World visuals, input on the planet, wgpu integration (`cl-app` owns `egui-wgpu`/`egui-winit`).

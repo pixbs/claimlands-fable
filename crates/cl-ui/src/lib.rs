@@ -1,9 +1,10 @@
-//! egui HUD, menus and debug panel in the prototype's theme.
+//! egui HUD, menus, victory screen and debug panel in the prototype's theme.
 #![forbid(unsafe_code)]
 
 pub mod icons;
 mod info;
 pub mod theme;
+mod victory;
 
 use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
 use egui::{
@@ -14,6 +15,10 @@ use egui::{
 pub use info::{
     ClickMode, FieldCount, HudAction, HudInfo, PIXEL_SCALES, Readout, Settings, Span, TileLine,
     TownCount, WoodCount, cover_label, tile_line, tiles_label,
+};
+pub use victory::{
+    COLUMNS, FactionTally, TOUCH, VictoryAction, VictoryCondition, VictoryInfo, panel_width,
+    victory_ui,
 };
 
 /// Gap between every panel and the edge of the screen (`top:12px; left:12px` …).

@@ -85,6 +85,31 @@ Decided where the prototype gives no answer:
 | Claim owner | the claimant is `Faction::Red`, the prototype's owner `0` | decided |
 | Readout extras | `Seed` and `Target` rows follow the prototype's nine, to reproduce a screenshot | decided |
 
+## Victory screen (#37, decided)
+
+The prototype has no match, so nothing here ports; the panel uses its theme (`cl_ui::theme`). It
+opens by itself when the command that decides the match (R-VIC-01/02) is applied, centred on the
+screen over the planet, and shows:
+
+| Block | Content |
+|---|---|
+| Title | `VICTORY` in the label style |
+| Winner | the winner's colour swatch and `<Faction> wins`, gold, 16 px |
+| Condition | R-VIC-01: `Last capital standing`; R-VIC-02: `Held at least <percent>% of the land for <turns> own turns`, with the level's numbers |
+| Turns | `Stats::turns`, completed rounds (R-STAT-01) |
+| Table | one row per faction: swatch and name, `KILLED`, `LOST`, `GOLD` (all-time); the winner's name in the text colour, the others muted |
+| Buttons | `REPLAY` and `NEW MATCH`, side by side |
+
+| Question | Decision | Why |
+|---|---|---|
+| Which rule won | read off the final state: R-VIC-01 when the winner is the only faction in play that owns a capital, R-VIC-02 otherwise | R-VIC-01 is checked first and a won state never changes, so the state alone settles it; `Event::Victory` carries only the faction |
+| Rows of the table | the factions in play and every faction a statistic names, in turn order; a missing entry shows `0` | an eliminated faction keeps its row, and no statistic is dropped |
+| Faction colours | the swatches use `cl_scenery::FACTION_TINTS`, the tunic and banner colours; all text stays in the theme's colours | one colour per faction across planet and UI; the tints are too dark for text on the panel |
+| Size | at most 340 px wide, the screen less the 12 px gutters on a phone; buttons 40 px tall and at least as wide; the panel scrolls when the screen is shorter than it | touch targets of 40 px, as the painting rail's; fits a 320 × 568 phone in both orientations without scrolling |
+| Leaving | no close button: `NEW MATCH` leaves the screen (to the main menu once #40 lands), `REPLAY` opens the replay viewer once #44 lands; until then it is a no-op that keeps the screen | a finished match has nothing else to do; the game HUD (#33) must keep the screen reachable once it can be dismissed |
+| Behind the panel | the planet still turns and zooms; taps on the panel never reach it (`cl_ui::covers`) | the final board stays visible |
+| Before the game loop | the web build's `?victory` query plays a scripted match (`cl_app::victory::SCRIPTED_LEVEL`) to a real R-VIC-01 win and opens its screen over the opening planet | the panel can be reviewed in a browser and on a phone before a match can be played |
+
 ## Fidelity checks
 
 - Fixtures: every texture as PNG, every mesh as exact `f32` hashes (`docs/testing.md`).

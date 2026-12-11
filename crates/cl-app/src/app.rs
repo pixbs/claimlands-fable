@@ -9,7 +9,8 @@ use cl_model::TileId;
 use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
 use cl_noise::Mulberry32;
 use cl_render::{Gpu, Renderer, SceneUniform};
-use cl_ui::{Hud, HudAction, HudInfo, Settings};
+use cl_rules::{Event, GameState};
+use cl_ui::{Hud, HudAction, HudInfo, Settings, VictoryAction, VictoryInfo};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
@@ -117,6 +118,10 @@ pub struct App {
     /// The tile under the mouse, and the last tile tapped.
     hovered: Option<TileId>,
     picked: Option<TileId>,
+    /// The victory screen of the match that just ended, on show until the player leaves it. It
+    /// opens by itself when the match reports its winner; the game HUD (#33) must keep it
+    /// reachable once the player can close it.
+    victory: Option<VictoryInfo>,
 }
 
 /// A tap waiting for the next frame.
@@ -213,6 +218,33 @@ impl App {
             cursor_in: false,
             hovered: None,
             picked: None,
+            victory: None,
+        }
+    }
+
+    /// Takes the events of a command the match applied, with the state they left. The command
+    /// that decides the match (R-VIC-01/02) opens the victory screen on that state's statistics.
+    pub fn observe(&mut self, state: &GameState, events: &[Event]) {
+        if crate::victory::decides(events) {
+            self.victory = crate::victory::victory_info(state);
+        }
+    }
+
+    /// Plays [`crate::victory::scripted_victory`] and shows its victory screen: the web build's
+    /// `?victory` opens the panel this way while the game has no match loop of its own. The planet
+    /// on screen stays the one the app opened on.
+    pub fn show_scripted_victory(&mut self) {
+        let (session, events) = crate::victory::scripted_victory();
+        self.observe(session.state(), &events);
+    }
+
+    /// Carries out what the victory screen asked for.
+    fn apply_victory_action(&mut self, action: VictoryAction) {
+        match action {
+            // TODO(#44): open the replay viewer on the finished match's recording.
+            VictoryAction::Replay => log::info!("replay asked for; the viewer is not wired yet"),
+            // TODO(#40): go to the main menu to set up the next match.
+            VictoryAction::NewMatch => self.victory = None,
         }
     }
 
@@ -590,9 +622,12 @@ impl App {
         let egui = self.egui.as_mut().expect("created above");
         let raw_input = egui.state.take_egui_input(&window);
         let hud = &mut self.hud;
+        let victory = self.victory.as_ref();
         let mut actions = Vec::new();
+        let mut victory_action = None;
         let output = egui.ctx.run_ui(raw_input, |ctx| {
             actions = hud.ui(ctx, &info);
+            victory_action = victory.and_then(|v| cl_ui::victory_ui(ctx, v));
         });
         self.hud_input = false;
         egui.state
@@ -646,6 +681,9 @@ impl App {
         frame.finish();
 
         self.apply_actions(gpu, actions);
+        if let Some(action) = victory_action {
+            self.apply_victory_action(action);
+        }
         self.apply_taps(gpu, true);
         // Sizes not yet shown are built in the background, one a frame and only once the opening
         // world is on screen, so the slider never waits on a size it has not seen. Like the
@@ -870,6 +908,30 @@ mod tests {
         assert_eq!(input.release(1), None, "the pinch travelled 40 px");
         // A release of a pointer that never went down, as when egui took the press.
         assert_eq!(input.release(MOUSE), None);
+    }
+
+    #[test]
+    fn r_stat_01_the_victory_screen_opens_when_the_match_is_decided() {
+        let mut app = App::new(WindowAttributes::default());
+        assert_eq!(app.victory, None, "no match has ended");
+        let level = cl_level::Level::parse(crate::victory::SCRIPTED_LEVEL).unwrap();
+        let mut session = cl_session::Session::start(level).unwrap();
+        // An ordinary turn leaves the screen closed.
+        let events = session.apply(cl_rules::Command::EndTurn).unwrap();
+        app.observe(session.state(), &events);
+        assert_eq!(app.victory, None);
+        // The deciding `EndTurn` opens it on the final state.
+        let (won, events) = crate::victory::scripted_victory();
+        app.observe(won.state(), &events);
+        assert_eq!(app.victory, crate::victory::victory_info(won.state()));
+        assert!(app.victory.is_some());
+        // Replay is not wired yet and keeps the screen; a new match leaves it.
+        app.apply_victory_action(VictoryAction::Replay);
+        assert!(app.victory.is_some());
+        app.apply_victory_action(VictoryAction::NewMatch);
+        assert_eq!(app.victory, None);
+        app.show_scripted_victory();
+        assert_eq!(app.victory, crate::victory::victory_info(won.state()));
     }
 
     #[test]

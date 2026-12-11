@@ -24,6 +24,8 @@ no desktop binary. Local runs use the web build.
 | Tap picking and the hover ring | prototype section 6 through `cl_scenery::pick`; `setRing` as `Planet::set_hover`, a teal line strip around the hovered tile | ported |
 | `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion | ported |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
+| `App::observe(&state, &events)` | Takes a command's events; the one that decides the match (R-VIC-01/02) opens the victory screen. `App::show_scripted_victory` does it for the web build's `?victory` | new |
+| `victory` | `victory_info(&GameState)`, the screen's pure view model (every `Stats` field destructured, so a new one fails to compile until shown); `decides(&events)`; `scripted_victory()`, a real R-VIC-01 win on `SCRIPTED_LEVEL`; `asks_for_scripted_victory(query)` | new |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
 
@@ -99,7 +101,10 @@ them near one coast so that a village's bare earth, a moved coastline and a re-c
 tested through `Dirty::between` and `World::update` against `World::build` (claim, cover, sinking
 and raising, the clears, capitals left alone, sea refused), and picking by a ray onto every tile.
 Tap detection, the order of taps against HUD input, the prewarm order and the reroll seeds are unit
-tested in the app. The GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
+tested in the app. The victory view model is tested with a distinct value per `Stats` field and
+faction, with factions missing from or added by the statistics, on a scripted R-VIC-01 win through
+`cl-session` and an R-VIC-02 win through `cl-rules`; the app opens the screen on the deciding
+events only, and `NEW MATCH` closes it. The GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
 Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI;
 behaviour is reviewed on the web preview and, from M1, by the screenshot regression test.
 
