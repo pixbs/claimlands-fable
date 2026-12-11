@@ -106,7 +106,8 @@ pub struct Replay {
 impl Replay {
     /// Loads a recording, positioned at its start and paused. Replays it once to the end on the
     /// way, so a recording that does not replay is refused here, with the first bad command, and
-    /// never half-way through viewing.
+    /// never half-way through viewing. A recording over [`crate::MAX_COMMANDS`] is refused before
+    /// any replaying, as [`Recording::parse`] refuses its text.
     pub fn load(recording: Recording) -> Result<Replay, SessionError> {
         let level = Level::parse(&recording.level)?;
         let mut session = Session::start(level)?;
@@ -536,6 +537,29 @@ mod tests {
             commands: Vec::new(),
         };
         assert!(matches!(Replay::load(rec), Err(SessionError::Level(_))));
+    }
+
+    #[test]
+    fn r_stat_02_load_refuses_more_than_max_commands_before_replaying() {
+        let mut rec = match_recording();
+        let len = crate::MAX_COMMANDS + 1;
+        // Illegal from the first command on: the length is checked before any is applied.
+        rec.commands = vec![(Faction::Yellow, Command::EndTurn); len];
+        match Replay::load(rec.clone()) {
+            Err(e @ SessionError::TooLong { .. }) => {
+                assert_eq!(e, SessionError::TooLong { len });
+                assert_eq!(
+                    e.to_string(),
+                    format!("replay: the recording holds {len} commands, at most 200000")
+                );
+            }
+            Err(e) => panic!("wrong error: {e}"),
+            Ok(_) => panic!("accepted an over-long recording"),
+        }
+        assert_eq!(
+            Session::replay(&rec).err(),
+            Some(SessionError::TooLong { len })
+        );
     }
 
     #[test]

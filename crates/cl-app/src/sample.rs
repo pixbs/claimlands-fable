@@ -2,21 +2,23 @@
 //! with, so a recording is at hand before the game can produce one of its own.
 //!
 //! The AI tiers are still passive (`cl-ai` ends every turn), so both sides follow a script instead:
-//! each turn a faction tries a field, then a town, on the first of its tiles that takes one. The
-//! rules decide what goes through, so the match stays legal as they change.
+//! each turn a faction tries a field, then a town, on the first of its tiles that takes one,
+//! recruits a pawn on the first tile that takes it, and walks its first unit that can move as far
+//! as it may, claiming a tile, so autoplay shows units on the move. The rules decide what goes
+//! through, so the match stays legal as they change.
 
 use cl_hexsphere::HexSphere;
 use cl_level::Level;
 use cl_model::{Faction, TileId};
-use cl_rules::Command;
+use cl_rules::{Command, reachable};
 use cl_session::{Recording, Session};
 
 /// Hex-sphere frequency of the opening planet.
 pub const FREQUENCY: u8 = 8;
 /// World seed of the opening planet: the prototype's default for its frequency, `n * 7919`.
 pub const SEED: u32 = FREQUENCY as u32 * 7919;
-/// Full rounds the sample plays: the starting treasuries pay for builds over about five, and one
-/// more shows the turns going by with nothing left to spend.
+/// Full rounds the sample plays: every kind of change the script makes shows more than once, and
+/// the walking units cross their territories and back.
 const ROUNDS: u32 = 6;
 /// Builds one faction makes per turn at most, so the changes arrive one at a time.
 const BUILDS_PER_TURN: usize = 2;
@@ -64,6 +66,18 @@ fn owned(session: &Session, faction: Faction) -> Vec<TileId> {
         .collect()
 }
 
+/// The first unit of `faction`, in tile order, that can move, with its farthest destination (the
+/// lowest id among the farthest).
+fn farthest_move(session: &Session, faction: Faction) -> Option<(TileId, TileId)> {
+    let state = session.state();
+    owned(session, faction).into_iter().find_map(|from| {
+        let (to, _) = reachable(state, session.board(), from)
+            .into_iter()
+            .max_by_key(|&(t, steps)| (steps, std::cmp::Reverse(t)))?;
+        Some((from, to))
+    })
+}
+
 /// The sample match, played to the end of its last round.
 pub fn recording() -> Recording {
     let sphere = HexSphere::build(FREQUENCY);
@@ -83,6 +97,16 @@ pub fn recording() -> Recording {
                 {
                     built += 1;
                 }
+            }
+            for at in owned(&session, faction) {
+                if session.apply(Command::RecruitPawn { at }).is_ok() {
+                    break;
+                }
+            }
+            if let Some((from, to)) = farthest_move(&session, faction) {
+                session
+                    .apply(Command::MoveUnit { from, to })
+                    .expect("a listed destination is legal");
             }
             session
                 .apply(Command::EndTurn)
@@ -111,11 +135,20 @@ mod tests {
             2 * ROUNDS as usize
         );
         for f in [Faction::Red, Faction::Yellow] {
+            let did = |pred: &dyn Fn(Command) -> bool| {
+                rec.commands.iter().any(|&(g, c)| g == f && pred(c))
+            };
             assert!(
-                rec.commands
-                    .iter()
-                    .any(|&(g, c)| g == f && c != Command::EndTurn),
+                did(&|c| matches!(c, Command::BuildField { .. } | Command::BuildTown { .. })),
                 "{f:?} built nothing in {rec}"
+            );
+            assert!(
+                did(&|c| matches!(c, Command::RecruitPawn { .. })),
+                "{f:?} recruited nothing in {rec}"
+            );
+            assert!(
+                did(&|c| matches!(c, Command::MoveUnit { .. })),
+                "{f:?} moved nothing in {rec}"
             );
         }
         assert_eq!(replay.position(), 0);

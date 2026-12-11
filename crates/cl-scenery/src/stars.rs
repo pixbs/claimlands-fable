@@ -179,6 +179,23 @@ impl StarPlaces {
     /// # Panics
     /// When `mount` is not a finite non-zero quaternion.
     pub fn pose(&self, mount: [f64; 4], seconds: f64, mesh: &mut MeshData) {
+        self.pose_with(mount, seconds, mesh, |_| Some([0.0; 3]));
+    }
+
+    /// [`StarPlaces::pose`], each star moved by `shift` of its tile, in world units, or left out
+    /// where `shift` gives `None`: a star rides with its unit while an animation carries the unit
+    /// from where it was to the tile the star belongs to, and is not shown while that unit is not.
+    /// Leaving stars out changes the vertex count; moving them does not.
+    ///
+    /// # Panics
+    /// When `mount` is not a finite non-zero quaternion.
+    pub fn pose_with(
+        &self,
+        mount: [f64; 4],
+        seconds: f64,
+        mesh: &mut MeshData,
+        shift: impl Fn(TileId) -> Option<V3>,
+    ) {
         let spin = star_spin(seconds);
         // The whole turn, mount after spin, as the images of the star's three axes.
         let basis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -194,6 +211,8 @@ impl StarPlaces {
         mesh.colors.clear();
         mesh.face_tile.clear();
         for &(id, centre) in &self.centres {
+            let Some(by) = shift(id) else { continue };
+            let centre = add(centre, by);
             for t in &self.model {
                 let n = turn(t.n);
                 for p in t.p {
@@ -365,6 +384,48 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    #[test]
+    fn pose_with_moves_or_leaves_out_single_stars_and_no_shift_is_pose() {
+        let (sphere, mut snapshot) = land(3);
+        let (a, b) = (TileId(4), TileId(30));
+        snapshot.tile_mut(a).unit = unit(UnitKind::Pawn, true);
+        snapshot.tile_mut(b).unit = unit(UnitKind::Knight, true);
+        let frames = compute_tile_frames(&sphere, &snapshot.levels());
+        let places = StarPlaces::place(&snapshot, &frames, &UnitLook::default(), None);
+        let mount = [0.1, -0.3, 0.2, 0.9];
+        let mut plain = MeshData::default();
+        places.pose(mount, 2.5, &mut plain);
+        let mut same = MeshData::default();
+        places.pose_with(mount, 2.5, &mut same, |_| Some([0.0; 3]));
+        assert_eq!(same, plain);
+
+        let by = [0.25, -0.5, 1.0];
+        let mut moved = MeshData::default();
+        places.pose_with(mount, 2.5, &mut moved, |t| {
+            Some(if t == a { by } else { [0.0; 3] })
+        });
+        assert_eq!(moved.vertex_count(), plain.vertex_count());
+        for (p, q) in star_points(&moved, a.index())
+            .iter()
+            .zip(star_points(&plain, a.index()))
+        {
+            assert!(len(sub(*p, add(q, by))) < 1e-5, "{p:?} vs {q:?}");
+        }
+        assert_eq!(
+            star_points(&moved, b.index()),
+            star_points(&plain, b.index())
+        );
+
+        let mut hidden = MeshData::default();
+        places.pose_with(mount, 2.5, &mut hidden, |t| (t != a).then_some([0.0; 3]));
+        assert!(star_points(&hidden, a.index()).is_empty());
+        assert_eq!(
+            star_points(&hidden, b.index()),
+            star_points(&plain, b.index())
+        );
+        assert_eq!(hidden.vertex_count() * 2, plain.vertex_count());
     }
 
     #[test]

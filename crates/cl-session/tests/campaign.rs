@@ -59,13 +59,14 @@ fn every_campaign_level_loads_and_starts() {
     }
 }
 
-/// Rounds of tier-1 play per campaign level in `every_campaign_level_plays_tier_1_rounds`: long
+/// Rounds of play per campaign level in `every_campaign_level_plays_rounds_of_its_ai`: long
 /// enough for captures on the largest planets, short enough for a debug build.
 const CAMPAIGN_ROUNDS: u32 = 12;
 
 #[test]
-fn every_campaign_level_plays_tier_1_rounds() {
-    // Red plays as a tier-1 policy too. On the real campaign planets every command is accepted,
+fn every_campaign_level_plays_rounds_of_its_ai() {
+    // The AI factions play the level's profiles (tier 1 on the first levels, tier 2 from Salt
+    // Marsh on); Red plays as a tier-1 policy. On the real campaign planets every command is accepted,
     // every AI turn ends within the cap, and the match replays.
     for c in Level::campaign() {
         let name = &c.title;

@@ -11,7 +11,7 @@ use cl_model::{Board, Cover, Faction, TileId};
 
 use crate::capital::{can_host, capture_capital, relocate};
 use crate::command::Event;
-use crate::state::{GameState, Territory, Treasury, territories, territory_of};
+use crate::state::{GameState, Territory, Treasury, component, territory_of};
 
 /// Where the treasury shared among the parts of a split territory comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,9 +68,11 @@ pub(crate) fn split(
     heir: Heir,
 ) -> Vec<Event> {
     let around = board.neighbors(at);
-    let mut parts: Vec<Territory> = territories(state, board)
-        .into_iter()
-        .filter(|t| t.owner == owner && around.iter().any(|n| t.tiles.binary_search(n).is_ok()))
+    let mut seen = vec![false; state.tiles.len()];
+    let mut parts: Vec<Territory> = around
+        .iter()
+        .filter(|&&n| state.tile(n).owner == Some(owner))
+        .filter_map(|&n| component(state, board, n, &mut seen))
         .collect();
     // Territories are never empty, so `tiles[0]` is the part's lowest id.
     parts.sort_by(|a, b| {
@@ -351,7 +353,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{Command, Settings, Unit, apply};
+    use crate::{Command, Settings, Unit, apply, territories};
 
     /// `labels[0] – labels[1] – … – labels[n-1]`: a line whose tile ids run in any order.
     fn chain(labels: &[u32]) -> GraphBoard {
@@ -1086,6 +1088,18 @@ mod tests {
                     }
                 }
             }
+        }
+
+        /// `territory_of` floods only the tile's own territory and finds exactly the one
+        /// `territories` lists for it; unowned tiles and ids beyond the board have none.
+        #[test]
+        fn territory_of_finds_the_listed_territory_of_every_tile((state, board) in arb_world()) {
+            let all = territories(&state, &board);
+            for id in state.ids() {
+                let listed = all.iter().find(|t| t.tiles.binary_search(&id).is_ok()).cloned();
+                prop_assert_eq!(territory_of(&state, &board, id), listed, "{:?}", id);
+            }
+            prop_assert_eq!(territory_of(&state, &board, TileId(state.tiles.len() as u32)), None);
         }
 
         /// R-CAP-03 conservation on its own: on a random valid world, any tile handed to the

@@ -17,6 +17,8 @@ the same identifiers.
 | `RuleError` | Why a command was refused; `GameOver` once a winner is set; `NotYetImplemented(rule id)` for rules still on the backlog |
 | `apply` | The only entry point that changes a state |
 | `reachable(&state, board, from)` | Legal `MoveUnit` destinations of the unit on `from` with their step counts (R-UNIT-04..07), takes included; `apply` accepts exactly these |
+| `move_path(board, from, to, own)` | The tiles a move crosses, ends included, on the same search `reachable` measures (R-UNIT-04): one tile per step, every tile between the ends the mover's own; for a view that draws the move tile by tile |
+| `takes_unit(attacker, defender)`, `enters_buildings(kind)` | The capture matrix of R-UNIT-05..07 for a destination alone, range aside: which unit kind takes which, and which kinds enter a foreign town or capital. For the AI's threat estimates |
 | `territories(&state, board)` | Connected same-owner components with their capital, recomputed on demand |
 | `legal_commands(&state, board)` | Every command `apply` accepts from the current faction, in a fixed order (tiles ascending; per tile moves, `Upgrade`, `RecruitPawn`, `BuildField`, `BuildTown`; `EndTurn` last); empty once the match is over. For the AI tiers and the UI |
 | `availability(&state, board)` | `Availability { units, capitals }`: units with a legal move or upgrade (R-UI-01) and capitals whose territory has a legal recruit or build (R-UI-02), derived from `legal_commands` |
@@ -26,7 +28,7 @@ the same identifiers.
 
 ## Invariants
 - `apply` is transactional: on `Err` the state is unchanged (checked by tests that compare before and after).
-- `apply` accepts `MoveUnit { from, to }` exactly when `to` is in `reachable(&state, board, from)` (property test against an exhaustive path search).
+- `apply` accepts `MoveUnit { from, to }` exactly when `to` is in `reachable(&state, board, from)` (property test against an exhaustive path search), and `move_path` gives every listed destination a walk of exactly its step count through the mover's own tiles (same property test).
 - `legal_commands` lists exactly the commands `apply` accepts, each once (property tests on random positions: every listed command is accepted; every accepted command of a random probe, and of the exhaustive command set, is listed). It reuses `apply`'s purchase checks and `reachable`, so it follows new rules without changes of its own.
 - `price` is the gold `apply` takes for an accepted purchase and the `needed` of its `CannotAfford` refusal (property test on random positions and probes).
 - `legal_commands` is linear in tiles per movable unit: one territory pass, constant-time purchase checks per tile, one bounded search per unit; a test bounds size and time on a board as large as the largest sphere.
