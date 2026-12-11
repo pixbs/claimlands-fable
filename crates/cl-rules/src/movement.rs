@@ -814,16 +814,20 @@ mod tests {
             state.tiles = tiles;
             for from in state.ids() {
                 let reach = reachable(&state, &board, from);
-                let mover = state.tile(from).unit.filter(|u| u.owner == state.current && !u.acted);
+                let mover = state
+                    .tile(from)
+                    .unit
+                    .filter(|u| u.owner == state.current && !u.acted);
                 match mover {
                     None => prop_assert!(reach.is_empty(), "{from}: {reach:?}"),
                     Some(u) => {
-                        let oracle: Vec<(TileId, u32)> = brute_force_steps(&state, &board, from, u.owner)
-                            .into_iter()
-                            .enumerate()
-                            .filter_map(|(i, s)| Some((TileId(i as u32), s?)))
-                            .filter(|&(to, _)| may_end_on(&state, u.owner, to))
-                            .collect();
+                        let oracle: Vec<(TileId, u32)> =
+                            brute_force_steps(&state, &board, from, u.owner)
+                                .into_iter()
+                                .enumerate()
+                                .filter_map(|(i, s)| Some((TileId(i as u32), s?)))
+                                .filter(|&(to, _)| may_end_on(&state, u.owner, to))
+                                .collect();
                         prop_assert_eq!(&reach, &oracle, "from {}", from);
                     }
                 }
@@ -838,19 +842,34 @@ mod tests {
                         Ok(events) => {
                             prop_assert!(listed, "{from} → {to} accepted but not listed");
                             let unit = state.tile(from).unit.unwrap();
+                            let before = *state.tile(to);
+                            let foreign = before.owner != Some(unit.owner);
+                            let cleared = before.cover == Cover::Forest
+                                || (foreign && matches!(before.cover, Cover::Field | Cover::Town));
+                            let mut expected = vec![Event::UnitMoved { from, to }];
+                            if foreign {
+                                expected.push(Event::OwnerChanged {
+                                    tile: to,
+                                    from: before.owner,
+                                    to: Some(unit.owner),
+                                });
+                            }
+                            if cleared {
+                                expected.push(Event::CoverChanged {
+                                    tile: to,
+                                    from: before.cover,
+                                    to: Cover::None,
+                                });
+                            }
+                            prop_assert_eq!(&events, &expected, "{} → {}", from, to);
                             let dest = after.tile(to);
                             prop_assert_eq!(after.tile(from).unit, None);
                             prop_assert_eq!(dest.unit, Some(Unit { acted: true, ..unit }));
                             prop_assert_eq!(dest.owner, Some(unit.owner));
-                            prop_assert_ne!(dest.cover, Cover::Forest);
-                            let was_foreign = state.tile(to).owner != Some(unit.owner);
-                            if was_foreign {
-                                prop_assert!(!matches!(dest.cover, Cover::Field | Cover::Town));
-                            } else {
-                                prop_assert!(state.tile(to).cover == Cover::Forest || dest.cover == state.tile(to).cover);
-                            }
-                            prop_assert_eq!(events[0], Event::UnitMoved { from, to });
-                            let changed: Vec<TileId> = after.ids().filter(|&i| after.tile(i) != state.tile(i)).collect();
+                            let cover = if cleared { Cover::None } else { before.cover };
+                            prop_assert_eq!(dest.cover, cover);
+                            let changed: Vec<TileId> =
+                                after.ids().filter(|&i| after.tile(i) != state.tile(i)).collect();
                             prop_assert_eq!(changed, vec![from.min(to), from.max(to)]);
                         }
                     }
