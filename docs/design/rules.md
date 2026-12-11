@@ -78,5 +78,5 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 
 | Id | Rule | Status |
 |---|---|---|
-| R-UI-01 | A unit with a move or upgrade left shows a rotating star. | `can_act` in snapshot done; star mesh open |
-| R-UI-02 | A capital whose territory can afford any action shows the same star. | `can_build` done (cheapest action); star mesh open |
+| R-UI-01 | A unit with a move or upgrade left shows a rotating star. | `can_act` in snapshot done; star mesh done (`cl-scenery::build_stars`); drawing in the app open |
+| R-UI-02 | A capital whose territory can afford any action shows the same star. | `can_build` done (cheapest action); star mesh done (`cl-scenery::build_stars`); drawing in the app open |

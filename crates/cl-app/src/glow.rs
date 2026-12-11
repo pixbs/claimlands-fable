@@ -85,6 +85,12 @@ impl Halo {
         }
     }
 
+    /// Resizes the halo for another world's atmosphere: each size has its own world pixel, so its
+    /// own shell radius. Takes effect at the next [`Halo::set_camera_distance`].
+    pub fn set_air_radius(&mut self, air_radius: f64) {
+        self.air_radius = air_radius;
+    }
+
     /// Places the quad for the camera's distance. No rotation: the halo does not spin with the
     /// planet.
     pub fn set_camera_distance(&mut self, queue: &wgpu::Queue, distance: f32) {
