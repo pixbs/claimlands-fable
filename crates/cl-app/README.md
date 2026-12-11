@@ -26,7 +26,7 @@ no desktop binary. Local runs use the web build.
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
-| `Follow`, `App::watch`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
+| `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -79,7 +79,8 @@ no desktop binary. Local runs use the web build.
   on the planet interrupts it, and its last frame lands exactly on the last stop. Its total time
   per faction's turn is bounded by `TURN_BUDGET_MS`. It plans on the board of the planet on screen.
   Who drives `App::watch` is the session loop (#33, #35); until then nothing calls it and the
-  planet behaves as before.
+  planet behaves as before. That loop can hold the human's next turn while `App::following` is
+  true, so a turn that ends mid-glide does not hand the planet over mid-glide.
 - A frame is two passes into one target: the backdrop clears the colour and writes no depth, then
   the depth clear starts the planet, so nothing behind the planet can ever occlude it.
 - The halo belongs to the planet's pass rather than to the backdrop's: the trackball never reaches

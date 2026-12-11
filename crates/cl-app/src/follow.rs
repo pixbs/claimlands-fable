@@ -304,6 +304,13 @@ impl Follow {
     pub fn watch(&mut self, events: &[Event], sphere: &HexSphere, by_human: bool, current: Quat) {
         if by_human {
             self.interrupt();
+            // The human's `EndTurn` still starts the next faction's turn, with a budget of its own.
+            if events
+                .iter()
+                .any(|e| matches!(e, Event::TurnStarted { .. }))
+            {
+                self.spent = 0.0;
+            }
             return;
         }
         // `TurnStarted` ends each segment, so one segment is (at most) one faction's turn.
@@ -598,6 +605,33 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        #[test]
+        fn r_turn_04_aim_lands_any_point_from_any_orientation(
+            ax in -1.0f64..1.0, ay in -1.0f64..1.0, az in -1.0f64..1.0,
+            turn in 0.0f64..PI,
+            px in -1.0f64..1.0, py in -1.0f64..1.0,
+            // Down to rounding noise next to the antipode, where the axis is shortest.
+            near in proptest::prop_oneof![-1e-6f64..1e-6, -1.0f64..1.0],
+        ) {
+            let axis_len = hypot(&[ax, ay, az]);
+            proptest::prop_assume!(axis_len > 1e-3);
+            let start = Rot::from_axis_angle(mul([ax, ay, az], 1.0 / axis_len), turn);
+            // A point that `start` carries to (near, px·near, -1)-ish: behind the planet when
+            // `near` is tiny.
+            let world_p = [near * px, near * py, -1.0 + near.abs()];
+            let l = len(world_p);
+            let world_p = mul(world_p, 1.0 / l);
+            let inv = Rot { w: start.w, v: mul(start.v, -1.0) };
+            let p = inv.apply(world_p);
+            let arc = aim(start, p);
+            proptest::prop_assert!(arc.angle.is_finite() && (0.0..=PI).contains(&arc.angle));
+            proptest::prop_assert!((len(arc.axis) - 1.0).abs() < 1e-9);
+            let landed = arc.at(1.0).after(start).normalize().apply(p);
+            proptest::prop_assert!(angle_between(landed, SUB_CAMERA) < 1e-7, "{:?}", landed);
+        }
+    }
+
     #[test]
     fn r_turn_04_the_glide_is_a_slerp_on_one_great_circle() {
         let s = sphere();
@@ -794,6 +828,21 @@ mod tests {
         let leg = *f.legs.back().unwrap();
         assert_eq!(leg.begin, end);
         assert_eq!(leg.pause, PAUSE_MS);
+    }
+
+    #[test]
+    fn r_turn_04_a_turn_started_by_the_human_resets_the_budget() {
+        let s = sphere();
+        let mut f = Follow::new(false);
+        let busy: Vec<Event> = (0..40).map(|i| moved((i * 37) % 162)).collect();
+        f.watch(&busy, &s, false, Quat::IDENTITY);
+        f.interrupt();
+        // The human ends a turn: the next faction's turn starts with all of its budget.
+        f.watch(&[turn_started()], &s, true, Quat::IDENTITY);
+        f.watch(&[moved(5), moved(120)], &s, false, Quat::IDENTITY);
+        let frames = play(&mut f, 0.0);
+        let last = frames.last().unwrap().0;
+        assert!(last >= 2.0 * PAUSE_MS, "full-speed stops, got {last} ms");
     }
 
     #[test]

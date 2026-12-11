@@ -237,6 +237,12 @@ impl App {
         );
     }
 
+    /// Whether the camera is still following moves handed to [`App::watch`]. The session loop can
+    /// hold the human's next turn until this is false, so a turn never starts mid-glide.
+    pub fn following(&self) -> bool {
+        self.follow.busy()
+    }
+
     fn hud_info(&self, gpu: &Gpu) -> HudInfo {
         let planet = self.planets.get(&self.active);
         let world = planet.map(Planet::world);
@@ -299,6 +305,8 @@ impl App {
     fn pointer_pressed(&mut self, id: u64, at: (f32, f32)) {
         self.input.press(id, at, self.camera.distance());
         self.trackball.hold();
+        // Here as well as at the frame: a tap can be pressed and released between two frames.
+        self.follow.interrupt();
     }
 
     /// One pointer moved. Two pointers down is a pinch; one is a drag.
@@ -867,6 +875,36 @@ impl ApplicationHandler for App {
 #[allow(clippy::pedantic)]
 mod tests {
     use super::*;
+
+    fn moved(to: u32) -> Event {
+        Event::UnitMoved {
+            from: TileId(0),
+            to: TileId(to),
+        }
+    }
+
+    #[test]
+    fn r_turn_04_watch_before_any_planet_drops_the_moves() {
+        let mut app = App::new(WindowAttributes::default());
+        app.watch(&[moved(3)], false);
+        assert!(!app.following());
+    }
+
+    #[test]
+    fn r_turn_04_a_press_stops_the_follow_even_with_no_frame_before_the_release() {
+        let mut app = App::new(WindowAttributes::default());
+        let sphere = cl_hexsphere::HexSphere::build(4);
+        app.follow
+            .watch(&[moved(40)], &sphere, false, app.trackball.orientation);
+        assert!(app.following());
+        let before = app.trackball.orientation;
+        // A tap: pressed and released between two frames.
+        app.pointer_pressed(MOUSE, (10.0, 10.0));
+        app.input.release(MOUSE);
+        assert!(!app.following());
+        assert_eq!(app.follow.step(0.0), None);
+        assert_eq!(app.trackball.orientation, before);
+    }
 
     #[test]
     fn a_resize_during_gpu_start_up_is_not_lost() {
