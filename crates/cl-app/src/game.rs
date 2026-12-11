@@ -81,6 +81,9 @@ pub enum Refusal {
     NotYourTurn,
     /// The camera is still following an opponent's moves; the human's turn starts when it stops.
     Busy,
+    /// No match is running. Only the app returns this (and [`Refusal::Busy`]); a [`Game`] always
+    /// is one.
+    NoMatch,
     /// [`Order::Act`] with no tile (or, for an upgrade, no unit of the mover's) selected.
     NothingSelected,
     /// The command is not among this turn's legal commands.

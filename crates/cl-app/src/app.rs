@@ -597,7 +597,7 @@ impl App {
             return Err(Refusal::Busy);
         }
         let Some(m) = self.game.as_mut() else {
-            return Err(Refusal::NotYourTurn);
+            return Err(Refusal::NoMatch);
         };
         let events = m.game.dispatch(order)?;
         self.played(gpu, &events, true);
