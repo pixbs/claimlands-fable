@@ -20,7 +20,7 @@ territory outline and the space pass.
 | `build_houses(&sphere, &frames, &snapshot, px, seed)` -> `Option<Houses>` (every house and wing in one mesh, plus zone, tile, house and wing counts) | `buildHouses` | ported |
 | `build_border`, `hover_ring` | `rebuildBorder`, `setRing` | issue M1 |
 | `build_space(w, h)` -> `Space` (vignette, star quads, `Star` list), `step_stars(&mut colors, &list, t)` | `buildSpace`, `stepStars` | ported |
-| `pick(ray, …)` | raycast to tile via `faceTile` / `wallTile` | issue M1 |
+| `pick(&Ray, &terrain)` -> `Option<TileId>`, `Ray::new(origin, direction)` (planet space) | `pickTile`: `Raycaster.intersectObjects([mesh, walls])`, then `faceTile` / `wallTile` | ported |
 | `Shell` | radius plus mesh, for shells whose radius the app needs | ported |
 
 ## Invariants
@@ -51,6 +51,10 @@ territory outline and the space pass.
   the camera closes in. Its window (6.0 down to 5.0) sits almost at full zoom-out on purpose — the
   camera opens at 3.3, so the hole is already open on the first frame. A deck with the hole left
   shut reads as a solid blanket, which is what the prototype shows only at the top of the range.
+- Picking answers what three r128's raycaster answers: `f32` positions widened to `f64`,
+  front faces only (both materials are `FrontSide`), nearest hit by distance, and on a tie the
+  ground before the walls and the earlier triangle before the later. A cliff resolves to the tile
+  on top. The bounding-sphere test only saves work.
 - The backdrop is the one builder in clip space rather than world space, and the one whose input is
   the render target rather than the world: its stars are quads snapped to the render-pixel lattice,
   so a new target size means a new star field. The prototype's plane is indexed and `MeshData` is
@@ -69,6 +73,13 @@ the scale to the bit, the draw order, the tint, `alphaTest`, the sides and the r
 compared float for float at both fixture sizes — vignette, star quads, the whole `Star` list, and the
 star colours after two flicker steps. The polygon kit and the zone machinery carry unit tests on
 hand-made shapes, where the expected answer can be read off by hand.
+`tests/pick.rs` picks on the three fixture worlds, whose geometry it first pins to the prototype's
+hashes: a ray down through every tile centre returns that tile, a ray square onto every cliff
+triangle returns the tile above it, and 4000 camera rays per world agree with an independent
+plane-then-inside intersection. It also holds a pick at n = 12 with a coast on half the edges under
+1 ms. The harness stubs three's `Raycaster`, so there is no pick fixture; parity rests on the
+pinned geometry and on `pick.rs` following `Ray.intersectTriangle` and `Mesh.raycast` step for
+step, with the culling, tie and degenerate cases unit-tested.
 
 ## Non-goals
 GPU resources, materials and shaders (`cl-render`), gameplay.
