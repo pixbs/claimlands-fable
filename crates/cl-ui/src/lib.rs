@@ -752,7 +752,7 @@ mod tests {
         });
         output.textures_delta.clear();
         output.shapes.iter().find_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == label => {
+            Shape::Text(t) if t.galley.text() == label => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,
