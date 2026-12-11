@@ -49,8 +49,8 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 | R-UNIT-03 | When a territory cannot pay upkeep, units die until it can: knights first, then warriors, then pawns; oldest first within a kind, lower tile id first among units born on the same turn. Each death counts as a loss (R-STAT-01). Example: knight, two warriors and a pawn eat 7 wheat and 1 gold; with 4 wheat the knight and the older warrior die and 3 wheat is paid. | done, decided (order, tie by tile id) |
 | R-UNIT-04 | One move per turn: up to 4 steps through the unit's own territory plus 1 step into any other tile, which becomes owned. A unit cannot end on a tile with another unit. Every tile between start and destination belongs to the unit's faction; units on the way do not block. An own destination is at most 4 steps away, a claimed one at most 5. An upgrade uses the move (R-UNIT-08). `reachable(state, board, from)` lists the legal destinations with their step counts. | done, decided (pass through own units) |
 | R-UNIT-05 | A pawn may enter empty, forest and field tiles only. The restriction applies outside the unit's territory; inside it, any unit may end on any land tile without a unit (towns and the capital included), as a recruit may (R-UNIT-01). | done, decided (own tiles unrestricted) |
-| R-UNIT-06 | A warrior may also enter enemy towns and capitals and take enemy pawns; never a warrior or knight, never a tile with an allied unit. | open |
-| R-UNIT-07 | A knight may take any enemy unit. | open |
+| R-UNIT-06 | A warrior may also enter enemy towns and capitals and take enemy pawns; never a warrior or knight, never a tile with an allied unit. There are no alliances: "allied" means the mover's own faction, and an enemy town is any town outside the mover's territory, owned by another faction or by nobody (as in R-BLD-03). A taken unit dies (`Event::UnitDied { cause: Captured }`, reported before the `UnitMoved` of the taker) and counts for R-STAT-01; the taker then claims the tile as any mover does (R-UNIT-10, R-BLD-03). A unit on a town is taken and the town razed in the same move. | done (capitals: R-CAP-01 open), decided (allies, event order) |
+| R-UNIT-07 | A knight may take any enemy unit, and may enter whatever a warrior may. | done, decided (knight includes warrior) |
 | R-UNIT-08 | Upgrade pawn → warrior: 1 gold + 1 per warrior or knight in the territory; needs and consumes the unit's move. | done |
 | R-UNIT-09 | Upgrade warrior → knight: 2 gold + 2 per knight in the territory; needs and consumes the move. | done |
 | R-UNIT-10 | Entering a tile claims it for the unit's owner (R-BLD-03, R-FOR-02, R-CAP-01 apply). | done (R-CAP-01 open) |
@@ -71,7 +71,7 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 |---|---|---|
 | R-VIC-01 | A faction wins when no rival owns a capital. | open |
 | R-VIC-02 | A faction wins when it has owned at least `percent` of the land for `turns` consecutive own turns (level default 60 %, 3 turns). | open, decided (defaults) |
-| R-STAT-01 | Track turns, units killed and lost per faction, all-time gold per faction; the victory screen shows them. | partially done (gold, turns, starvation losses) |
+| R-STAT-01 | Track turns, units killed and lost per faction, all-time gold per faction; the victory screen shows them. A taken unit counts once as killed for the taker's faction and once as lost for its own. | partially done (gold, turns, captures, starvation losses) |
 | R-STAT-02 | A match is a level string plus its command log; replaying it reproduces the final state without AI. | done |
 
 ## Availability indicators
