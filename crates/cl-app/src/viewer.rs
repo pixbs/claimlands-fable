@@ -12,11 +12,32 @@ use cl_ui::{ReplayAction, ReplayInfo, ReplayPanel};
 /// Microseconds in a millisecond, for handing the frame clock to [`Replay::tick`].
 const MICROS_PER_MS: f64 = 1000.0;
 
-/// Largest clipboard text PASTE takes, in bytes: about three times a recording of
-/// [`cl_session::MAX_COMMANDS`] long moves on the largest planet, room for what a clipboard adds.
-/// Anything bigger is not a recording, and putting it in the text box would stall every frame
-/// that lays the box out.
-pub const MAX_PASTE_BYTES: usize = 1 << 20;
+/// A line end as a clipboard may hand it back, the longer of `\n` and `\r\n`.
+const LINE_END_BYTES: usize = "\r\n".len();
+
+/// Bytes the canonical level line of a recording can add to the level string it was started
+/// from, which the menu holds to [`cl_ui::menu::MAX_LEVEL_CHARS`]: the scalar fields the string
+/// left to their defaults, written out (`;seed=1;players=2;human=R;land=42;forest=10` and the
+/// victory rule, 65 bytes from `CL1;n=2`), and the omitted hostility and intelligence of each AI
+/// player (`h50,i1` after an empty `ai=Y:`, 6 bytes for each of at most three, as one faction is
+/// human). The most a string can gain is 73 bytes (`CL1;n=2;players=4;ai=Y:;ai=G:;ai=B:`);
+/// rounded up to leave room.
+const CANONICAL_LEVEL_GROWTH: usize = 256;
+
+/// Largest clipboard text PASTE takes, in bytes, derived from the recording cap so the two cannot
+/// disagree (#140): every recording the game writes fits, even with each line end turned into
+/// `\r\n`. That is the tag line, the longest level line (the menu's longest level string grown
+/// to its canonical form), and [`cl_session::MAX_COMMANDS`] command lines of
+/// [`cl_session::MAX_COMMAND_LINE_BYTES`] each:
+/// `(4 + 2) + (65 536 + 256 + 2) + 200 000 × 30 = 6 065 800` bytes, about 5.8 MiB. Anything
+/// bigger is not a recording, and putting it in the text box would stall every frame that lays the
+/// box out.
+pub const MAX_PASTE_BYTES: usize = cl_session::RECORDING_TAG.len()
+    + LINE_END_BYTES
+    + cl_ui::menu::MAX_LEVEL_CHARS
+    + CANONICAL_LEVEL_GROWTH
+    + LINE_END_BYTES
+    + cl_session::MAX_COMMANDS * cl_session::MAX_COMMAND_LINE_BYTES;
 
 /// Where the clipboard answers: the text a read found, or why a read or a write failed, as a
 /// message for the player. On the web both finish after the frame that asked, so the answer waits
@@ -190,7 +211,9 @@ impl Viewer {
 #[cfg(test)]
 #[allow(clippy::pedantic)]
 mod tests {
-    use cl_model::Faction;
+    use cl_model::{Faction, TileId};
+    use cl_rules::Command;
+    use cl_session::{RecordingError, RecordingErrorKind};
     use proptest::prelude::*;
 
     use super::*;
@@ -293,13 +316,98 @@ mod tests {
         assert_eq!(p.message.as_deref(), Some("no clipboard"), "read once");
         // A clipboard too big to be a recording is refused before it reaches the box.
         let huge = format!("{}{}", p.text, " ".repeat(MAX_PASTE_BYTES));
+        let huge_kib = huge.len() / 1024;
         *other.clipboard_slot().borrow_mut() = Some(Ok(huge));
         p.text = "kept".into();
         other.poll_clipboard(&mut p);
         assert_eq!(p.text, "kept");
         assert_eq!(
             p.message.as_deref(),
-            Some("the clipboard holds 1024 KiB; a recording is at most 1024 KiB")
+            Some(
+                format!(
+                    "the clipboard holds {} KiB; a recording is at most {} KiB",
+                    huge_kib,
+                    MAX_PASTE_BYTES / 1024
+                )
+                .as_str()
+            )
+        );
+    }
+
+    /// The longest level string the menu takes, written so its canonical form grows the most: the
+    /// AI profiles and most scalar fields left to their defaults, padded with the name.
+    fn longest_level() -> String {
+        let head = "CL1;n=12;players=4;ai=Y:;ai=G:;ai=B:;name=";
+        let text = format!(
+            "{head}{}",
+            "a".repeat(cl_ui::menu::MAX_LEVEL_CHARS - head.len())
+        );
+        assert_eq!(text.chars().count(), cl_ui::menu::MAX_LEVEL_CHARS);
+        cl_level::Level::parse(&text).unwrap().to_string()
+    }
+
+    #[test]
+    fn r_stat_02_the_canonical_level_grows_at_most_canonical_level_growth() {
+        for typed in [
+            "CL1;n=2",
+            "CL1;n=2;players=4;ai=Y:;ai=G:;ai=B:",
+        ] {
+            let level = cl_level::Level::parse(typed).unwrap();
+            let grown = level.to_string().len() - typed.len();
+            assert!(grown <= CANONICAL_LEVEL_GROWTH, "{typed}: {grown}");
+        }
+        let most = "CL1;n=2;players=4;ai=Y:;ai=G:;ai=B:";
+        assert_eq!(
+            cl_level::Level::parse(most).unwrap().to_string().len() - most.len(),
+            73
+        );
+        let level = longest_level();
+        assert!(level.len() > cl_ui::menu::MAX_LEVEL_CHARS);
+        assert!(level.len() <= cl_ui::menu::MAX_LEVEL_CHARS + CANONICAL_LEVEL_GROWTH);
+    }
+
+    #[test]
+    fn r_stat_02_a_recording_at_the_cap_fits_the_paste_limit() {
+        let longest = command_line(
+            Faction::Blue,
+            &Command::MoveUnit {
+                from: TileId(u32::MAX),
+                to: TileId(u32::MAX),
+            },
+        );
+        assert_eq!(longest.len() + 2, cl_session::MAX_COMMAND_LINE_BYTES);
+        // The longest recording: longest level, MAX_COMMANDS of the longest command line, and
+        // every line end turned into `\r\n` on the way through a clipboard.
+        let full = format!(
+            "{}\r\n{}\r\n{}",
+            cl_session::RECORDING_TAG,
+            longest_level(),
+            format!("{longest}\r\n").repeat(cl_session::MAX_COMMANDS)
+        );
+        assert!(full.len() <= MAX_PASTE_BYTES, "{} bytes", full.len());
+        assert_eq!(
+            Recording::parse(&full).unwrap().commands.len(),
+            cl_session::MAX_COMMANDS
+        );
+        // PASTE takes it: past the size check it is parsed and replayed, and the first command
+        // (Blue's, on Red's turn) is what refuses it.
+        let mut v = Viewer::default();
+        let mut p = ReplayPanel::default();
+        *v.clipboard_slot().borrow_mut() = Some(Ok(full.clone()));
+        v.poll_clipboard(&mut p);
+        let message = p.message.unwrap();
+        assert!(
+            message.starts_with("replay: command 0 is Blue's"),
+            "{message}"
+        );
+        // One command more is refused by the parser, on the line past the cap.
+        let over = format!("{full}{longest}\r\n");
+        assert_eq!(
+            Recording::parse(&over),
+            Err(RecordingError {
+                line: cl_session::MAX_COMMANDS + 3,
+                kind: RecordingErrorKind::TooLong,
+            })
         );
     }
 

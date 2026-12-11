@@ -73,7 +73,9 @@ no desktop binary. Local runs use the web build.
   live world is not touched. Closing the viewer (or the debug panels it rides with) pauses autoplay
   and puts back every world the replay drew on and the size that was on show; opening it again
   shows the replay where it was left.
-- PASTE refuses a clipboard over `MAX_PASTE_BYTES` before it reaches the text box.
+- PASTE refuses a clipboard over `MAX_PASTE_BYTES` before it reaches the text box. The limit is
+  derived from `cl_session::MAX_COMMANDS` (#140): every recording the game writes fits, even with
+  `\r\n` line ends (tested at exactly the cap with the longest command lines).
 - The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the clocks step and
   a flick decays with time.
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's

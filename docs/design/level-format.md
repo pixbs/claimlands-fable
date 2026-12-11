@@ -110,8 +110,25 @@ between words. Reading accepts what clipboards do to text: `\r\n` line ends, bla
 extra whitespace around lines and between words. `CLR1` versions the command lines on their own;
 the level line keeps its own `CL1`.
 
-A recording holds at most 20 000 commands (`MAX_COMMANDS`), far above a real match, so a paste
-of noise cannot make the viewer replay and keep millions of commands.
+A recording holds at most 200 000 commands (`cl_session::MAX_COMMANDS`). Status: decided (#140,
+option 1). The one cap holds on every path that reads a recording back: the replay viewer's paste,
+the autosave when CONTINUE resumes it, `Session::replay` and `Replay::load`. Measured with the
+tier-1 opponent, a 200-round match on the four-faction campaign maps holds 11 895 to 13 362
+commands (166 to 189 KB, about 14 bytes a command), so the cap sits near round 3 000 of such a
+match: only a pathological match reaches it. A recording at the cap is about 2.8 MB, under the
+web's 5 MB `localStorage` quota, and replays natively in under a second (about 0.7 s;
+`crates/cl-session/tests/recording_cap.rs`). It still keeps a paste of noise from making the
+viewer replay and keep millions of commands.
+
+The replay viewer's paste limit (`cl_app::viewer::MAX_PASTE_BYTES`, about 5.8 MiB) is derived
+from the same bound, so the two cannot disagree: the tag line, the longest level line (the menu's
+65 536-character limit plus what the canonical form adds), and `MAX_COMMANDS` lines of the longest
+command, `R move 4294967295 4294967295`, each with a `\r\n` line end.
+
+Rejected alternatives: a second, higher cap for the autosave only (`Recording::parse_with_limit`)
+would let the game save a recording a person cannot paste back; a round limit that ends the match
+would change the rules of the game to fix a storage detail. Past the cap the autosave still
+writes the recording and warns once that the match will not resume.
 
 Parsing checks the syntax and that the level line parses; an error names the line (counting blank
 lines, as an editor does) and the problem, quoting at most 24 characters of the offending text.

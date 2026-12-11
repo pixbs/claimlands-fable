@@ -19,16 +19,18 @@ at a chosen speed, and written to or read from text for the clipboard.
 | `Session::recording()` / `Session::replay(&Recording)` | Save and reproduce a match |
 | `PlayerKind` | `Human` or `Ai(Profile)` per faction |
 | `Recording` `Display` / `Recording::parse(&str)` | The `CLR1` text form (`docs/design/level-format.md`), at most `MAX_COMMANDS` commands; `RecordingError` names the line and the problem |
+| `MAX_COMMANDS` / `MAX_COMMAND_LINE_BYTES` | The one recording cap, 200 000 commands, on every path that reads a recording back (see "Recording cap"); the longest command line in bytes, `\r\n` included, so callers can bound the text |
 | `command_line(faction, &command)` | One command as its line of that text, for readouts |
 | `Replay::load(recording)` | Validates by replaying to the end, keeps a turn start at least every `KEYFRAME_GAP` commands, then sits paused at position 0 |
 | `Replay::step_forward` / `step_back` / `seek(n)` | Move one command or to any position in `0..=len()`; stepping pauses autoplay |
 | `Replay::play` / `pause` / `toggle` / `set_speed(Speed)` / `tick(now_us)` | Autoplay, driven by the caller's clock; a gap over `STALL_MICROS` (a hidden tab) counts as that long |
 | `Speed` | Autoplay rate as whole microseconds between commands; `PRESETS` from 0.5 to 8 a second |
-| `SessionError` | `Level`, `OutOfTurn` (a command for a faction whose turn it is not), `Replay` (a refused command) |
+| `SessionError` | `Level`, `TooLong` (more than `MAX_COMMANDS` commands), `OutOfTurn` (a command for a faction whose turn it is not), `Replay` (a refused command) |
 
 ## Invariants
 - `undo()` restores exactly the state before the undone command (tested by comparison).
-- `replay(recording())` reproduces the current state (tested by comparison).
+- `replay(recording())` reproduces the current state (tested by comparison), for matches of up to
+  `MAX_COMMANDS` commands.
 - The log only contains accepted commands.
 - A `Replay` at position `p` holds exactly the state of replaying the first `p` commands, after any
   sequence of steps, seeks and ticks (property test against a fresh replay).
@@ -40,6 +42,17 @@ at a chosen speed, and written to or read from text for the clipboard.
   accumulated float error.
 - `Recording::parse(&r.to_string()) == Ok(r)` for every recording, also with `\r\n` line ends
   (property test); arbitrary or damaged text fails with an error, never a panic.
+
+## Recording cap
+Decided on #140 (option 1): `MAX_COMMANDS` is 200 000, and `Recording::parse`, `Session::replay`
+and `Replay::load` all refuse a recording over it, so a recording the game saved is always one a
+person can paste back. Measured with the tier-1 opponent, a 200-round four-faction match holds
+11 895 to 13 362 commands (166 to 189 KB); the cap is near round 3 000 of such a match. At about
+14 bytes a command a recording at the cap is about 2.8 MB, under the web's 5 MB `localStorage`
+quota, and `tests/recording_cap.rs` (ignored; `cargo test --release -p cl-session --test
+recording_cap -- --ignored --nocapture`) builds a match-shaped one and replays it natively in
+about 0.7 s. Rejected: a separate, higher cap for the autosave (a saved match could then fail to
+paste back), and a round limit in the rules (it would change the game to fix a storage detail).
 
 ## Testing
 Unit tests on tiny levels (`seed=0` plus explicit tiles) for undo, replay and AI turns; every
