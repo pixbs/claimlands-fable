@@ -1385,14 +1385,20 @@ mod tests {
 
     #[test]
     fn r_turn_04_watch_before_any_planet_drops_the_moves() {
-        let mut app = App::new(WindowAttributes::default(), Box::new(MemoryStorage::default()));
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
         app.watch(&[moved(3)], false);
         assert!(!app.following());
     }
 
     #[test]
     fn r_turn_04_a_press_stops_the_follow_even_with_no_frame_before_the_release() {
-        let mut app = App::new(WindowAttributes::default(), Box::new(MemoryStorage::default()));
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
         let sphere = cl_hexsphere::HexSphere::build(4);
         app.follow
             .watch(&[moved(40)], &sphere, false, app.trackball.orientation);
@@ -1443,7 +1449,10 @@ mod tests {
 
     #[test]
     fn a_tap_on_the_planet_behind_a_menu_edits_nothing() {
-        let mut app = App::new(WindowAttributes::default(), Box::new(MemoryStorage::default()));
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
         assert!(
             app.menu.screen().is_menu(),
             "the app opens on the main menu"
@@ -1460,7 +1469,10 @@ mod tests {
 
     #[test]
     fn a_tap_after_hud_input_waits_for_the_hud() {
-        let mut app = App::new(WindowAttributes::default(), Box::new(MemoryStorage::default()));
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
         // Taps reach the planet only with the menus closed.
         app.menu.started();
         app.queue_tap(Some((1.0, 1.0)));
