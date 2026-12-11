@@ -27,6 +27,7 @@ constant of the prototype) and in the crate that ports them; tests compare the t
 | edges (debug) | unlit `#1b2c22`, double-sided | ribbons inset half a world pixel |
 | fields | Lambert, field strip, vertex colour (shade 0.94–1.06) | `RepeatWrapping` u, clamp v |
 | posts, forest, houses | Lambert, vertex colours | flat shading, per-facet jitter |
+| capitals | Lambert, vertex colours | flat shading; banner colour per owner, rewritten in place on capture |
 | clouds ×3 | Lambert, deck tint, Bayer alpha, `alphaTest 0.03`, double-sided, render order k | see-through hole in the fragment shader |
 | atmosphere | unlit `#c3e3f6`, reversed winding | rim only |
 | halo | unlit radial gradient, transparent, no depth write, render order −1, linear filter | quad behind the planet scaled to the atmosphere |
@@ -66,3 +67,16 @@ palette, world-pixel dimensions and placement rules. It excludes the later compa
 fixed castle compositions. These supplemental designs extend the frozen prototype with new game
 objects; they do not revise its scenery or fixtures. Issue #34 owns Rust units/stars, #72 owns
 Rust procedural capital meshes, and #11 remains the exact prototype village port.
+
+### Capital castles (#72, decided)
+
+`cl-scenery::build_capitals` ports the design pack's castle. These choices were left open by the
+pack and are decided here:
+
+| Question | Decision | Why |
+|---|---|---|
+| Seed string | `"<world seed>:<tile id>"`, then `"<world seed>:<tile id>:<k>"` for `k = 1..63` until a plan stands 0.5 WP inside the tile's own outline; if none does, the one crossing it least | The planet's hexagons are irregular (apothem 7.2–9.8 WP at `n = 12`) and twelve tiles are pentagons; the reference only guarantees its regular hex. For world seed 63352 every tile of every frequency `n = 2…12` fits; most take the first string. The reference generator runs unchanged for each string. |
+| Banner colours | Red `#b44e36`, Yellow `#d7b543`, Green `#4c813a`, Blue `#4c92b2` (the reference viewer's choices); an unowned capital flies the blue | The prototype has no faction colours. |
+| Orientation | Plan `x` along the tile's first corner, `y` along the facet normal, `z = x × y`, then the plan's turn | Right-handed, so castles are not mirrored; the reference hex's corners fall on the tile's corners. |
+| Star anchor | On the tile axis, centre `ceil(pole top) + 5` WP above the facet | The pack's rule (2 WP clearance plus the 3-WP radius); the axis keeps the star centred over the castle as the plan turns. |
+| Ground paint | Not drawn by the castle mesh | The pack paints the entrance path into its viewer's ground texture; the game's ground atlas already walks a capital tile bare like a village. |

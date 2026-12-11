@@ -1,6 +1,8 @@
 //! Procedural meshes from a world snapshot: the visible planet as plain `MeshData`.
 #![forbid(unsafe_code)]
 
+mod capitals;
+mod castle;
 mod fields;
 mod forest;
 mod houses;
@@ -10,6 +12,18 @@ mod space;
 mod terrain;
 mod zones;
 
+pub use capitals::{
+    BANNER_TONES, BANNER_UNOWNED, CASTLE_EPS, CASTLE_OPENING, CASTLE_POLE, CASTLE_RECESS,
+    CASTLE_STONE, CapitalRefresh, Capitals, Castle, DOOR_WP, GATE_HEADROOM, MERLON_PITCH,
+    MERLON_WP, PENNANT, POLE_WP, Part, STAR_CLEARANCE_WP, STAR_RADIUS_WP, TILE_FIT_TRIES, Tone,
+    WINDOW_DROP, WINDOW_SILL_MIN, banner_tone, build_capitals, capital_plan, capital_refresh,
+    capital_seed, castle_parts,
+};
+pub use castle::{
+    Block, Building, CASTLE_ATTEMPTS, CASTLE_INSET, CASTLE_R, Family, Flag, GATE_GAP, Gate,
+    PATH_END, PATH_W, Plan, Role, Selection, TOWER_WP, Violation, WALL_WP, WING_CHANCE,
+    castle_hash, generate, inside, overlap, validate,
+};
 pub use fields::{
     FARM_SPAN, FIELD_MIN_PX2, FIELD_SALT, FIELD_TRIM, Fields, PARCEL_MAX, PARCEL_MIN, POST_CHANCE,
     POST_SIDE, POST_STEP, POST_TALL, POST_TOP, POST_W, SLIVER_PX2, THIN_PX, build_fields,

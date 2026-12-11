@@ -4,7 +4,8 @@
 Everything visible on and around the planet as plain `MeshData`, computed from a `WorldSnapshot`,
 the hex sphere and its frames. Each builder is a pure function; the app decides when to rebuild
 which one. Ported from prototype sections 4, 4b, 4c, 4d, the cloud shell, the atmosphere, the
-territory outline and the space pass.
+territory outline and the space pass, plus the capital castle of the approved supplemental design
+(`reference/designs/capital*.js`, #57), which the prototype does not have.
 
 ## Public API
 | Builder | Prototype | Status |
@@ -18,6 +19,8 @@ territory outline and the space pass.
 | `cover_zones`, `zone_frame`, `ZoneFrame::{to2, to3, to2e, to3e}`, `ring_normal` | `coverZones`, `zoneFrame`, `ringNormal` | ported |
 | `poly`: `clip_half`, `clip_to_hull`, `trim_convex`, `dedupe`, `mitre_offset`, `parcel_split`, `poly_area`, `poly_thickness`, `hull_at` | the 2D convex polygon kit | ported |
 | `build_houses(&sphere, &frames, &snapshot, px, seed)` -> `Option<Houses>` (every house and wing in one mesh, plus zone, tile, house and wing counts) | `buildHouses` | ported |
+| `build_capitals(&sphere, &frames, &snapshot, px)` -> `Option<Capitals>` (one mesh, and per castle its tile, plan, seed variant, banner vertex range, base, up and star anchor); `Capitals::retint(&snapshot)`, `Capitals::star_anchors(&snapshot)`, `capital_refresh(&before, &after)` -> `CapitalRefresh` | `capital.js` (design pack) | ported |
+| `generate(seed, Selection)` -> `Option<Plan>`, `validate`, `inside`, `overlap`, `castle_hash`; `castle_parts(&plan)` -> `Vec<Part>`; `capital_plan`, `capital_seed`, `banner_tone` | `capital-layout.js`, the part list of `capital.js` | ported |
 | `build_border`, `hover_ring` | `rebuildBorder`, `setRing` | issue M1 |
 | `build_space(w, h)` -> `Space` (vignette, star quads, `Star` list), `step_stars(&mut colors, &list, t)` | `buildSpace`, `stepStars` | ported |
 | `pick(ray, …)` | raycast to tile via `faceTile` / `wallTile` | issue M1 |
@@ -57,6 +60,23 @@ territory outline and the space pass.
   not, so the vignette's 15 × 15 grid is expanded into the same plain triangle list as everything
   else; the fixture is compared through the plane's index.
 
+- A castle's plan is a function of the world seed, the tile id and the tile's outline, never of the
+  owner, the turn or a clock. An owner change rewrites the banner's vertex colours in place
+  (`Capitals::retint`) and leaves every position untouched; a capital appearing, vanishing or
+  changing level rebuilds the mesh (`capital_refresh` says which).
+- The castle generator is the reference's bit for bit (FNV-1a over UTF-16, Mulberry32, draw order,
+  64 retries, family choice). The game's seed contract sits outside it: a capital tries
+  `"<seed>:<tile>"`, then `"<seed>:<tile>:1"`, … and keeps the first plan whose footprints stand
+  0.5 WP inside its own tile outline, because the planet's hexagons are not the reference's
+  regular hex (the apothem falls to about 7.2 WP next to a pentagon, against 9.8).
+- Castle dimensions are world pixels times the global `px`, like every other cover, and its `x`
+  axis points at the tile's first corner before the plan's 60-degree turn, so the reference
+  hex's corners land on the tile's corners.
+- Every castle face is wound outward and the pennant is emitted once per side, so the castles draw
+  with the back-face-culled Lambert material; the reference's `DoubleSide` is not needed.
+- The availability star (#34) of a capital stands on the tile's axis, its centre
+  `ceil(pole top) + 2 + 3` WP above the facet: two pixels of air over the pole, plus its radius.
+
 ## Testing
 `tests/fixtures.rs` compares each ported builder with `fixtures/scenery/*.json`: vertex counts,
 the exact `sha256` of the little-endian `f32` bytes, and the first 64 floats for readable diffs.
@@ -69,6 +89,15 @@ the scale to the bit, the draw order, the tint, `alphaTest`, the sides and the r
 compared float for float at both fixture sizes — vignette, star quads, the whole `Star` list, and the
 star colours after two flicker steps. The polygon kit and the zone machinery carry unit tests on
 hand-made shapes, where the expected answer can be read off by hand.
+
+`tests/designs.rs` compares the capital port with `fixtures/designs/capital.json`, extracted from
+the design pack by `reference/harness/designs.mjs`: 284 complete plans over every family selection
+and seeds that exercise the UTF-16 hash, family and attempt for 1,000 seeds per selection, and the
+viewer's own list of boxes and pennant for 40 castles, all compared exactly. Unit tests in
+`capitals.rs` place castles on every tile of `n = 4` and `n = 8` worlds and check that each stands on
+its facet, 0.5 WP inside its own outline, below its pole top, with the star clear of it; that retint
+touches only banner vertices; that `capital_refresh` names the right work; and they pin the mesh
+hash of six castles covering every family, a pentagon and fallen-back seed variants.
 
 ## Non-goals
 GPU resources, materials and shaders (`cl-render`), gameplay.

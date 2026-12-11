@@ -15,8 +15,8 @@ use cl_render::{
     MaterialDesc, Mesh, Renderer,
 };
 use cl_scenery::{
-    Fields, Forest, Houses, Terrain, build_atmosphere, build_clouds, build_fields, build_forest,
-    build_houses, build_terrain, hole_at, hole_rest,
+    Capitals, Fields, Forest, Houses, Terrain, build_atmosphere, build_capitals, build_clouds,
+    build_fields, build_forest, build_houses, build_terrain, hole_at, hole_rest,
 };
 
 /// The surf steps one frame every this many milliseconds.
@@ -98,13 +98,16 @@ pub struct Planet {
     pub forest: Option<Forest>,
     /// The villages, where any stand.
     pub houses: Option<Houses>,
+    /// The castles, one per capital.
+    pub capitals: Option<Capitals>,
     ground: Part,
     walls: Part,
     foam: Part,
     air: Part,
     clouds: CloudStack,
     /// Field tops and sides, the fence posts, the crowns, then the villages — the prototype's
-    /// cover order. Empty where the world grew no cover at all.
+    /// cover order — and last the castles, which the prototype does not have. Empty where the
+    /// world grew no cover at all.
     cover: Vec<Part>,
     foam_frame: u32,
     foam_at: f64,
@@ -147,6 +150,7 @@ impl Planet {
         let fields = build_fields(&sphere, &frames, &snapshot, frames.px);
         let forest = build_forest(&sphere, &frames, &snapshot, frames.px, seed);
         let houses = build_houses(&sphere, &frames, &snapshot, frames.px, seed);
+        let capitals = build_capitals(&sphere, &frames, &snapshot, frames.px);
 
         let upload = |t: &Texture| -> GpuTexture { renderer.upload_texture(device, queue, t) };
         let atlas_map = upload(&atlas.texture);
@@ -288,6 +292,21 @@ impl Planet {
             ));
         }
 
+        // Castles: stone, openings, pole and banner, flat vertex colour like the villages.
+        if let Some(c) = &capitals {
+            cover.push(Part::upload(
+                renderer,
+                device,
+                &c.surface,
+                MaterialDesc::lambert(),
+                DrawUniform {
+                    flags: FLAG_VERTEX_COLOR,
+                    ..DrawUniform::default()
+                },
+                None,
+            ));
+        }
+
         Self {
             sphere,
             snapshot,
@@ -298,6 +317,7 @@ impl Planet {
             fields,
             forest,
             houses,
+            capitals,
             ground,
             walls,
             foam,
