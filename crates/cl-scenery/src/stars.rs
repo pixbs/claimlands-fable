@@ -11,10 +11,11 @@
 //! numbers, so stars never disturb generation.
 
 use cl_hexsphere::Frames;
-use cl_model::{MeshData, TileState, WorldSnapshot, hex_rgb};
+use cl_model::{Cover, MeshData, TileState, WorldSnapshot, hex_rgb};
 use cl_noise::js;
 use cl_noise::vec::{V3, add, cross, mul, norm, sub};
 
+use crate::capitals::Capitals;
 use crate::units::{PawnLook, Stand, Tri, UNIT_CLEARANCE_WP, UnitLook, rot_y, subject_top, tone};
 
 /// Points of the star.
@@ -77,19 +78,29 @@ pub fn star_spin(seconds: f64) -> f64 {
 /// (R-UI-02). Its centre stands [`UNIT_CLEARANCE_WP`] plus its radius above the subject's top,
 /// rounded up to a whole pixel. A unit standing on its own capital is the top of that stack, so
 /// either flag puts the one star above the unit.
-pub fn star_lift(tile: &TileState, pawn: PawnLook) -> Option<f64> {
+///
+/// `castle_top` is the pole top of the castle standing on the tile ([`Capitals::top`]), which the
+/// pack counts as the subject: the star clears that castle's own banner by
+/// [`UNIT_CLEARANCE_WP`]. Without it a capital falls back to the bound every castle stays under,
+/// [`CAPITAL_TOP_WP`](crate::CAPITAL_TOP_WP).
+pub fn star_lift(tile: &TileState, pawn: PawnLook, castle_top: Option<f64>) -> Option<f64> {
     let shows = tile.can_build || tile.unit.is_some_and(|u| u.can_act);
     if !shows {
         return None;
     }
-    subject_top(tile, pawn).map(|top| top.ceil() + UNIT_CLEARANCE_WP + STAR_RADIUS_WP)
+    let top = match castle_top {
+        Some(castle) if tile.unit.is_none() && tile.cover == Cover::Capital => Some(castle),
+        _ => subject_top(tile, pawn),
+    };
+    top.map(|top| top.ceil() + UNIT_CLEARANCE_WP + STAR_RADIUS_WP)
 }
 
 /// Every star of a snapshot as one mesh, oriented for one frame.
 ///
 /// `mount` is the camera's orientation as a quaternion `[x, y, z, w]` expressed in the frame the
 /// mesh is drawn in — the planet's, so the app passes the inverse of the planet's rotation times
-/// the camera's. `seconds` is the [`StarClock`]. The mesh is flat-shaded, vertex-coloured, closed
+/// the camera's. `seconds` is the [`StarClock`]. `capitals` are the castles built for the same
+/// snapshot, whose real pole tops the capital stars clear; `None` falls back to the castle bound. The mesh is flat-shaded, vertex-coloured, closed
 /// and wound outward for a back-face-culled Lambert material, with one `face_tile` entry per
 /// triangle. Empty when no tile shows a star.
 ///
@@ -100,6 +111,7 @@ pub fn build_stars(
     snapshot: &WorldSnapshot,
     frames: &Frames,
     look: &UnitLook,
+    capitals: Option<&Capitals>,
     mount: [f64; 4],
     seconds: f64,
 ) -> MeshData {
@@ -120,7 +132,8 @@ pub fn build_stars(
     let model = star();
     let mut mesh = MeshData::default();
     for (id, tile) in snapshot.ids().zip(&snapshot.tiles) {
-        let Some(lift) = star_lift(tile, look.pawn) else {
+        let castle_top = capitals.and_then(|c| c.top(id));
+        let Some(lift) = star_lift(tile, look.pawn, castle_top) else {
             continue;
         };
         let stand = Stand::on(frames, id);
@@ -324,12 +337,16 @@ mod tests {
                     unit: unit(kind, false),
                     ..TileState::land()
                 };
-                assert_eq!(star_lift(&tile, PawnLook::A), None, "{kind:?} on {cover:?}");
+                assert_eq!(
+                    star_lift(&tile, PawnLook::A, None),
+                    None,
+                    "{kind:?} on {cover:?}"
+                );
                 tile.unit = unit(kind, true);
                 let top = unit_floor(cover) + unit_height(kind, PawnLook::A);
                 let want = top.ceil() + UNIT_CLEARANCE_WP + STAR_RADIUS_WP;
                 assert_eq!(
-                    star_lift(&tile, PawnLook::A),
+                    star_lift(&tile, PawnLook::A, None),
                     Some(want),
                     "{kind:?} {cover:?}"
                 );
@@ -340,20 +357,23 @@ mod tests {
             unit: unit(UnitKind::Pawn, true),
             ..TileState::land()
         };
-        assert_eq!(star_lift(&tile, PawnLook::B), Some(11.0 + 2.0 + 3.0));
+        assert_eq!(star_lift(&tile, PawnLook::B, None), Some(11.0 + 2.0 + 3.0));
         // The knight's pennant counts: 2 + 9.8 rounds up to 12.
         let knight = TileState {
             unit: unit(UnitKind::Knight, true),
             ..TileState::land()
         };
-        assert_eq!(star_lift(&knight, PawnLook::A), Some(12.0 + 2.0 + 3.0));
+        assert_eq!(
+            star_lift(&knight, PawnLook::A, None),
+            Some(12.0 + 2.0 + 3.0)
+        );
     }
 
     #[test]
     fn r_ui_02_a_capital_shows_a_star_over_its_banner_only_while_it_can_build() {
-        assert_eq!(star_lift(&capital(false), PawnLook::A), None);
+        assert_eq!(star_lift(&capital(false), PawnLook::A, None), None);
         assert_eq!(
-            star_lift(&capital(true), PawnLook::A),
+            star_lift(&capital(true), PawnLook::A, None),
             Some(CAPITAL_TOP_WP + UNIT_CLEARANCE_WP + STAR_RADIUS_WP)
         );
         // A unit on its own capital tops the stack: one star above the unit, for either flag.
@@ -362,11 +382,11 @@ mod tests {
         for (can_build, can_act) in [(true, false), (false, true), (true, true)] {
             let mut tile = capital(can_build);
             tile.unit = unit(UnitKind::Warrior, can_act);
-            assert_eq!(star_lift(&tile, PawnLook::A), Some(over_unit));
+            assert_eq!(star_lift(&tile, PawnLook::A, None), Some(over_unit));
         }
         let mut idle = capital(false);
         idle.unit = unit(UnitKind::Warrior, false);
-        assert_eq!(star_lift(&idle, PawnLook::A), None);
+        assert_eq!(star_lift(&idle, PawnLook::A, None), None);
     }
 
     #[test]
@@ -375,7 +395,14 @@ mod tests {
         let id = 77;
         snapshot.tiles[id] = capital(true);
         let frames = compute_tile_frames(&sphere, &snapshot.levels());
-        let mesh = build_stars(&snapshot, &frames, &UnitLook::default(), IDENTITY, 0.0);
+        let mesh = build_stars(
+            &snapshot,
+            &frames,
+            &UnitLook::default(),
+            None,
+            IDENTITY,
+            0.0,
+        );
         assert!(mesh.validate().is_ok(), "{:?}", mesh.validate());
         assert_eq!(mesh.triangle_count(), 60);
         let tf = &frames.tiles[id];
@@ -389,14 +416,14 @@ mod tests {
         let (sphere, mut snapshot) = land(4);
         let frames = compute_tile_frames(&sphere, &snapshot.levels());
         let look = UnitLook::default();
-        assert!(build_stars(&snapshot, &frames, &look, IDENTITY, 1.0).is_empty());
+        assert!(build_stars(&snapshot, &frames, &look, None, IDENTITY, 1.0).is_empty());
         snapshot.tiles[2].unit = unit(UnitKind::Pawn, true);
         snapshot.tiles[9].unit = unit(UnitKind::Knight, false);
         snapshot.tiles[30] = capital(true);
         snapshot.tiles[31] = capital(false);
         snapshot.tiles[50].cover = Cover::Town;
         snapshot.tiles[50].unit = unit(UnitKind::Warrior, true);
-        let mesh = build_stars(&snapshot, &frames, &look, IDENTITY, 1.0);
+        let mesh = build_stars(&snapshot, &frames, &look, None, IDENTITY, 1.0);
         assert!(mesh.validate().is_ok());
         assert_eq!(mesh.colors.len(), mesh.positions.len());
         let mut tiles: Vec<u32> = mesh.face_tile.iter().map(|t| t.0).collect();
@@ -404,7 +431,7 @@ mod tests {
         assert_eq!(tiles, [2, 30, 50]);
         for &id in &[2usize, 30, 50] {
             let tf = &frames.tiles[id];
-            let lift = star_lift(&snapshot.tiles[id], look.pawn).unwrap();
+            let lift = star_lift(&snapshot.tiles[id], look.pawn, None).unwrap();
             let want = add(tf.mid, mul(norm(tf.normal), lift * frames.px));
             let got = centre_of(&star_points(&mesh, id));
             assert!(len(sub(got, want)) < 1e-6, "tile {id}");
@@ -434,11 +461,11 @@ mod tests {
             let cam_back = rotate(mount, [0.0, 0.0, 1.0]);
             let cam_right = rotate(mount, [1.0, 0.0, 0.0]);
             let cam_up = rotate(mount, [0.0, 1.0, 0.0]);
-            let lift = star_lift(&snapshot.tiles[id], look.pawn).unwrap();
+            let lift = star_lift(&snapshot.tiles[id], look.pawn, None).unwrap();
             let tf = &frames.tiles[id];
             let centre = add(tf.mid, mul(norm(tf.normal), lift * px));
             let probe = |t: f64| {
-                let mesh = build_stars(&snapshot, &frames, &look, mount, t);
+                let mesh = build_stars(&snapshot, &frames, &look, None, mount, t);
                 let pts = star_points(&mesh, id);
                 // The front boss is the vertex furthest along the star's face; the top tip's two
                 // corners are the furthest along its first point.
@@ -507,8 +534,8 @@ mod tests {
         snapshot.tiles[0].unit = unit(UnitKind::Pawn, true);
         let frames = compute_tile_frames(&sphere, &snapshot.levels());
         let look = UnitLook::default();
-        let a = build_stars(&snapshot, &frames, &look, IDENTITY, 0.0);
-        let b = build_stars(&snapshot, &frames, &look, IDENTITY, 8.0);
+        let a = build_stars(&snapshot, &frames, &look, None, IDENTITY, 0.0);
+        let b = build_stars(&snapshot, &frames, &look, None, IDENTITY, 8.0);
         assert_eq!(a, b);
     }
 
@@ -534,9 +561,9 @@ mod tests {
         snapshot.tiles[12] = capital(true);
         let frames = compute_tile_frames(&sphere, &snapshot.levels());
         let look = UnitLook::default();
-        let a = build_stars(&snapshot, &frames, &look, IDENTITY, 2.5);
+        let a = build_stars(&snapshot, &frames, &look, None, IDENTITY, 2.5);
         snapshot.seed = 987_654;
-        let b = build_stars(&snapshot, &frames, &look, IDENTITY, 2.5);
+        let b = build_stars(&snapshot, &frames, &look, None, IDENTITY, 2.5);
         assert_eq!(a, b);
     }
 
@@ -546,6 +573,13 @@ mod tests {
         let (sphere, mut snapshot) = land(3);
         snapshot.tiles[0].unit = unit(UnitKind::Pawn, true);
         let frames = compute_tile_frames(&sphere, &snapshot.levels());
-        build_stars(&snapshot, &frames, &UnitLook::default(), [0.0; 4], 0.0);
+        build_stars(
+            &snapshot,
+            &frames,
+            &UnitLook::default(),
+            None,
+            [0.0; 4],
+            0.0,
+        );
     }
 }

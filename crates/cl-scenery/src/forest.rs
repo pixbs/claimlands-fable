@@ -9,7 +9,8 @@
 //! Trees are planted on a jittered grid whose pitch is smaller than a crown, so neighbouring crowns
 //! interpenetrate and the wood reads as one bumpy mass. A tree may only root on a forest tile, but
 //! its crown is never clipped, so the treeline spills past the hex border and the silhouette stays
-//! organic. A few stunted bushes just outside the wood break the outline up further.
+//! organic. A few stunted bushes just outside the wood break the outline up further, never on a
+//! capital tile, whose castle would stand in them.
 
 use cl_hexsphere::{Frames, HexSphere, facet_plane};
 use cl_model::{Cover, MeshData, TileId, WorldSnapshot, hex_rgb};
@@ -324,6 +325,9 @@ fn hull_of(sphere: &HexSphere, frame: &ZoneFrame, id: TileId) -> (Poly, bool) {
 
 /// One ring of land around the wood, for the stray bushes. Each bush tile remembers which of its
 /// edges touch the zone; a bush may only root within [`BUSH_MARGIN_PX`] of one of those edges.
+/// Capital tiles are left out: their castle fills the tile to within half a pixel of its border,
+/// so a stray there would grow through a wall. The prototype has no capitals, so its woods are
+/// unchanged.
 fn bush_ring(
     sphere: &HexSphere,
     snapshot: &WorldSnapshot,
@@ -345,6 +349,9 @@ fn bush_ring(
             seen[j.index()] = true;
             if !snapshot.tile(j).terrain.is_land() {
                 continue; // nothing roots at sea
+            }
+            if snapshot.tile(j).cover == Cover::Capital {
+                continue; // nor inside a castle's walls, which stand half a pixel off the border
             }
             let n = sphere.tile(j);
             let sides = n.sides();
@@ -580,6 +587,24 @@ mod tests {
                 tiles,
             },
         )
+    }
+
+    #[test]
+    fn strays_never_root_on_a_capital_tile() {
+        let (sphere, mut snapshot) = world(4, &[0]);
+        let ring: Vec<TileId> = sphere.tile(TileId(0)).neighbors.clone();
+        let capital = ring[0];
+        snapshot.tile_mut(capital).cover = Cover::Capital;
+        let zoning = cover_zones(&sphere, &snapshot, Cover::Forest, FOREST_SPAN);
+        let zone = &zoning.zones[0];
+        let frame = zone_frame(&sphere, zone, FOREST_SALT);
+        let bushes: Vec<TileId> = bush_ring(&sphere, &snapshot, &zoning, &frame, zone, 0)
+            .iter()
+            .map(|b| b.tile)
+            .collect();
+        assert!(!bushes.contains(&capital));
+        // Every other neighbour of the wood still takes strays, towns and fields included.
+        assert_eq!(bushes.len(), ring.len() - 1);
     }
 
     #[test]
