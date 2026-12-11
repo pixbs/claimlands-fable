@@ -10,7 +10,7 @@ prototype sections 2, 3b, 4b (texture), the cloud sky and the glow.
 | Item | Prototype | Status |
 |---|---|---|
 | `palette` | colour constants (`GRASS_BANDS`, `SEA_BANDS`, `MUD_BANDS`, `CLIFF_ROWS`, `FOAM_ROWS`, `AIR_COLOR`, `FIELD_CROPS` …) | ported |
-| `Texture`, `Wrap` | `pixelTexture` settings | ported |
+| `Texture`, `Wrap` (from `cl-model`) | `pixelTexture` settings, with each texture's `flipY` | ported |
 | `make_cliff_texture()` | `makeCliffTexture` | ported |
 | `make_foam_texture()` | `makeFoamTexture` (8-frame sheet) | ported |
 | `make_field_texture()`, `field_row_v` | `makeFieldTexture`, `fieldRowV` | ported |
@@ -37,6 +37,9 @@ prototype sections 2, 3b, 4b (texture), the cloud sky and the glow.
   rounded to a multiple of four).
 - A deck's texture is white throughout: the tint is the material's, and alpha carries the Bayer
   rank so the shader dissolves a deck by lowering opacity rather than by repainting.
+- Every canvas texture carries `flip_y` (three.js' `CanvasTexture` default), and the sky does
+  not: the prototype builds it as a `DataTexture`, which uploads its first row at `v = 0`, the
+  south pole the shell maps there. Flipping it mirrors the weather north to south.
 - Deck coverage is a quantile of the texels, and the grid is equal-area, so a deck's covered share
   equals its stated `cover`.
 - The halo is the one texture sampled linearly rather than nearest: it is a glow, not pixel art, and
