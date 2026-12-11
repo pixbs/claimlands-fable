@@ -493,6 +493,164 @@ mod tests {
         assert!(crate::reachable(&state, &board, TileId(1)).is_empty());
     }
 
+    /// A 5 × 5 hex lattice (each tile touches right, down and down-right), all land and unowned,
+    /// with one capital per faction in play in the corners and the centre, each funded so units
+    /// can be recruited and upgraded.
+    fn lattice(players: usize, percent: u8, turns: u8) -> (GraphBoard, GameState) {
+        const SIDE: u32 = 5;
+        let mut edges = Vec::new();
+        for r in 0..SIDE {
+            for c in 0..SIDE {
+                let id = r * SIDE + c;
+                if c + 1 < SIDE {
+                    edges.push((id, id + 1));
+                }
+                if r + 1 < SIDE {
+                    edges.push((id, id + SIDE));
+                    if c + 1 < SIDE {
+                        edges.push((id, id + SIDE + 1));
+                    }
+                }
+            }
+        }
+        let n = (SIDE * SIDE) as usize;
+        let board = GraphBoard::from_edges(n, &edges);
+        let world = WorldSnapshot {
+            frequency: 2,
+            seed: 0,
+            tiles: vec![TileState::land(); n],
+        };
+        let all = [Faction::Red, Faction::Yellow, Faction::Green, Faction::Blue];
+        let settings = Settings {
+            factions: all[..players].to_vec(),
+            victory: VictoryRule::Majority { percent, turns },
+            ..Settings::default()
+        };
+        let mut state = GameState::new(&world, settings, 7);
+        for (f, (capital, next)) in all[..players]
+            .iter()
+            .zip([(0, 1), (24, 23), (4, 3), (20, 21)])
+        {
+            give(&mut state, *f, &[capital, next]);
+            state.treasuries.insert(
+                TileId(capital),
+                crate::state::Treasury {
+                    gold: 60,
+                    wheat: 30,
+                },
+            );
+        }
+        (board, state)
+    }
+
+    /// Picks a command from a random tag and two random numbers. Most tags choose among the
+    /// current faction's own options (a listed move, an own tile to build or recruit on) so play
+    /// advances to captures and eliminations; tag 7 sends arbitrary tiles to exercise refusals.
+    fn command(state: &GameState, board: &GraphBoard, tag: u8, a: u32, b: u32) -> Command {
+        let own: Vec<TileId> = state
+            .ids()
+            .filter(|&t| state.tile(t).owner == Some(state.current))
+            .collect();
+        let pick = |n: u32| own.get(n as usize % own.len().max(1)).copied();
+        let moves: Vec<Command> = own
+            .iter()
+            .flat_map(|&from| {
+                crate::reachable(state, board, from)
+                    .into_iter()
+                    .map(move |(to, _)| Command::MoveUnit { from, to })
+            })
+            .collect();
+        let tile = |c: fn(TileId) -> Command| pick(a).map_or(Command::EndTurn, c);
+        match tag % 10 {
+            0..=3 if !moves.is_empty() => moves[a as usize % moves.len()],
+            0..=4 => tile(|at| Command::RecruitPawn { at }),
+            5 => tile(|at| Command::Upgrade { at }),
+            6 => tile(|at| Command::BuildField { at }),
+            7 => match b % 3 {
+                0 => Command::MoveUnit {
+                    from: TileId(a),
+                    to: TileId(b),
+                },
+                1 => Command::BuildTown { at: TileId(a) },
+                _ => Command::Upgrade { at: TileId(b) },
+            },
+            _ => Command::EndTurn,
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+        /// R-VIC-01 / R-VIC-02 through real play: over random command sequences, at most one
+        /// `Victory` is ever reported, only by an `EndTurn` and as its last event; the winner
+        /// never changes once set; only the ending faction's `majority_streak` changes, and only
+        /// at `EndTurn`; after the win every command is refused with the state unchanged.
+        #[test]
+        fn r_vic_01_02_random_commands_never_produce_two_winners(
+            players in 2usize..=4,
+            // Half the cases make the majority unreachable short of total conquest, so matches
+            // also run long enough to end by elimination (R-VIC-01).
+            percent in proptest::prop_oneof![1u8..=100, proptest::strategy::Just(100u8)],
+            turns in 1u8..=3,
+            cmds in proptest::collection::vec((0u8..10, 0u32..1000, 0u32..26), 1..600),
+        ) {
+            let (board, mut state) = lattice(players, percent, turns);
+            let mut victories_seen = 0;
+            for (tag, a, b) in cmds {
+                let cmd = command(&state, &board, tag, a, b);
+                let before = state.clone();
+                match apply(&mut state, &board, cmd) {
+                    Ok(events) => {
+                        proptest::prop_assert!(before.winner.is_none());
+                        let won = victories(&events);
+                        victories_seen += won.len();
+                        proptest::prop_assert!(victories_seen <= 1);
+                        if cmd != Command::EndTurn {
+                            proptest::prop_assert!(won.is_empty());
+                            proptest::prop_assert_eq!(&state.majority_streak, &before.majority_streak);
+                            proptest::prop_assert_eq!(state.winner, None);
+                            continue;
+                        }
+                        for f in &state.settings.factions {
+                            if *f != before.current {
+                                proptest::prop_assert_eq!(
+                                    state.majority_streak.get(f),
+                                    before.majority_streak.get(f)
+                                );
+                            }
+                        }
+                        match won.first() {
+                            Some(&w) => {
+                                proptest::prop_assert_eq!(state.winner, Some(w));
+                                proptest::prop_assert_eq!(events.last(), Some(&Event::Victory { faction: w }));
+                                let passed = events.iter().any(|e| matches!(e, Event::TurnStarted { .. }));
+                                proptest::prop_assert!(!passed);
+                                proptest::prop_assert_eq!(state.current, before.current);
+                                let streak = state.majority_streak.get(&w).copied().unwrap_or(0);
+                                proptest::prop_assert!(
+                                    state.living_factions() == vec![w]
+                                        || (w == before.current && streak >= turns)
+                                );
+                            }
+                            None => {
+                                proptest::prop_assert_eq!(state.winner, None);
+                                proptest::prop_assert!(state.living_factions().len() != 1);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        proptest::prop_assert_eq!(&state, &before);
+                        if before.winner.is_some() {
+                            proptest::prop_assert_eq!(e, RuleError::GameOver);
+                        } else {
+                            proptest::prop_assert_ne!(e, RuleError::GameOver);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
 
