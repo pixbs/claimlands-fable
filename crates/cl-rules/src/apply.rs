@@ -14,6 +14,7 @@ use crate::forest::grow_forests;
 use crate::movement::move_unit;
 use crate::state::{GameState, Territory, Treasury, Unit, territories, territory_of};
 use crate::upkeep::pay_upkeep;
+use crate::victory::check_victory;
 
 /// Applies `cmd` for the current faction. On `Err` the state is unchanged.
 pub fn apply(
@@ -191,10 +192,13 @@ fn upgrade(state: &mut GameState, board: &dyn Board, at: TileId) -> Result<Vec<E
 
 /// R-TURN-02: for each territory of the faction that ends its turn, income (R-ECO-01..03), then
 /// unit upkeep and starvation (R-UNIT-02/03), then town feeding (R-ECO-04) from the wheat the
-/// units left, because wheat feeds units before towns (R-ECO-05); then the next living faction
-/// moves, and the `EndTurn` that completes a full round grows forests (R-FOR-03) and increments
-/// `turn`. The victory check is a backlog rule (R-VIC-*). A territory without a capital has no
-/// treasury and skips the economy until R-CAP-02 guarantees one.
+/// units left, because wheat feeds units before towns (R-ECO-05). The `EndTurn` that completes a
+/// full round then grows forests (R-FOR-03). Then the victory check (R-VIC-01/02), which sees the
+/// board as the turn leaves it, forests included. A full round increments `turn`. Finally the next
+/// living faction moves, unless the check named a winner: then the match ends on the winner's
+/// `Victory` event, without `TurnStarted`, and `current` stays the faction that ended the turn. A
+/// territory without a capital has no treasury and skips the economy until R-CAP-02 guarantees
+/// one.
 fn end_turn(state: &mut GameState, board: &dyn Board) -> Vec<Event> {
     let mut events = Vec::new();
     let ending = state.current;
@@ -238,10 +242,18 @@ fn end_turn(state: &mut GameState, board: &dyn Board) -> Vec<Event> {
     };
     let pos = order.iter().position(|f| *f == ending).unwrap_or(0);
     let next = order[(pos + 1) % order.len()];
-    if (pos + 1) % order.len() == 0 {
+    let completes_round = (pos + 1) % order.len() == 0;
+    if completes_round {
         events.extend(grow_forests(state, board));
+    }
+    let victory = check_victory(state, ending);
+    if completes_round {
         state.turn += 1;
         state.stats.turns = state.turn;
+    }
+    if let Some(victory) = victory {
+        events.push(victory);
+        return events;
     }
     state.current = next;
     for tile in &mut state.tiles {
