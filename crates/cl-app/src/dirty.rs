@@ -101,8 +101,10 @@ impl Dirty {
                 self.cover_changed(to);
             }
             // TODO(#34): units and the availability stars are not drawn yet; their meshes take a
-            // flag here when they land. Turns, treasuries, hungry towns and victory are the HUD's
-            // alone.
+            // flag here when they land. A star can change on a tile no event names (a purchase
+            // spends the gold that paid for another upgrade, a move frees a neighbour's way), so
+            // the stars follow the snapshot's `can_act` / `can_build`, not these events. Turns,
+            // treasuries, hungry towns and victory are the HUD's alone.
             Event::TurnStarted { .. }
             | Event::TreasuryChanged { .. }
             | Event::TownUnfed { .. }
