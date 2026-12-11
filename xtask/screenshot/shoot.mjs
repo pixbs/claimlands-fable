@@ -159,6 +159,15 @@ async function main() {
   fs.mkdirSync(out, { recursive: true });
   const browser = await chromium.launch({ args: CHROMIUM_ARGS });
   try {
+    // The Playwright pin names a browser revision, but a machine can still hold another build
+    // under that revision's name; only the exact Chromium version the baselines came from counts.
+    const wanted = require('./package.json').config.chromium;
+    if (browser.version() !== wanted) {
+      throw new Error(
+        `Chromium ${browser.version()} found where ${wanted} is pinned (xtask/screenshot/package.json); ` +
+          'install it with: npx --prefix xtask/screenshot playwright install chromium-headless-shell',
+      );
+    }
     for (const view of VIEWS) {
       const { png, adapter, surface } = await shoot(browser, url, view);
       const file = path.join(out, `${view.name}.png`);

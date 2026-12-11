@@ -1,8 +1,11 @@
 {
   "name": "claimlands-screenshot",
   "private": true,
-  "description": "Pins the Chromium build `cargo xtask screenshot` renders with; see docs/testing.md.",
+  "description": "Pins the Playwright release, and with it the Chromium build, that `cargo xtask screenshot` renders with; see docs/testing.md.",
   "type": "module",
+  "config": {
+    "chromium": "153.0.8010.12"
+  },
   "devDependencies": {
     "playwright": "1.63.0"
   }
