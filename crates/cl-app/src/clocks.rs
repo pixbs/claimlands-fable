@@ -168,6 +168,24 @@ impl Clocks {
         self.reduced
     }
 
+    /// Follows the system's reduce-motion switch when it changes while the game runs. Switching it
+    /// on holds the surf, the stars and the sky where they are, rather than snapping them back to
+    /// their start-up stills, which would itself be a movement; switching it off lets them go on
+    /// from there, the drift without a jump because it kept taking the time.
+    pub fn set_reduced(&mut self, reduced: bool) {
+        self.reduced = reduced;
+    }
+
+    /// The surf frame showing now.
+    pub fn surf_frame(&self) -> u32 {
+        self.surf.frame()
+    }
+
+    /// How far round the sky has turned, in turns.
+    pub fn sky_phase(&self) -> f64 {
+        self.sky.phase()
+    }
+
     /// Advances every clock to the frame at `now`, in milliseconds.
     pub fn advance(&mut self, now: f64) -> Tick {
         let sky = self.sky.advance(now, !self.reduced);
@@ -417,6 +435,19 @@ mod tests {
         assert!((t.spin - (10.0 - STAR_PERIOD_S)).abs() < 1e-9, "{}", t.spin);
         // A frame clock that stood still leaves the star where it was.
         assert_eq!(c.advance(1000.0 + 60.0 * dt + 9000.0).spin, t.spin);
+    }
+
+    #[test]
+    fn switching_reduced_motion_on_mid_game_holds_the_star_where_it_is() {
+        let mut c = Clocks::new(0.0, false);
+        let held = c.advance(2000.0).spin;
+        assert!((held - 2.0).abs() < 1e-12);
+        c.set_reduced(true);
+        assert_eq!(c.advance(3000.0).spin, held);
+        assert_eq!(c.advance(9000.0).spin, held);
+        // And off again: it goes on from there by the next frame's length only.
+        c.set_reduced(false);
+        assert!((c.advance(9500.0).spin - (held + 0.5)).abs() < 1e-12);
     }
 
     #[test]
