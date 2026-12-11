@@ -145,6 +145,41 @@ screen over a dimmed planet, and shows:
 | Behind the panel | a scrim of the page background at 160/255 covers the whole screen: the final board shows through, and no tap or drag reaches the planet or the HUD (`cl_ui::covers` reports the whole screen) | the match is over, so a tap has nothing to do; on a phone the panel would otherwise sit over half the painting rail |
 | Before the game loop | the web build's `?victory` query plays a scripted match (`cl_app::victory::SCRIPTED_LEVEL`) to a real R-VIC-01 win and opens its screen over the opening planet | the panel can be reviewed in a browser and on a phone before a match can be played |
 
+## Event notices (R-UI-03, #155, decided)
+
+The prototype has no match, so notices are the game's own. They tell the player what a command or an
+opponent's turn did, so a capture or a famine never has to be read off the map. `cl-app` reads each
+batch of rule events — one command of the human's, or one computer's whole turn — against the board
+as it stood when each event happened (`cl_app::notices`), and `cl_ui::group` turns the resulting
+facts into notices. Every notice starts with the name of the faction it is about and shows that
+faction's colour chip (`cl_scenery::FACTION_TINTS`); the text stays in the theme's colours.
+
+| Kind | Read from | Line | A tap shows |
+|---|---|---|---|
+| Turn summary | each computer turn: net tiles gained (`OwnerChanged`) and `UnitCreated` | `Blue: +4 tiles, 2 units recruited`; `Blue: −1 tile`; `Blue: no change` | — |
+| Starvation | `TownUnfed`, `UnitDied { cause: Starved }` | `Red cannot feed 2 towns`, `… 1 unit`, `… 2 towns and 1 unit` | the last starved unit, else the last hungry town |
+| Units lost | `UnitDied { cause: Captured }`, per faction that lost them | `Green lost 3 units` | the last loss |
+| Territory split | `CapitalMoved { from: None }` of a faction other than the one playing | `Yellow's territory split` | the new capital |
+| Capital moved | `CapitalMoved { from: Some }` | `Red's capital moved` | the new capital |
+| Capital taken | `OwnerChanged` of a capital tile | `Blue took Red's capital` | the captured tile |
+| Faction out | it owned a capital before the batch and none after | `Green is out` | — |
+| Victory | `Victory` | `Blue wins`, until the victory screen opens over the match on the next frame and names the winner itself | — |
+
+| Question | Decision | Why |
+|---|---|---|
+| Grouping | per batch, each kind once per faction (a capture once per taker and victim), counting what repeats; factions in turn order | one line per fact a player cares about, however busy the turn |
+| What is left out | treasury, cover and forest changes, moves, upgrades, merges of the mover's own territories, and a capital the mover founds for a new territory of its own | too frequent, or the mover's own doing, which the player just watched |
+| Capture and move | a captured capital makes both lines, `Blue took Red's capital` on the captured tile and `Red's capital moved` on the new one (R-CAP-02) | each names a different tile to show |
+| Split | a part of a faction other than the mover founding its capital (R-CAP-03); a part that dissolves (R-CAP-02) is covered by `is out` when it was the last | the mover's claims never split its own lands, so a founding elsewhere is always a split |
+| Order in a batch | summary, starvation, losses, splits, capital moves, captures, faction out, victory: least telling first | the stack drops its oldest first, so a busy turn sheds its summary before a capture |
+| Place | a stack under the status panel, centred, newest on top, `6` px apart; each at least 40 px high (`cl_ui::MIN_TOUCH`), taller when its line wraps, and no wider than the status panel may grow; it stops above the action bar or the open debug controls, and before the toggles or the readout, leaving out the older notices that do not fit | the top band reads first; nothing covers a button, and a finger can tap a notice |
+| How many | at most 4 (`cl_ui::MAX_NOTICES`); a new one pushes the oldest out | a glance, not a log; the stack never grows over a long match |
+| Timing | 4 s at full strength (`NOTICE_MS`), then a 0.6 s fade (`FADE_MS`), on the frame clock with the app's pauses taken out (`Frame::shown_ms`), never the wall clock; one frame ages a notice by at most 0.1 s (`MAX_STEP_MS`), like the sky's drift | a stall or a frozen clock (the screenshot harness) can neither skip a notice nor dim it: on a clock that stands still a notice stays at full strength |
+| Reduced motion | no fade: full strength for the same 4.6 s, then gone | the system's setting, as for the clocks and the follow |
+| Paused | under a menu or the replay viewer the stack is hidden and does not age; under the victory screen too | the screen shows something else; nothing may cover the victory screen. A replay makes no notices: the viewer has its own readout |
+| Tap | a tap on a notice is the notice's and never reaches the planet; on one that names a tile it turns the planet to bring that tile under the camera, one glide along the shortest arc with no rest (`Follow::centre`; a jump under reduced motion), cutting short whatever the follow still played | camera follow (#36), at the player's request |
+| Undo | taking back a command takes back that command's notices; notices of earlier commands and of opponents' turns stay | an undone capture did not happen |
+
 ## Fidelity checks
 
 - Fixtures: every texture as PNG, every mesh as exact `f32` hashes (`docs/testing.md`).

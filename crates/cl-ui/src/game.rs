@@ -328,18 +328,19 @@ pub(crate) fn bar_id() -> Id {
 }
 const BAR_AREA: &str = "game-bar";
 
-/// Draws the game HUD for `info`. `above` is the top of the lowest debug panel and `below` the
+/// Draws the game HUD for `info` and returns the match's view and where its panels went, or
+/// `None` without a match. `above` is the top of the lowest debug panel and `below` the
 /// rect of the highest one this frame, when they are open, so the game panels sit clear of them.
-pub(crate) fn game_ui(
+pub(crate) fn game_ui<'a>(
     ctx: &egui::Context,
-    info: &MatchInfo,
+    info: &'a MatchInfo,
     above: Option<f32>,
     below: Option<Rect>,
     actions: &mut Vec<HudAction>,
-) {
+) -> Option<(&'a GameView, Placement)> {
     let screen = ctx.content_rect();
     match info {
-        MatchInfo::None => {}
+        MatchInfo::None => None,
         MatchInfo::Playing(view) => {
             let rows = bar_rows(screen.width() - 2.0 * EDGE);
             // Its height is known from its last frame; before that it is placed as a line.
@@ -353,6 +354,7 @@ pub(crate) fn game_ui(
             if let Some(bar) = placed.bar {
                 bar_ui(ctx, view, &rows, bar.min, actions);
             }
+            Some((view, placed))
         }
     }
 }
@@ -414,11 +416,11 @@ fn row_width(row: &[GameAction]) -> f32 {
 
 /// The widest the status panel grows: clear of the debug toggle in the top right corner and of
 /// its mirror image on the left.
-fn status_max_width(screen: Rect) -> f32 {
+pub(crate) fn status_max_width(screen: Rect) -> f32 {
     (screen.width() - 2.0 * (2.0 * EDGE + TOGGLE)).max(MIN_TOUCH)
 }
 
-fn faction_tint(view: &GameView, faction: Faction) -> Color32 {
+pub(crate) fn faction_tint(view: &GameView, faction: Faction) -> Color32 {
     let [r, g, b] = view.tints[faction.index()];
     Color32::from_rgb(r, g, b)
 }

@@ -27,6 +27,9 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 | `MenuAction`, `LevelChoice` | What the app does next: start a campaign index or a pasted string, read the clipboard, change the pixel scale | done |
 | `LevelEntry`, `MainItem`, `menu::level_rows`, `menu::panel_rect`, `menu::pixel_scale_action`, `menu::elide` | Rows of the campaign list, main-menu entries, and the pure layout, settings and message helpers | done |
 | `menu::MAX_LEVEL_CHARS`, `menu::MAX_ERROR_CHARS` | The field holds at most 65 536 characters (a paste over it is refused with a message); an error over 160 characters loses its middle, keeping the field it names and the reason | done |
+| `Fact`, `Notice`, `group(mover, summary, &facts)` | R-UI-03: the changes of one batch (a command of the human's or a computer's turn) with their factions, as the app reads them off the rule events, grouped into notices: turn summary, starvation, units lost, territory split, capital moved, capital taken, faction out, victory (`docs/design/visuals.md`, Event notices) | new |
+| `Notices`, `ShownNotice`, `opacity`, `MAX_NOTICES`, `NOTICE_MS`, `FADE_MS`, `MAX_STEP_MS` | The stack on screen: at most 4, oldest dropped first; `advance(frame_ms)` ages them on the frame clock, at most 0.1 s a frame; `retract(tag)` takes back an undone command's notices; `shown(reduced)` lists them newest first with their strength (no fade under reduced motion) | new |
+| `HudInfo::notices`, `HudAction::Centre(TileId)` | The notices `Hud::ui` draws under the status panel in a match; a tap on one that names a tile asks the app to centre the camera there | new |
 | `victory_ui(ctx, &VictoryInfo) -> Option<VictoryAction>` | The victory screen (R-STAT-01): winner, the rule that won, turns, killed / lost / all-time gold per faction, `REPLAY` and `NEW MATCH` (`docs/design/visuals.md`) | new |
 | `VictoryInfo`, `VictoryCondition`, `FactionTally`, `VictoryAction` | What the app fills from the decided state, and what the screen asks for; `describe`, `headline`, `cells` give its strings | new |
 | `panel_width`, `TOUCH`, `COLUMNS` | The screen's width on a given screen, the 40 px touch height, the table's headings | new |
@@ -65,6 +68,12 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
   panels; on a screen too short for both, the game panel that would overlap is left out until the
   debug panel closes. While the replay window is open the game panels are hidden: the scene shows
   the replay's world, not the match's.
+- Notices are drawn only in a match and not over the replay window, one area per place in the
+  stack (at most four ids over a whole match). Each is at least `MIN_TOUCH` high, inside the safe
+  area, under the status panel and above the action bar or the open controls, clear of the toggles
+  and the readout; a notice that would meet one is left out with every older one. They show in full
+  on the frame they appear and fade only with their own age, never egui's clock. A tap on a notice
+  is the HUD's (`covers` reports it), so it never reaches the planet.
 - The victory screen never leaves the screen's 12 px gutters: it is at most 340 px wide and scrolls
   when the screen is shorter than it. Its buttons are 40 px tall and at least as wide. While it is
   up, its scrim covers the whole screen above the HUD, so only its own buttons act.
@@ -95,6 +104,13 @@ typing past the limit drops the summary, and a keyboard paste into the focused b
 the limit becomes a LOAD of the spliced text (selection replaced, character offsets on non-ASCII
 text) while one that fits, or one with the box unfocused, does not. The frame budget at the recording cap is timed in
 `crates/cl-app/tests/replay_text.rs` (release only).
+The notice grouping is unit
+tested kind by kind and within a busy turn (`r_ui_03_*` in `src/notice.rs`), as are the stack's cap,
+its bound over a long match, the undo, the frozen clock, big frame gaps, the fade and its reduced
+form, and the stack's layout; driven headless, notices paint at full strength on a held clock, a tap
+on one centres its tile and a tap on one without a tile does nothing, and on desktop, phone and
+sideways-phone screens with safe-area insets they stay inside the safe area and off every other
+panel.
 
 ## Non-goals
 World visuals, input on the planet, wgpu integration (`cl-app` owns `egui-wgpu`/`egui-winit`).

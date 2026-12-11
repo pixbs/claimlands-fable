@@ -12,6 +12,7 @@ pub mod game;
 pub mod glow;
 pub mod lifecycle;
 pub mod motion;
+pub mod notices;
 pub mod planet;
 pub mod platform;
 pub mod sample;
