@@ -567,7 +567,15 @@ impl App {
             edges: self.settings.edges,
         };
 
-        let Some(mut frame) = gpu.frame() else { return };
+        let Some(mut frame) = gpu.frame() else {
+            // A swapchain image that was not ready (a timeout, or the surface reconfigured on the
+            // first frame after a resume) skips this frame only: the loop asks for the next one.
+            // Without a surface at all it stops until the next resume attaches one.
+            if gpu.has_surface() {
+                window.request_redraw();
+            }
+            return;
+        };
         {
             // The backdrop clears the colour and writes no depth, exactly as the prototype's
             // `renderer.clear()` and its space pass do. The clear is what shows through where the
@@ -710,6 +718,11 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             self.reattach_surface();
+            // The web drops the `visibilitychange` of a page coming back from the back-forward
+            // cache (it lands before the page counts as resumed), so the page is asked directly.
+            if let Some(hidden) = crate::platform::page_hidden() {
+                self.pacer.occlude(hidden);
+            }
             let change = self.pacer.resume();
             self.transition(change, event_loop);
             return;

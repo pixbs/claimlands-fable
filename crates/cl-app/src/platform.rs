@@ -70,6 +70,17 @@ impl ReducedMotion {
     }
 }
 
+/// Whether the page is hidden, where the platform can say outside winit's events: the web's
+/// `document.hidden`. `None` elsewhere, where winit's `Occluded` events are the whole story.
+pub(crate) fn page_hidden() -> Option<bool> {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window()
+        .and_then(|w| w.document())
+        .map(|d| d.hidden());
+    #[cfg(not(target_arch = "wasm32"))]
+    None
+}
+
 /// Android: *Remove animations* (Settings → Accessibility) sets the animator duration scale to 0,
 /// as does choosing *Animation off* in the developer options. A scale above 0 only slows or speeds
 /// the system's animations, so the game keeps its own.
@@ -97,7 +108,11 @@ mod system {
     /// `Settings.Global.getFloat(activity.getContentResolver(), "animator_duration_scale", 1f)`.
     fn animator_duration_scale(app: &android_activity::AndroidApp) -> jni::errors::Result<f32> {
         let activity = app.activity_as_ptr() as jni::sys::jobject;
-        JavaVM::singleton()?.attach_current_thread(|env| {
+        // SAFETY: `vm_as_ptr` is the process's Java VM, valid for its whole life. Taken from the
+        // app rather than `JavaVM::singleton`, which `android-activity` fills only while it shares
+        // this `jni` version.
+        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        vm.attach_current_thread(|env| {
             // SAFETY: `activity_as_ptr` is a global reference that `android-activity` holds for
             // as long as the activity lives, which outlives this call on its main loop thread.
             let activity = unsafe { env.as_cast_raw::<JObject<'_>>(&activity)? };

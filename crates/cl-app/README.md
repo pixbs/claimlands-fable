@@ -66,7 +66,11 @@ no desktop binary. Local runs use the web build.
   back-forward cache) or occluded (a hidden tab via `document.visibilitychange`, a canvas scrolled
   away, iOS in the background), the redraw draws nothing and asks for no other frame, so the loop
   and all GPU work stop. Coming back asks for one redraw; the clocks are not re-timed, and the stall
-  cap moves the sky on by at most 0.1 s while the surf and stars step once.
+  cap moves the sky on by at most 0.1 s while the surf and stars step once. A page restored from
+  the back-forward cache asks `document.hidden` whether it is visible: winit drops the
+  `visibilitychange` that arrives while it still counts the page as suspended.
+- A frame whose swapchain image is not ready (a timeout, the first frame on a new surface) is
+  skipped and the next one asked for; without any surface the loop waits for the next resume.
 - Android releases the GPU surface on suspend and attaches a new one to the window on resume,
   keeping the device, the format and everything uploaded; iOS and the web keep their surface.
 - The cloud decks share one uploaded shell; their scale rides the model matrix, which the shader
@@ -103,8 +107,8 @@ the strict gate, the first-frame step, the drift rate, whole-texel offsets, the 
 and reduced motion. The pacer is unit tested with a fake clock through every lifecycle transition
 (suspend, resume, occlusion, both at once, repeats), that nothing advances while paused, that coming
 back moves the sky by at most the cap and steps once, and reduced motion switched on and off
-mid-game; the platform reads of the switch are reviewed on device. The camera and trackball are unit tested: the zoom range and its wheel and
-pinch ratios, the basis `spinBy` reads out of the camera, that the planet stays inside the depth
+mid-game; the platform reads of the switch are reviewed on device. The camera and trackball are
+unit tested: the zoom range and its wheel and pinch ratios, the basis `spinBy` reads out of the camera, that the planet stays inside the depth
 range across the whole zoom range, and that a flick decays to a stop without the orientation
 drifting off unit length. `Dirty` is unit tested per `Event` variant and per batch. `World` is
 tested against `World::build` of the same snapshot: each cover kind, sinking and raising a tile,
