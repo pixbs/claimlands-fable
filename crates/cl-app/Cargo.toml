@@ -14,6 +14,8 @@ crate-type = ["cdylib", "rlib", "staticlib"]
 [dependencies]
 cl-model = { workspace = true }
 cl-hexsphere = { workspace = true }
+cl-noise = { workspace = true }
+cl-rules = { workspace = true }
 cl-worldgen = { workspace = true }
 cl-pixelart = { workspace = true }
 cl-scenery = { workspace = true }
@@ -26,6 +28,7 @@ egui = { workspace = true }
 egui-wgpu = { workspace = true }
 egui-winit = { workspace = true }
 log = { workspace = true }
+libm = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { workspace = true }

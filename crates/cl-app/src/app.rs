@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use cl_hexsphere::HexSphere;
 use cl_model::WorldSnapshot;
+use cl_rules::Event;
 use cl_render::{Gpu, Renderer, SceneUniform};
 use cl_ui::{Hud, HudAction, HudInfo};
 use winit::application::ApplicationHandler;
@@ -15,6 +16,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::camera::{Camera, Trackball, spread};
 use crate::clocks::Clocks;
+use crate::follow::Follow;
 use crate::planet::Planet;
 use crate::space::Backdrop;
 use crate::time::now_ms;
@@ -65,6 +67,7 @@ pub struct App {
     camera: Camera,
     trackball: Trackball,
     clocks: Clocks,
+    follow: Follow,
     input: Input,
     cursor: (f32, f32),
 }
@@ -120,6 +123,7 @@ impl App {
     pub fn new(attributes: WindowAttributes) -> Self {
         let world = cl_worldgen::generate_world(8, 8 * 7919);
         let sphere = HexSphere::build(8);
+        let reduced = crate::platform::prefers_reduced_motion();
         Self {
             window: None,
             gpu: Rc::new(RefCell::new(None)),
@@ -136,10 +140,18 @@ impl App {
             trackball: Trackball::default(),
             // Timed from here, as the prototype times its sky from the script's start rather than
             // from its first frame.
-            clocks: Clocks::new(now_ms(), crate::platform::prefers_reduced_motion()),
+            clocks: Clocks::new(now_ms(), reduced),
+            follow: Follow::new(reduced),
             input: Input::default(),
             cursor: (0.0, 0.0),
         }
+    }
+
+    /// Hands the camera the events of one command or one whole turn (R-TURN-04). `by_human` is
+    /// true when a human at this screen made them: the camera then stays where the human put it.
+    pub fn watch(&mut self, events: &[Event], by_human: bool) {
+        self.follow
+            .watch(events, &self.sphere, by_human, self.trackball.orientation);
     }
 
     fn hud_info(&self, gpu: &Gpu) -> HudInfo {
@@ -253,9 +265,20 @@ impl App {
 
         self.ensure_scene(gpu);
 
-        // Inertia, idle drift and the animation clocks all advance here, so one redraw is one frame.
-        self.trackball.step(false);
-        let tick = self.clocks.advance(now_ms());
+        // Inertia, idle drift, the camera follow and the animation clocks all advance here, so one
+        // redraw is one frame, timed by one reading of the clock.
+        let now = now_ms();
+        if self.input.dragging {
+            // A finger or button on the planet takes it back from the follow, where it is.
+            self.follow.interrupt();
+        }
+        if let Some(orientation) = self.follow.step(now) {
+            self.trackball.orientation = orientation;
+            self.trackball.hold();
+        } else {
+            self.trackball.step(false);
+        }
+        let tick = self.clocks.advance(now);
         let (tw, th) = gpu.target_extent();
         let aspect = tw as f32 / th as f32;
         if let Some(renderer) = &self.renderer {
