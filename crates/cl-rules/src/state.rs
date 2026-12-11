@@ -69,7 +69,8 @@ pub enum VictoryRule {
 pub struct Settings {
     /// Factions in play, in turn order.
     pub factions: Vec<Faction>,
-    /// R-FOR-03: chance in percent that a forest tile seeds an adjacent empty tile each turn.
+    /// R-FOR-03: chance in percent that a forest tile seeds an adjacent empty tile each full round;
+    /// 100 and above always seed.
     pub forest_percent: u8,
     /// Victory rule.
     pub victory: VictoryRule,
