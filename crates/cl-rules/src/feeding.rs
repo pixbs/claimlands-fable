@@ -1,6 +1,5 @@
 //! R-ECO-04: town feeding. Runs during `EndTurn` for each territory of the ending faction, after
-//! its income; unit upkeep (R-UNIT-02/03) belongs between the two, because wheat feeds units
-//! before towns (R-ECO-05).
+//! its income and unit upkeep (R-UNIT-02/03), because wheat feeds units before towns (R-ECO-05).
 
 use cl_model::{Cover, TileId};
 
