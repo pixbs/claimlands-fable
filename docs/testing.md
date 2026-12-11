@@ -52,8 +52,8 @@ What makes the render repeatable:
 
 | Pinned | How |
 |---|---|
-| Browser | Playwright `1.63.0` in `xtask/screenshot/package.json`, which fixes the Chromium build; the script refuses any other version |
-| GPU | SwiftShader everywhere, even on machines with a GPU: it is the WebGPU adapter (`--use-webgpu-adapter=swiftshader`), and the compositor runs on ANGLE over SwiftShader's Vulkan (`--use-angle=vulkan --use-vulkan=swiftshader`), without which headless screenshots leave the WebGPU canvas out; the script fails if the page has no WebGPU adapter rather than let wgpu fall back to WebGL |
+| Browser | Playwright `1.63.0` in `xtask/screenshot/package.json`, which installs Chromium `153.0.8010.12`; that version is pinned beside it (`config.chromium`) and the script refuses any other, because a machine can hold a different build under the same revision name |
+| GPU | SwiftShader everywhere, even on machines with a GPU: it is the WebGPU adapter (`--use-webgpu-adapter=swiftshader`), the compositor runs on its Vulkan with no window-system surface (`--enable-features=Vulkan --use-vulkan=swiftshader --disable-vulkan-surface`), and ANGLE stays on it for GL (`--use-angle=swiftshader`). The GL compositor has no shared-image backing for a WebGPU swap chain in headless Chromium, so without the Vulkan one the device is destroyed on the first frame and the capture is blank. The script also fails if the page has no WebGPU adapter rather than let wgpu fall back |
 | Size | a 960 × 600 viewport at device pixel ratio 1, so a 320 × 200 target at the default pixel scale |
 | Clock | `performance.now()` frozen at 0 before the page loads: it is the game's only clock (`cl-app` `time::now_ms`), so the surf, the star flicker and every later animation stand still |
 | World and camera | the app's default world (`n = 8`, seed `8 × 7919`) and camera; no input for `planet`, twenty wheel notches in (clamped at the closest distance) for `close` |
@@ -66,7 +66,7 @@ SwiftShader compiles shaders for the CPU it runs on, so another x86-64 model may
 put a triangle-edge pixel on the other side. Any palette, lighting or geometry change moves far
 more: the unit tests in that file fail a six-unit shift of one colour over a small island, and
 moving the vignette's core colour (`cl-scenery` `SKY_CORE`) by six units of blue fails `planet` with
-120 321 pixels marked. On one machine, repeated renders are byte-identical.
+120 321 pixels marked. On one machine, repeated renders are byte-identical. The committed baselines are CI's own renders.
 
 CI (`ci.yml`, job `screenshot regression`) renders the `web` job's bundle, uploads `baseline/`,
 `actual/` and `diff/` (differing pixels in magenta over a dimmed render) as the `screenshot`

@@ -134,9 +134,6 @@ jobs:
           path: dist
       - name: compare with fixtures/baseline
         run: cargo xtask screenshot --check
-      - name: debug dump
-        if: always()
-        run: for f in target/screenshot/actual/*.png; do echo "BEGIN $f"; base64 -w 0 "$f"; echo; echo "END $f"; done
       - name: summary
         if: always()
         run: |
