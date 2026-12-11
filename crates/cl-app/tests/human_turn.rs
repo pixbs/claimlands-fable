@@ -439,3 +439,14 @@ proptest! {
         prop_assert_eq!(replayed.state(), state(&game));
     }
 }
+
+#[test]
+fn r_ui_01_a_moved_unit_is_no_longer_ready() {
+    let mut game = tiny();
+    recruit(&mut game, 1);
+    assert!(game.view().tile.unwrap().unit.unwrap().ready);
+    let to = *game.reach().iter().next().unwrap();
+    game.tap(Some(to)).unwrap();
+    let unit = game.view().tile.unwrap().unit.unwrap();
+    assert!(!unit.ready, "it moved: no move or upgrade left");
+}
