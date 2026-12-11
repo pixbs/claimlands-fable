@@ -1,8 +1,8 @@
 //! Capital capture and relocation: R-CAP-01, R-CAP-02.
 //!
 //! [`capture_capital`] runs when an enemy unit has entered a capital. [`relocate`] is the
-//! R-CAP-02 placement on its own, for any territory that has lost its capital; split handling
-//! (R-CAP-03) reuses it for the part that leaves the capital behind.
+//! R-CAP-02 placement on its own, for any territory without a capital; split and merge handling
+//! (`crate::territory`, R-CAP-03..05) reuses it for the parts that are left without one.
 
 use std::collections::VecDeque;
 
@@ -10,7 +10,8 @@ use cl_model::{Board, Cover, Faction, TileId};
 
 use crate::command::Event;
 use crate::constants::CAPTURE_GOLD_PERCENT;
-use crate::state::{GameState, Territory, Treasury, territories, territory_of};
+use crate::state::{GameState, Territory, Treasury, territory_of};
+use crate::territory::{Heir, split};
 
 /// R-CAP-02: the covers a new capital may replace, most preferred first. Forests never host one.
 const SITE_PREFERENCE: [Cover; 3] = [Cover::None, Cover::Town, Cover::Field];
@@ -31,11 +32,12 @@ pub(crate) fn capture_share(gold: i64) -> i64 {
 ///
 /// In order: the attacker's territory receives [`capture_share`] of the captured treasury (only
 /// if it has a capital to hold it), `at` becomes an empty tile, and each part of the victim's
-/// territory that touched `at` is resolved by R-CAP-02, largest first (ties: the lowest tile
-/// id). The first part that keeps a capital inherits the rest of the treasury: it pools it into
-/// a capital it already has, or founds one with `CapitalMoved { from: Some(at) }`. Later parts
-/// found theirs with an empty treasury and `CapitalMoved { from: None }`; parts of forest only
-/// dissolve. With no part left the rest of the treasury is lost.
+/// territory that touched `at` is resolved by R-CAP-02 and R-CAP-03 ([`split`]), largest first
+/// (ties: the lowest tile id). The first part that keeps a capital inherits the rest of the
+/// treasury: it pools it into a capital it already has, or founds one with
+/// `CapitalMoved { from: Some(at) }`. Later parts found theirs with `CapitalMoved { from: None }`
+/// and receive their R-CAP-03 share from the heir; parts of forest only dissolve. With no part
+/// left the rest of the treasury is lost.
 pub(crate) fn capture_capital(
     state: &mut GameState,
     board: &dyn Board,
@@ -87,52 +89,17 @@ pub(crate) fn capture_capital(
         to: Cover::None,
     });
 
-    let Some(victim) = victim else {
-        return events;
-    };
-    let around = board.neighbors(at);
-    let mut parts: Vec<Territory> = territories(state, board)
-        .into_iter()
-        .filter(|t| t.owner == victim && around.iter().any(|n| t.tiles.binary_search(n).is_ok()))
-        .collect();
-    // Territories are never empty, so `tiles[0]` is the part's lowest id.
-    parts.sort_by(|a, b| {
-        b.tiles
-            .len()
-            .cmp(&a.tiles.len())
-            .then(a.tiles[0].cmp(&b.tiles[0]))
-    });
-    let mut inheritance = Some(rest);
-    for part in parts {
-        if let Some(capital) = part.capital {
-            // A capital already stands in the part (two territories joined without R-CAP-04
-            // choosing between their capitals): the treasury pools there (R-CAP-05).
-            if let Some(rest) = inheritance.take() {
-                let pool = state.treasuries.entry(capital).or_default();
-                pool.gold += rest.gold;
-                pool.wheat += rest.wheat;
-                if rest != Treasury::default() {
-                    events.push(Event::TreasuryChanged {
-                        capital,
-                        gold: rest.gold,
-                        wheat: rest.wheat,
-                    });
-                }
-            }
-            continue;
-        }
-        // TODO(#29): R-CAP-03 shares the treasury among the parts of a split territory.
-        let (treasury, from) = match inheritance {
-            Some(rest) => (rest, Some(at)),
-            None => (Treasury::default(), None),
-        };
-        let (site, relocated) = relocate(state, board, &part, treasury, from);
-        if site.is_some() {
-            inheritance = None;
-        }
-        events.extend(relocated);
+    if let Some(victim) = victim {
+        events.extend(split(state, board, at, victim, Heir::Captured(rest)));
     }
     events
+}
+
+/// R-CAP-02: whether any of `tiles` may host a capital (anything but forest).
+pub(crate) fn can_host(state: &GameState, tiles: &[TileId]) -> bool {
+    tiles
+        .iter()
+        .any(|&t| SITE_PREFERENCE.contains(&state.tile(t).cover))
 }
 
 /// R-CAP-02: founds the capital of `part`, a territory without one, and gives it `treasury`.
@@ -301,6 +268,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::state::territories;
     use crate::{Settings, Unit};
 
     /// `0 – 1 – 2 – … – (n-1)`.
@@ -719,11 +687,13 @@ mod tests {
     }
 
     #[test]
-    fn r_cap_01_02_a_split_capture_founds_a_capital_in_every_part_and_the_largest_inherits() {
+    fn r_cap_01_02_03_a_split_capture_founds_a_capital_in_every_part_and_shares_the_rest() {
         let (board, mut state) = yellow_cross();
         let mut expected_rng = state.rng.clone();
         let short = if expected_rng.next_f64() < 0.5 { 1 } else { 3 };
         let events = capture(&mut state, &board, 0);
+        // 9 gold and 9 wheat are left after Red's 3 gold; the long arm 2–4–5 inherits them and
+        // hands the two-tile arm floor(9 × 2 / 5) = 3 of each (R-CAP-03).
         assert_eq!(
             events[3..],
             [
@@ -745,12 +715,25 @@ mod tests {
                     from: Cover::None,
                     to: Cover::Capital
                 },
+                Event::TreasuryChanged {
+                    capital: TileId(4),
+                    gold: -3,
+                    wheat: -3
+                },
+                Event::TreasuryChanged {
+                    capital: TileId(short),
+                    gold: 3,
+                    wheat: 3
+                },
             ],
             "{events:?}"
         );
         assert_eq!(state.treasuries[&TileId(6)], Treasury { gold: 8, wheat: 5 });
-        assert_eq!(state.treasuries[&TileId(4)], Treasury { gold: 9, wheat: 9 });
-        assert_eq!(state.treasuries[&TileId(short)], Treasury::default());
+        assert_eq!(state.treasuries[&TileId(4)], Treasury { gold: 6, wheat: 6 });
+        assert_eq!(
+            state.treasuries[&TileId(short)],
+            Treasury { gold: 3, wheat: 3 }
+        );
         assert_eq!(
             state.rng, expected_rng,
             "only the two-tile arm needed a draw"
@@ -789,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn r_cap_01_equal_parts_leave_the_treasury_with_the_lowest_tile_id() {
+    fn r_cap_01_03_equal_parts_leave_the_remainder_with_the_lowest_tile_id() {
         // Arms 1–3 and 2–4 are both two tiles long.
         let (board, mut state) = yellow_cross();
         state.tile_mut(TileId(5)).owner = None;
@@ -802,12 +785,19 @@ mod tests {
             })
             .unwrap();
         assert!([1, 3].contains(&heir.0), "{events:?}");
-        assert_eq!(state.treasuries[&heir], Treasury { gold: 9, wheat: 9 });
+        // Each arm's share is floor(9 × 2 / 4) = 4; the heir keeps the odd one.
+        assert_eq!(state.treasuries[&heir], Treasury { gold: 5, wheat: 5 });
+        let other = capitals(&state)
+            .into_iter()
+            .find(|c| [2, 4].contains(&c.0))
+            .unwrap();
+        assert_eq!(state.treasuries[&other], Treasury { gold: 4, wheat: 4 });
     }
 
     #[test]
-    fn r_cap_01_a_part_with_a_capital_of_its_own_pools_the_rest() {
-        // Two Yellow capitals in one territory: R-CAP-04 has not chosen between them yet.
+    fn r_cap_01_05_a_part_with_a_capital_of_its_own_pools_the_rest() {
+        // Two Yellow capitals in one territory, a state no command leaves behind (R-CAP-04):
+        // the arm that has one pools what is left (R-CAP-05) and shares it like any heir.
         let (board, mut state) = yellow_cross();
         capital(&mut state, 5, 1, 1);
         let rng = state.rng.clone();
@@ -817,13 +807,8 @@ mod tests {
             gold: 9,
             wheat: 9
         }));
-        assert_eq!(
-            state.treasuries[&TileId(5)],
-            Treasury {
-                gold: 10,
-                wheat: 10
-            }
-        );
+        // 1 + 9 pooled, minus floor(9 × 2 / 5) = 3 for the two-tile arm.
+        assert_eq!(state.treasuries[&TileId(5)], Treasury { gold: 7, wheat: 7 });
         assert_eq!(
             capitals(&state).len(),
             3,
