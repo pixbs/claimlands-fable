@@ -1,6 +1,7 @@
 //! Unit movement and claiming: R-UNIT-04, R-UNIT-10, R-FOR-02, R-BLD-03. Which tiles a unit
 //! may enter and what it takes there (R-UNIT-05..07) is `crate::capture`; what entering an enemy
-//! capital does (R-CAP-01, R-CAP-02) is `crate::capital`.
+//! capital does (R-CAP-01, R-CAP-02) is `crate::capital`; what a claim does to the territories
+//! around it (R-CAP-03..05) is `crate::territory`.
 //!
 //! One search serves both the UI and `apply`: [`reachable`] lists exactly the destinations for
 //! which `apply` accepts `Command::MoveUnit`, so highlighting, legal-command enumeration and the
@@ -11,11 +12,11 @@ use std::collections::VecDeque;
 use cl_model::{Board, Cover, TileId};
 
 use crate::apply::check_tile;
-use crate::capital::capture_capital;
 use crate::capture::{self, enters_enemy_capital, take};
 use crate::command::{Event, RuleError};
 use crate::constants::{MOVE_RANGE_CLAIM, MOVE_RANGE_OWN};
 use crate::state::{GameState, Unit};
+use crate::territory::settle_claim;
 
 // The search adds the claim step once, after the walk through the territory; a longer claim
 // would need a walk through foreign tiles, which R-UNIT-04 does not allow.
@@ -47,9 +48,10 @@ pub fn reachable(state: &GameState, board: &dyn Board, from: TileId) -> Vec<(Til
 
 /// R-UNIT-04 and R-UNIT-10: moves the unit on `from` to `to`, takes the enemy unit standing
 /// there (R-UNIT-06, R-UNIT-07), claims `to`, clears a forest (R-FOR-02), destroys a foreign
-/// field or town (R-BLD-03) and captures a foreign capital (R-CAP-01, R-CAP-02). Every check
-/// runs before the first write. A taken unit is reported before the move, so a view that
-/// replays the events in order removes it before the mover arrives on its tile.
+/// field or town (R-BLD-03), captures a foreign capital (R-CAP-01, R-CAP-02) and settles the
+/// territories the claim split or joined (R-CAP-03..05). Every check runs before the first
+/// write. A taken unit is reported before the move, so a view that replays the events in order
+/// removes it before the mover arrives on its tile.
 pub(crate) fn move_unit(
     state: &mut GameState,
     board: &dyn Board,
@@ -99,11 +101,15 @@ pub(crate) fn move_unit(
         });
         tile.cover = Cover::None;
     }
-    if captures_capital {
-        events.extend(capture_capital(state, board, to, previous_owner));
+    if foreign {
+        events.extend(settle_claim(
+            state,
+            board,
+            to,
+            previous_owner,
+            captures_capital,
+        ));
     }
-    // TODO(#29): a claim can split the previous owner's territory or join two of the mover's;
-    // capitals and treasuries are rebalanced here (R-CAP-03..05).
     Ok(events)
 }
 
@@ -292,6 +298,14 @@ mod tests {
             born: 0,
             acted: false,
         });
+    }
+
+    /// A capital founded at the start of the match with an empty treasury.
+    fn capital(state: &mut GameState, at: u32) {
+        let tile = state.tile_mut(TileId(at));
+        tile.cover = Cover::Capital;
+        tile.capital_born = Some(0);
+        state.treasuries.insert(TileId(at), Treasury::default());
     }
 
     fn mv(from: u32, to: u32) -> Command {
@@ -582,11 +596,12 @@ mod tests {
     fn r_unit_10_entering_claims_the_tile_from_nobody_or_an_enemy() {
         let board = GraphBoard::flower();
         let mut state = land(&board);
-        own(&mut state, Faction::Red, &[0]);
-        own(&mut state, Faction::Yellow, &[2]);
+        own(&mut state, Faction::Red, &[0, 1]);
+        own(&mut state, Faction::Yellow, &[2, 3]);
+        capital(&mut state, 1);
+        capital(&mut state, 3);
         put(&mut state, 0, UnitKind::Pawn, Faction::Red);
         put(&mut state, 1, UnitKind::Pawn, Faction::Red);
-        state.tile_mut(TileId(1)).owner = Some(Faction::Red);
         assert_eq!(
             apply(&mut state, &board, mv(0, 6)),
             Ok(vec![
@@ -628,12 +643,12 @@ mod tests {
     fn r_for_02_entering_a_forest_clears_it_inside_and_outside_the_territory() {
         let board = GraphBoard::flower();
         let mut state = land(&board);
-        own(&mut state, Faction::Red, &[0, 1]);
+        own(&mut state, Faction::Red, &[0, 1, 2]);
+        capital(&mut state, 0);
         state.tile_mut(TileId(1)).cover = Cover::Forest;
         state.tile_mut(TileId(4)).cover = Cover::Forest;
         put(&mut state, 0, UnitKind::Pawn, Faction::Red);
         put(&mut state, 2, UnitKind::Warrior, Faction::Red);
-        state.tile_mut(TileId(2)).owner = Some(Faction::Red);
         assert_eq!(
             apply(&mut state, &board, mv(0, 1)),
             Ok(vec![
@@ -675,16 +690,15 @@ mod tests {
     fn r_bld_03_an_enemy_field_entered_becomes_empty_an_own_field_stays() {
         let board = GraphBoard::flower();
         let mut state = land(&board);
-        own(&mut state, Faction::Red, &[0, 1]);
+        own(&mut state, Faction::Red, &[0, 1, 3, 6]);
         own(&mut state, Faction::Yellow, &[2]);
+        capital(&mut state, 0);
         state.tile_mut(TileId(1)).cover = Cover::Field;
         state.tile_mut(TileId(2)).cover = Cover::Field;
         state.tile_mut(TileId(4)).cover = Cover::Field; // unowned
         put(&mut state, 0, UnitKind::Pawn, Faction::Red);
         put(&mut state, 3, UnitKind::Pawn, Faction::Red);
-        state.tile_mut(TileId(3)).owner = Some(Faction::Red);
         put(&mut state, 6, UnitKind::Pawn, Faction::Red);
-        state.tile_mut(TileId(6)).owner = Some(Faction::Red);
 
         assert_eq!(
             apply(&mut state, &board, mv(0, 1)),
@@ -742,13 +756,16 @@ mod tests {
         }
     }
 
-    /// Red holds the centre of the flower; Yellow holds ring tiles 1–4: a town on 1, a pawn on
-    /// 2, a warrior on 3, a knight on 4. Tile 5 is a neutral town, tile 6 bare neutral land.
+    /// Red holds the centre of the flower, its capital; Yellow holds ring tiles 1–4: a town on
+    /// 1, a pawn on 2, a warrior on its capital 3, a knight on 4. Tile 5 is a neutral town, tile
+    /// 6 bare neutral land.
     fn front(attacker: UnitKind) -> (GraphBoard, GameState) {
         let board = GraphBoard::flower();
         let mut state = land(&board);
         own(&mut state, Faction::Red, &[0]);
         own(&mut state, Faction::Yellow, &[1, 2, 3, 4]);
+        capital(&mut state, 0);
+        capital(&mut state, 3);
         state.tile_mut(TileId(1)).cover = Cover::Town;
         state.tile_mut(TileId(5)).cover = Cover::Town;
         put(&mut state, 0, attacker, Faction::Red);
@@ -773,6 +790,17 @@ mod tests {
                     tile: TileId(2),
                     from: Some(Faction::Yellow),
                     to: Some(Faction::Red)
+                },
+                // The claim cuts Yellow's town on 1 off its capital: it becomes the capital of
+                // the new part (R-CAP-02, R-CAP-03), with no gold or wheat to share.
+                Event::CapitalMoved {
+                    from: None,
+                    to: TileId(1)
+                },
+                Event::CoverChanged {
+                    tile: TileId(1),
+                    from: Cover::Town,
+                    to: Cover::Capital
                 },
             ])
         );
@@ -887,6 +915,10 @@ mod tests {
     fn r_unit_06_r_cap_01_warriors_and_knights_capture_an_enemy_capital() {
         for attacker in [UnitKind::Pawn, UnitKind::Warrior, UnitKind::Knight] {
             let (board, mut state) = front(attacker);
+            // Yellow's capital stands on its town on 1 instead of on 3.
+            state.tile_mut(TileId(3)).cover = Cover::None;
+            state.tile_mut(TileId(3)).capital_born = None;
+            state.treasuries.remove(&TileId(3));
             for (at, gold) in [(0, 5), (1, 8)] {
                 let tile = state.tile_mut(TileId(at));
                 tile.cover = Cover::Capital;
@@ -1243,22 +1275,29 @@ mod tests {
                                     to: Cover::None,
                                 });
                             }
-                            if foreign && before.cover == Cover::Capital {
-                                // R-CAP-01 continues from the state the move leaves behind;
-                                // `crate::capital` tests what it does from there.
+                            if foreign {
+                                // R-CAP-01..05 continue from the state the move leaves behind;
+                                // `crate::capital` and `crate::territory` test what they do.
                                 let mut moved = state.clone();
                                 let tile = moved.tile_mut(to);
                                 tile.unit = Some(Unit { acted: true, ..unit });
                                 tile.owner = Some(unit.owner);
+                                if cleared {
+                                    tile.cover = Cover::None;
+                                }
                                 moved.tile_mut(from).unit = None;
                                 if let Some(v) = victim {
                                     *moved.stats.killed.entry(unit.owner).or_default() += 1;
                                     *moved.stats.lost.entry(v.owner).or_default() += 1;
                                 }
-                                expected.extend(capture_capital(&mut moved, &board, to, before.owner));
+                                let captured = before.cover == Cover::Capital;
+                                expected.extend(settle_claim(
+                                    &mut moved, &board, to, before.owner, captured,
+                                ));
                                 prop_assert_eq!(&events, &expected, "{} → {}", from, to);
                                 prop_assert_eq!(&after, &moved, "{} → {}", from, to);
-                                prop_assert_eq!(after.tile(to).cover, Cover::None);
+                                prop_assert_eq!(after.tile(to).owner, Some(unit.owner));
+                                prop_assert_eq!(after.tile(to).unit, Some(Unit { acted: true, ..unit }));
                                 continue;
                             }
                             prop_assert_eq!(&events, &expected, "{} → {}", from, to);

@@ -3,10 +3,12 @@
 
 mod app;
 pub mod camera;
+mod clipboard;
 pub mod clocks;
 pub mod dirty;
 pub mod edits;
 pub mod follow;
+pub mod game;
 pub mod glow;
 pub mod lifecycle;
 pub mod motion;
@@ -14,6 +16,7 @@ pub mod planet;
 pub mod platform;
 pub mod sample;
 pub mod space;
+mod start;
 mod time;
 pub mod victory;
 pub mod viewer;

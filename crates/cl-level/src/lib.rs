@@ -19,7 +19,7 @@ pub const FORMAT_VERSION: &str = "CL1";
 
 /// Default land share in percent (the prototype's `LAND_FRACTION`).
 pub const DEFAULT_LAND_PERCENT: u8 = 42;
-/// Default forest growth chance per forest tile per turn, in percent.
+/// Default forest growth chance per forest tile per full round, in percent (R-FOR-03).
 pub const DEFAULT_FOREST_PERCENT: u8 = 10;
 /// Default AI hostility (0–100).
 pub const DEFAULT_HOSTILITY: u8 = 50;
@@ -33,7 +33,7 @@ pub struct AiSpec {
     pub faction: Faction,
     /// 0 = passive, 100 = attacks at every chance.
     pub hostility: u8,
-    /// 0 = random legal moves, 3 = strongest tier.
+    /// 0 = passes, 1 = random legal moves, 3 = strongest tier (`docs/design/ai.md`).
     pub intelligence: u8,
 }
 
@@ -93,7 +93,7 @@ pub struct Level {
     pub ai: Vec<AiSpec>,
     /// Land share in percent for generation.
     pub land_percent: u8,
-    /// Forest growth chance in percent per forest tile per turn.
+    /// Forest growth chance in percent per forest tile per full round (R-FOR-03).
     pub forest_percent: u8,
     /// Victory rule.
     pub victory: Victory,

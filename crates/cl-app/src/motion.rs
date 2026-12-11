@@ -1070,11 +1070,9 @@ mod tests {
         });
         assert_eq!(roomy.end(), 400.0 + natural);
         let waiting = roomy.shown(100.0).next().unwrap().spot;
-        assert_eq!(
-            waiting,
-            Spot::on(TileId(0), unit_floor(Cover::None)),
-            "waits at home"
-        );
+        // At the floor the scene shows: the claim can found a capital at home (R-CAP).
+        let home = unit_floor(after.tile(TileId(0)).cover);
+        assert_eq!(waiting, Spot::on(TileId(0), home), "waits at home");
         // A busy turn's short window: shrunk to end with it.
         let tight = plan(Window {
             begin: 400.0,
@@ -1155,10 +1153,12 @@ mod tests {
         let frames = &world.frames;
         let (mut mesh, mut shifts) = (MeshData::default(), Vec::new());
         p.motion.pose(0.0, frames, &mut mesh, &mut shifts);
-        let floor = unit_floor(Cover::None) * frames.px;
         let lifted = |t: TileId| {
             let s = Stand::on(frames, t);
-            add(s.g, mul(s.up, floor))
+            add(
+                s.g,
+                mul(s.up, unit_floor(p.after.tile(t).cover) * frames.px),
+            )
         };
         let (tile, by) = shifts[0];
         assert_eq!(tile, to);

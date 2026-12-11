@@ -48,6 +48,7 @@ constant of the prototype) and in the crate that ports them; tests compare the t
 | Idle drift (optional) | 0.0009 rad per frame |
 | Reduced motion | drift, flicker and surf stop; see-through still follows zoom; the camera follow jumps instead of gliding |
 | Camera follow (R-TURN-04) | the planet turns along the shortest arc that brings the acted tile to the sub-camera point; glide 250 ms + 650 ms × angle / π, smoothstep; 450 ms rest per stop; at most 8 s per turn, every glide and rest scaled by one factor when more is queued |
+| Game HUD | every control at least 40 × 40 px (`cl_ui::MIN_TOUCH`); buttons 44 px high; the status panel centred at the top, the action bar centred at the bottom, both inside the safe area (`egui::Context::content_rect`) and clear of the open debug panels, which they give way to on screens too short for both |
 
 The stepped clocks (surf, flicker) fire on the first frame *strictly more* than their period after
 the previous step, and the next period counts from that frame — the prototype's
@@ -129,7 +130,7 @@ screen over a dimmed planet, and shows:
 | Rows of the table | the factions in play and every faction a statistic names, in turn order; a missing entry shows `0` | an eliminated faction keeps its row, and no statistic is dropped |
 | Faction colours | the swatches use `cl_scenery::FACTION_TINTS`, the tunic and banner colours; all text stays in the theme's colours | one colour per faction across planet and UI; the tints are too dark for text on the panel |
 | Size | at most 340 px wide, the screen less the 12 px gutters on a phone; buttons 40 px tall and at least as wide; the panel scrolls when the screen is shorter than it | touch targets of 40 px, as the painting rail's; fits a 320 × 568 phone in both orientations without scrolling |
-| Leaving | no close button; both buttons leave the screen. `NEW MATCH` goes to the main menu once #40 lands. `REPLAY` loads the match's recording (R-STAT-02) into the replay viewer (#44), which opens with the debug panels it lives behind, at the first command | a finished match has nothing else to do; the game HUD (#33) must keep the screen reachable once it can be dismissed |
+| Leaving | no close button; both buttons leave the screen. `NEW MATCH` goes to the main menu once #40 lands. `REPLAY` loads the match's recording (R-STAT-02) into the replay viewer (#44), which opens with the debug panels it lives behind, at the first command | a finished match has nothing else to do. In a match (#33) the screen is up whenever the finished match is on screen, so closing the replay brings it back, and only `NEW MATCH` leaves the match |
 | Behind the panel | a scrim of the page background at 160/255 covers the whole screen: the final board shows through, and no tap or drag reaches the planet or the HUD (`cl_ui::covers` reports the whole screen) | the match is over, so a tap has nothing to do; on a phone the panel would otherwise sit over half the painting rail |
 | Before the game loop | the web build's `?victory` query plays a scripted match (`cl_app::victory::SCRIPTED_LEVEL`) to a real R-VIC-01 win and opens its screen over the opening planet | the panel can be reviewed in a browser and on a phone before a match can be played |
 
