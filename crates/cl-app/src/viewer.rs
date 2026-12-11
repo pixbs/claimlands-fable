@@ -8,7 +8,7 @@ use cl_hexsphere::HexSphere;
 use cl_model::WorldSnapshot;
 use cl_rules::{Event, GameState};
 use cl_session::{Recording, Replay, Speed, command_line};
-use cl_ui::{ReplayAction, ReplayInfo, ReplayPanel};
+use cl_ui::{ReplayAction, ReplayInfo, ReplayPanel, TextSummary};
 
 /// Microseconds in a millisecond, for handing the frame clock to [`Replay::tick`].
 const MICROS_PER_MS: f64 = 1000.0;
@@ -152,23 +152,13 @@ impl Viewer {
         self.with_replay(Replay::pause);
     }
 
-    /// Picks up a finished clipboard read: the text goes into the box and is loaded.
+    /// Picks up a finished clipboard read: the text goes into the panel's buffer and is loaded.
     pub fn poll_clipboard(&mut self, panel: &mut ReplayPanel) {
         let Some(result) = self.pasted.borrow_mut().take() else {
             return;
         };
         match result {
-            Ok(text) if text.len() > MAX_PASTE_BYTES => {
-                panel.message = Some(format!(
-                    "the clipboard holds {} KiB; a recording is at most {} KiB",
-                    text.len() / 1024,
-                    MAX_PASTE_BYTES / 1024
-                ));
-            }
-            Ok(text) => {
-                panel.text = text;
-                self.load_text(panel);
-            }
+            Ok(text) => self.load_text(text, panel),
             Err(message) => panel.message = Some(message),
         }
     }
@@ -182,10 +172,7 @@ impl Viewer {
             self.jumped = true;
         }
         match action {
-            ReplayAction::Load(text) => {
-                panel.text = text;
-                self.load_text(panel);
-            }
+            ReplayAction::Load(text) => self.load_text(text, panel),
             ReplayAction::Sample => self.load(crate::sample::recording(), panel),
             ReplayAction::Paste => {}
             ReplayAction::SetSpeed(i) => {
@@ -214,12 +201,36 @@ impl Viewer {
         }
     }
 
-    /// Parses the text box and views it; on failure the previous recording stays and the error
-    /// goes to the panel.
-    fn load_text(&mut self, panel: &mut ReplayPanel) {
-        match Recording::parse(&panel.text) {
-            Ok(rec) => self.load(rec, panel),
-            Err(e) => panel.message = Some(e.to_string()),
+    /// Puts `text` in the panel's buffer, parses it and views it; on failure the previous
+    /// recording stays and the error goes to the panel. The buffer keeps the text whether or not it
+    /// loads, with its command count when it parses, for the summary of a text too long to edit;
+    /// only a text over [`MAX_PASTE_BYTES`] is refused before it reaches the buffer, whether PASTE
+    /// read it or it was pasted from the keyboard into the box.
+    fn load_text(&mut self, text: String, panel: &mut ReplayPanel) {
+        if text.len() > MAX_PASTE_BYTES {
+            panel.message = Some(format!(
+                "the clipboard holds {} KiB; a recording is at most {} KiB",
+                text.len() / 1024,
+                MAX_PASTE_BYTES / 1024
+            ));
+            return;
+        }
+        match Recording::parse(&text) {
+            Ok(rec) => {
+                let commands = rec.commands.len();
+                panel.set_text(
+                    text,
+                    Some(TextSummary {
+                        commands,
+                        turns: None,
+                    }),
+                );
+                self.load(rec, panel);
+            }
+            Err(e) => {
+                panel.set_text(text, None);
+                panel.message = Some(e.to_string());
+            }
         }
     }
 
@@ -229,7 +240,13 @@ impl Viewer {
         match Replay::load(recording) {
             Ok(mut r) => {
                 r.set_speed(self.speed);
-                panel.text = r.recording().to_string();
+                panel.set_text(
+                    r.recording().to_string(),
+                    Some(TextSummary {
+                        commands: r.len(),
+                        turns: Some(r.turns()),
+                    }),
+                );
                 panel.message = Some(format!("loaded {} commands", r.len()));
                 self.replay = Some(r);
                 // A fresh load is shown even when its start looks like the last world shown.
@@ -286,7 +303,14 @@ mod tests {
         assert_eq!(info.last, None);
         assert_eq!(info.speeds[info.speed], "2/s");
         assert_eq!(p.message.as_deref(), Some("loaded 3 commands"));
-        assert_eq!(p.text, text());
+        assert_eq!(p.text(), text());
+        assert_eq!(
+            p.summary(),
+            Some(TextSummary {
+                commands: 3,
+                turns: Some(1),
+            })
+        );
     }
 
     #[test]
@@ -299,10 +323,22 @@ mod tests {
             Some("line 1: the level line is missing")
         );
         assert_eq!(v.info().unwrap().position, 1, "the old recording stays");
-        v.act(ReplayAction::Load(format!("CLR1\n{TINY}\nY end\n")), &mut p);
+        // The buffer keeps what was loaded, and says only as much of it as was read.
+        assert_eq!((p.text(), p.summary()), ("CLR1\n", None));
+        let refused = format!("CLR1\n{TINY}\nY end\n");
+        v.act(ReplayAction::Load(refused.clone()), &mut p);
         assert_eq!(
             p.message.as_deref(),
             Some("replay: command 0 is Yellow's, but it is Red's turn")
+        );
+        assert_eq!(p.text(), refused);
+        assert_eq!(
+            p.summary(),
+            Some(TextSummary {
+                commands: 1,
+                turns: None,
+            }),
+            "it parses, so its commands are counted, but it never replays to a turn"
         );
     }
 
@@ -394,10 +430,10 @@ mod tests {
     fn r_stat_02_a_recording_round_trips_through_the_clipboard() {
         let (v, mut p) = loaded();
         // COPY hands the box to the clipboard; PASTE brings the clipboard back and loads it.
-        let copied = p.text.clone();
+        let copied = p.text().to_owned();
         let mut other = Viewer::default();
         *other.clipboard_slot().borrow_mut() = Some(Ok(copied));
-        p.text.clear();
+        p.set_text(String::new(), None);
         other.poll_clipboard(&mut p);
         assert_eq!(
             other.replay().unwrap().recording(),
@@ -409,12 +445,12 @@ mod tests {
         other.poll_clipboard(&mut p);
         assert_eq!(p.message.as_deref(), Some("no clipboard"), "read once");
         // A clipboard too big to be a recording is refused before it reaches the box.
-        let huge = format!("{}{}", p.text, " ".repeat(MAX_PASTE_BYTES));
+        let huge = format!("{}{}", p.text(), " ".repeat(MAX_PASTE_BYTES));
         let huge_kib = huge.len() / 1024;
-        *other.clipboard_slot().borrow_mut() = Some(Ok(huge));
-        p.text = "kept".into();
+        *other.clipboard_slot().borrow_mut() = Some(Ok(huge.clone()));
+        p.set_text("kept".into(), None);
         other.poll_clipboard(&mut p);
-        assert_eq!(p.text, "kept");
+        assert_eq!(p.text(), "kept");
         assert_eq!(
             p.message.as_deref(),
             Some(
@@ -425,6 +461,23 @@ mod tests {
                 )
                 .as_str()
             )
+        );
+        // The same text pasted from the keyboard into the box comes as a LOAD, refused alike.
+        p.message = None;
+        let loaded = other.replay().unwrap().recording().clone();
+        other.act(ReplayAction::Load(huge), &mut p);
+        assert_eq!(p.text(), "kept");
+        assert!(
+            p.message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("the clipboard holds ")),
+            "{:?}",
+            p.message
+        );
+        assert_eq!(
+            other.replay().unwrap().recording(),
+            &loaded,
+            "the old one stays"
         );
     }
 
@@ -486,10 +539,20 @@ mod tests {
         let mut p = ReplayPanel::default();
         *v.clipboard_slot().borrow_mut() = Some(Ok(full.clone()));
         v.poll_clipboard(&mut p);
-        let message = p.message.unwrap();
+        let message = p.message.clone().unwrap();
         assert!(
             message.starts_with("replay: command 0 is Blue's"),
             "{message}"
+        );
+        // Far too long to edit, it stays whole in the buffer behind its summary.
+        assert_eq!(p.text(), full);
+        assert!(p.summarised());
+        assert_eq!(
+            p.summary(),
+            Some(TextSummary {
+                commands: cl_session::MAX_COMMANDS,
+                turns: None,
+            })
         );
         // One command more is refused by the parser, on the line past the cap.
         let over = format!("{full}{longest}\r\n");

@@ -255,7 +255,7 @@ pub fn start() {
     let _ = console_log::init_with_level(log::Level::Info);
     let event_loop = winit::event_loop::EventLoop::new().expect("event loop");
     let attrs = attributes().with_append(true).with_prevent_default(true);
-    let mut app = App::new(attrs);
+    let mut app = App::new(attrs, Box::new(crate::save::WebStorage));
     let query = web_sys::window()
         .and_then(|w| w.location().search().ok())
         .unwrap_or_default();
@@ -273,11 +273,20 @@ fn android_main(android_app: android_activity::AndroidApp) {
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info),
     );
+    // The app's private files directory (`Context.getFilesDir`): no permission needed, and
+    // removed with the app.
+    let storage: Box<dyn crate::save::Storage> = match android_app.internal_data_path() {
+        Some(dir) => Box::new(crate::save::FileStorage::new(dir)),
+        None => {
+            log::warn!("autosave: no internal data path, the match is kept in memory only");
+            Box::new(crate::save::MemoryStorage::default())
+        }
+    };
     let event_loop = winit::event_loop::EventLoop::builder()
         .with_android_app(android_app)
         .build()
         .expect("event loop");
-    let mut app = App::new(attributes());
+    let mut app = App::new(attributes(), storage);
     event_loop.run_app(&mut app).expect("event loop");
 }
 
@@ -285,8 +294,20 @@ fn android_main(android_app: android_activity::AndroidApp) {
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
 pub extern "C" fn claimlands_main() {
+    // `HOME` is the app's sandbox container; `Library/Application Support` in it is where Apple
+    // puts files an app keeps for itself (backed up, never shown in the Files app). It does not
+    // exist until the first write creates it.
+    let storage: Box<dyn crate::save::Storage> = match std::env::var_os("HOME") {
+        Some(home) => Box::new(crate::save::FileStorage::new(
+            std::path::Path::new(&home).join("Library/Application Support"),
+        )),
+        None => {
+            log::warn!("autosave: no HOME, the match is kept in memory only");
+            Box::new(crate::save::MemoryStorage::default())
+        }
+    };
     let event_loop = winit::event_loop::EventLoop::new().expect("event loop");
-    let mut app = App::new(attributes());
+    let mut app = App::new(attributes(), storage);
     event_loop.run_app(&mut app).expect("event loop");
 }
 

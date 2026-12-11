@@ -80,6 +80,12 @@ impl Game {
         &self.session
     }
 
+    /// The session, changed behind the HUD's back: tests only.
+    #[cfg(test)]
+    pub(crate) fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
     /// The selected tile.
     pub fn selected(&self) -> Option<TileId> {
         self.selected
