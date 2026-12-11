@@ -314,6 +314,11 @@ impl Motion {
         let mut taken: Vec<(TileId, usize, UnitKind, Slot)> = Vec::new();
         // Where an event without a window starts: after the last followed stop so far.
         let mut cursor = 0.0_f64;
+        // Per tile, when the figure that was on it last has left it or gone down: a unit arriving
+        // or dropping in waits for that, so two figures never share a tile on screen. Within one
+        // command nothing waits; across the commands of one batch (a replay frame that played
+        // several) the order of the commands holds.
+        let mut free: Vec<f64> = vec![0.0; before.tiles.len()];
         let tiles = at.len();
         let in_board = move |t: TileId| t.index() < tiles;
 
@@ -339,7 +344,7 @@ impl Motion {
                     let Some(owner) = owners[tile.index()] else {
                         continue;
                     };
-                    let (begin, ms) = slot.fit(0.0, RECRUIT_MS);
+                    let (begin, ms) = slot.fit(free[tile.index()], RECRUIT_MS);
                     actors.push(Actor {
                         owner,
                         acts: vec![Timed {
@@ -393,7 +398,15 @@ impl Motion {
                         None => (vec![from, to], 0.0),
                     };
                     let floors = path.iter().map(|&t| floor(t)).collect();
-                    let (begin, ms) = slot.fit(actors[i].end(), natural);
+                    // A unit taken on `to` is still on its own way there, or the tile is still
+                    // being left: the taker sets off once it can arrive after them.
+                    let steps = (path.len() - 1) as f64;
+                    let mut ready = actors[i].end().max(free[to.index()] - natural);
+                    for &(_, victim, ..) in taken.iter().filter(|(t, ..)| *t == to) {
+                        ready = ready.max(actors[victim].end() - natural);
+                    }
+                    let (begin, ms) = slot.fit(ready, natural);
+                    free[from.index()] = free[from.index()].max(begin + ms / steps);
                     actors[i].acts.push(Timed {
                         begin,
                         ms,
@@ -413,6 +426,7 @@ impl Motion {
                         let floor = floor(to);
                         sink(&mut actors[victim], begin, ms, (to, floor), kind, look.pawn);
                     }
+                    free[to.index()] = free[to.index()].max(arrival);
                 }
                 Event::UnitDied { tile, cause, .. } if in_board(tile) => {
                     let Some(mut holder) = at[tile.index()].take() else {
@@ -426,6 +440,7 @@ impl Motion {
                             let (begin, ms) = slot.fit(actors[i].end(), DEATH_MS);
                             let at = (tile, floor(tile));
                             sink(&mut actors[i], begin, ms, at, holder.kind, look.pawn);
+                            free[tile.index()] = free[tile.index()].max(begin + ms);
                         }
                     }
                 }
@@ -955,6 +970,72 @@ mod tests {
             m.shown(arrival + DEATH_MS)
                 .any(|s| s.kind == UnitKind::Warrior)
         );
+    }
+
+    #[test]
+    fn in_a_batch_of_commands_the_taker_arrives_after_the_unit_it_takes() {
+        // A replay frame that played two commands: Yellow walks four tiles onto `t`, then Red
+        // takes it there from next door. The taker must not stand on `t` before its victim does.
+        let (sphere, mut state) = red_ring(UnitKind::Warrior);
+        let ring = within(&sphere, TileId(0), 3);
+        for id in state.ids().collect::<Vec<_>>() {
+            if !ring.contains(&id) {
+                state.tile_mut(id).owner = Some(Faction::Yellow);
+            }
+        }
+        state.tile_mut(TileId(0)).unit = None;
+        let r = *ring
+            .iter()
+            .find(|&&r| !within(&sphere, r, 1).iter().all(|t| ring.contains(t)))
+            .expect("a tile on the ring's edge");
+        let t = *within(&sphere, r, 1)
+            .iter()
+            .find(|t| !ring.contains(t))
+            .unwrap();
+        put(&mut state, r, UnitKind::Warrior, Faction::Red);
+        let yellow = |id: TileId| state.tile(id).owner == Some(Faction::Yellow);
+        let y = state
+            .ids()
+            .find(|&y| yellow(y) && move_path(&sphere, y, t, yellow).is_some_and(|p| p.len() == 5))
+            .expect("a yellow tile four steps from t");
+        put(&mut state, y, UnitKind::Pawn, Faction::Yellow);
+        let before = snapshot(&state, &sphere);
+        state.tile_mut(y).unit = None;
+        put(&mut state, t, UnitKind::Warrior, Faction::Red);
+        state.tile_mut(r).unit = None;
+        state.tile_mut(t).owner = Some(Faction::Red);
+        let after = snapshot(&state, &sphere);
+        let events = [
+            Event::UnitMoved { from: y, to: t },
+            Event::UnitDied {
+                tile: t,
+                kind: UnitKind::Pawn,
+                cause: DeathCause::Captured,
+            },
+            Event::UnitMoved { from: r, to: t },
+            Event::OwnerChanged {
+                tile: t,
+                from: Some(Faction::Yellow),
+                to: Some(Faction::Red),
+            },
+        ];
+        let m = Motion::plan(&before, &after, &sphere, &events, &[None; 4], &look());
+        let walk = 4.0 * STEP_MS;
+        assert_eq!(m.end(), walk + DEATH_MS);
+        let taker = |time: f64| m.shown(time).find(|s| s.kind == UnitKind::Warrior).unwrap();
+        // The taker waits next door, then steps in as the victim arrives.
+        assert_eq!(taker(0.0).spot, Spot::on(r, unit_floor(Cover::None)));
+        assert_eq!(
+            taker(walk - STEP_MS).spot,
+            Spot::on(r, unit_floor(Cover::None))
+        );
+        assert_eq!(taker(walk).spot, Spot::on(t, unit_floor(Cover::None)));
+        let victim = |time: f64| m.shown(time).find(|s| s.kind == UnitKind::Pawn);
+        assert_eq!(
+            victim(walk).unwrap().spot,
+            Spot::on(t, unit_floor(Cover::None))
+        );
+        assert_eq!(victim(walk + DEATH_MS), None);
     }
 
     #[test]
