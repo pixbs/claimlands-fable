@@ -333,6 +333,116 @@ mod tests {
         assert_eq!(drawn, legal);
     }
 
+    /// Pearson's chi-square of `counts` against equal expected frequencies.
+    fn chi_square(counts: &[usize]) -> f64 {
+        let total: usize = counts.iter().sum();
+        let expected = total as f64 / counts.len() as f64;
+        counts
+            .iter()
+            .map(|&c| {
+                let d = c as f64 - expected;
+                d * d / expected
+            })
+            .sum()
+    }
+
+    /// Upper bound for a chi-square statistic with `dof` degrees of freedom that a fair draw
+    /// exceeds with probability far below 0.1 %: the mean plus six standard deviations.
+    fn chi_square_bound(dof: usize) -> f64 {
+        dof as f64 + 6.0 * (2.0 * dof as f64).sqrt()
+    }
+
+    /// Draws `n` choices from one turn's stream of `policy` (the state never changes, so the
+    /// stream runs on) and counts how often each command of `pool` came up.
+    fn histogram(
+        policy: &mut RandomLegal,
+        state: &GameState,
+        board: &GraphBoard,
+        pool: &[Command],
+        n: usize,
+    ) -> Vec<usize> {
+        let mut counts = vec![0; pool.len()];
+        for _ in 0..n {
+            let cmd = policy.choose(state, board);
+            let i = pool.iter().position(|&c| c == cmd);
+            counts[i.unwrap_or_else(|| panic!("{cmd:?} is not in the pool"))] += 1;
+        }
+        counts
+    }
+
+    #[test]
+    fn random_legal_picks_uniformly_among_the_legal_commands() {
+        // No attack is legal at the start of the duel, so every hostility draws from all of them.
+        let (board, state) = duel(6);
+        let legal = legal_commands(&state, &board);
+        assert!(legal.len() > 5 && !legal.iter().any(|&c| is_attack(&state, c)));
+        for (seed, hostility) in [(1, 0), (2, 37), (3, 100)] {
+            let mut policy = RandomLegal::new(profile(hostility, 1), seed);
+            let counts = histogram(&mut policy, &state, &board, &legal, 200 * legal.len());
+            let chi = chi_square(&counts);
+            assert!(
+                chi < chi_square_bound(legal.len() - 1),
+                "hostility {hostility}: chi-square {chi:.1} for {counts:?}"
+            );
+        }
+        // The first draw of fresh policies, one per seed, is uniform too.
+        let mut counts = vec![0; legal.len()];
+        for seed in 0..(200 * legal.len()) as u32 {
+            let cmd = RandomLegal::new(profile(0, 1), seed).choose(&state, &board);
+            counts[legal.iter().position(|&c| c == cmd).unwrap()] += 1;
+        }
+        let chi = chi_square(&counts);
+        assert!(
+            chi < chi_square_bound(legal.len() - 1),
+            "first draws: {chi:.1} for {counts:?}"
+        );
+    }
+
+    #[test]
+    fn random_legal_attacks_at_the_hostility_rate_and_uniformly_within_each_pool() {
+        let (board, state, _) = with_attack();
+        let (attacks, rest): (Vec<_>, Vec<_>) = legal_commands(&state, &board)
+            .into_iter()
+            .partition(|&c| is_attack(&state, c));
+        assert!(!attacks.is_empty() && rest.len() > 5);
+        let all: Vec<_> = attacks.iter().chain(&rest).copied().collect();
+        let n = 20_000;
+        let mut policy = RandomLegal::new(profile(30, 1), 11);
+        let counts = histogram(&mut policy, &state, &board, &all, n);
+        let (hits, misses) = counts.split_at(attacks.len());
+        let rate = hits.iter().sum::<usize>() as f64 / n as f64;
+        // Six standard deviations of a binomial share of 20 000 draws at 0.3 is about 0.02.
+        assert!((rate - 0.3).abs() < 0.02, "attack rate {rate}");
+        if hits.len() > 1 {
+            assert!(
+                chi_square(hits) < chi_square_bound(hits.len() - 1),
+                "{hits:?}"
+            );
+        }
+        assert!(
+            chi_square(misses) < chi_square_bound(misses.len() - 1),
+            "{misses:?}"
+        );
+    }
+
+    #[test]
+    fn turn_streams_differ_between_factions_and_turns() {
+        // `cl-session` seeds faction `f` with `level seed + f`; no two seats nor two turns of
+        // one seat may share a stream, or opponents would mirror each other's draws.
+        for level_seed in [0u32, 1, 392, 0x9E37_79B9, u32::MAX - 2] {
+            let mut seen = BTreeSet::new();
+            for turn in 0..500 {
+                for faction in Faction::ALL {
+                    let seed = level_seed.wrapping_add(faction.index() as u32);
+                    assert!(
+                        seen.insert(turn_seed(seed, turn, faction)),
+                        "level seed {level_seed}: turn {turn} of {faction:?} repeats a stream"
+                    );
+                }
+            }
+        }
+    }
+
     /// [`duel`] plus a Red knight on 3, which borders Yellow's pawn on 4 and can take it.
     fn with_attack() -> (GraphBoard, GameState, Command) {
         let (board, mut state) = duel(6);

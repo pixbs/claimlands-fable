@@ -26,7 +26,8 @@ reads the `GameState` and `Board` and returns the next `Command`. Policies only 
 ## Testing
 Legality of every command a policy emits over scripted multi-turn duels; determinism across two
 runs and independence from earlier turns; ending the turn when only `EndTurn` is legal or the match
-is over; hostility 0 and 100; every legal command reachable. Whole tier-1 matches on random levels
+is over; hostility 0 and 100; every legal command reachable; uniform picks and the attack rate
+checked by chi-square over thousands of draws; distinct streams for every seat and turn. Whole tier-1 matches on random levels
 run in `cl-session/tests/ai_match.rs`. Behaviour tests of later tiers arrive with them (issues M5).
 
 ## Non-goals
