@@ -13,10 +13,10 @@ the same identifiers.
 |---|---|
 | `GameState` | Tiles, treasuries per capital, settings, stats, turn and current faction; `GameState::new(&snapshot, settings, seed)` |
 | `Command` | `MoveUnit`, `RecruitPawn`, `Upgrade`, `BuildTown`, `BuildField`, `EndTurn` |
-| `Event` | What a command changed, in order; the view layer marks dirty regions from these (`TownUnfed` marks a town that went hungry under R-ECO-04) |
+| `Event` | What a command changed, in order; the view layer marks dirty regions from these (`TownUnfed` marks a town that went hungry under R-ECO-04; `UnitDied { cause: Captured }` precedes the taker's `UnitMoved`) |
 | `RuleError` | Why a command was refused; `NotYetImplemented(rule id)` for rules still on the backlog |
 | `apply` | The only entry point that changes a state |
-| `reachable(&state, board, from)` | Legal `MoveUnit` destinations of the unit on `from` with their step counts (R-UNIT-04); `apply` accepts exactly these |
+| `reachable(&state, board, from)` | Legal `MoveUnit` destinations of the unit on `from` with their step counts (R-UNIT-04..07), takes included; `apply` accepts exactly these |
 | `territories(&state, board)` | Connected same-owner components with their capital, recomputed on demand |
 | `state.snapshot(frequency, seed)` | The `WorldSnapshot` the view reads |
 | `constants` | Every tunable number of the rules, named after its rule id |
