@@ -1,6 +1,6 @@
 #![allow(clippy::pedantic, clippy::print_stderr, clippy::print_stdout)]
-//! Property tests: any valid `Level` serialises to a line that parses back to the same `Level`, and
-//! the parser turns any text into a `Level` or an error, never a panic.
+//! Property tests: any valid `Level` serialises to a line that parses back to the same `Level`, no
+//! invalid one does, and the parser turns any text into a `Level` or an error, never a panic.
 
 use cl_level::{AiSpec, Level, TileDiff, Victory};
 use cl_model::world::tile_count;
@@ -112,6 +112,22 @@ fn level() -> impl Strategy<Value = Level> {
     })
 }
 
+/// Names that are valid, that hold the format's separators `;`, `=` and `,` anywhere, or that
+/// smuggle a whole field after a `;`, as a hand-built `Level` might.
+fn loose_name() -> impl Strategy<Value = String> {
+    let field = prop::sample::select(vec![
+        "", "n=4", "n=", "seed=3", "name=b", "human=R", "ai=Y:h1", "ai=Y:", "ai=B:i2,h3",
+        "tiles=1L", "tiles=", "tiles=1L,", "land=5", "victory=majority:5,5", "x=1", "=", ",",
+    ]);
+    prop_oneof![
+        "[A-Za-z0-9_.-]{1,8}",
+        "[A-Za-z0-9_.;=, -]{0,12}",
+        "[;=,]{1,4}",
+        ("[a-z.-]{0,3}", field, "[;=,]{0,2}")
+            .prop_map(|(head, field, tail)| format!("{head};{field}{tail}")),
+    ]
+}
+
 /// Levels with every field drawn from a range wider than the format allows, so that valid and
 /// invalid levels both come up.
 fn loose_level() -> impl Strategy<Value = Level> {
@@ -134,7 +150,7 @@ fn loose_level() -> impl Strategy<Value = Level> {
             unit,
         });
     (
-        prop::option::of("[A-Za-z0-9_.; -]{0,6}"),
+        prop::option::of(loose_name()),
         0..=14u8,
         0..=5u8,
         prop::collection::vec(faction(), 0..=3),
@@ -189,12 +205,39 @@ proptest! {
 
     #[test]
     fn validate_accepts_exactly_what_parse_accepts(level in loose_level()) {
-        let text = level.to_string();
-        match level.validate() {
-            Ok(()) => prop_assert_eq!(Level::parse(&text), Ok(level), "{}", text),
-            Err(e) => prop_assert!(Level::parse(&text).is_err(), "{} parses but validate says {}", text, e),
+        validate_decides_round_trip(level)?;
+    }
+
+    /// The same property on otherwise valid levels, so that the name alone decides (#121).
+    #[test]
+    fn validate_accepts_exactly_what_parse_accepts_for_any_name(
+        level in level(),
+        name in prop::option::of(loose_name()),
+    ) {
+        validate_decides_round_trip(Level { name, ..level })?;
+    }
+}
+
+/// `validate` is `Ok` exactly when the level round-trips. An invalid level's text is rejected,
+/// except where its name smuggles a whole field after a `;`: the grammar has no escaping, so that
+/// text is another level, which must then differ from the original.
+fn validate_decides_round_trip(level: Level) -> Result<(), TestCaseError> {
+    let text = level.to_string();
+    let parsed = Level::parse(&text);
+    match level.validate() {
+        Ok(()) => prop_assert_eq!(parsed, Ok(level), "{}", text),
+        Err(e) => {
+            prop_assert_ne!(&parsed, &Ok(level.clone()), "{} round-trips but validate says {}", text, e);
+            if let Ok(other) = parsed {
+                let name = level.name.as_deref().unwrap_or_default();
+                prop_assert!(
+                    name.contains(';') && name.contains('='),
+                    "{} parses as {} but validate says {}", text, other, e
+                );
+            }
         }
     }
+    Ok(())
 }
 
 /// Text built from the pieces of the format plus arbitrary characters, so that the parser meets
@@ -229,6 +272,8 @@ proptest! {
     #[test]
     fn parse_never_panics_and_what_it_accepts_round_trips(text in level_text()) {
         if let Ok(level) = Level::parse(&text) {
+            prop_assert!(!text.split(';').any(str::is_empty), "empty field accepted in {}", text);
+            prop_assert!(!text.contains(",,") && !text.contains("=,"), "empty entry accepted in {}", text);
             let canonical = level.to_string();
             prop_assert_eq!(Level::parse(&canonical), Ok(level.clone()), "{}", canonical);
             prop_assert!(level.validate().is_ok());
