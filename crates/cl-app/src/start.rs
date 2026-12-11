@@ -35,7 +35,7 @@ pub(crate) fn start_match(
     Session::start(level).map_err(|e| match e {
         // The level's own message already names the field; the wrapper's prefix adds nothing.
         SessionError::Level(e) => e.to_string(),
-        e @ SessionError::Replay { .. } => e.to_string(),
+        e => e.to_string(),
     })
 }
 
