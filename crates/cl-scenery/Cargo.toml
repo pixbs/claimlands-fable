@@ -1,6 +1,6 @@
 [package]
 name = "cl-scenery"
-description = "Procedural meshes from a world snapshot: terrain, cliffs, surf, fields, forests, villages, clouds, atmosphere, borders, space"
+description = "Procedural meshes from a world snapshot: terrain, cliffs, surf, fields, forests, villages, units, availability stars, clouds, atmosphere, borders, space"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

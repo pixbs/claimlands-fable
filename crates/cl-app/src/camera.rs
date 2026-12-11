@@ -96,6 +96,26 @@ impl Camera {
     pub fn view_proj(&self, aspect: f32) -> [f32; 16] {
         (self.projection(aspect) * self.view()).to_cols_array()
     }
+
+    /// The ray through a point of the screen in normalised device coordinates (`x` right, `y` up,
+    /// both `-1..1`), as `Raycaster.setFromCamera`: from the near plane, unit length, in world
+    /// space.
+    pub fn ray(&self, aspect: f32, ndc: (f32, f32)) -> (Vec3, Vec3) {
+        let inv = (self.projection(aspect) * self.view()).inverse();
+        // wgpu's clip depth runs 0..1, so the near plane is at 0.
+        let near = inv.project_point3(Vec3::new(ndc.0, ndc.1, 0.0));
+        let far = inv.project_point3(Vec3::new(ndc.0, ndc.1, 1.0));
+        (near, (far - near).normalize())
+    }
+}
+
+/// A position in logical pixels to normalised device coordinates for a `size` logical pixels
+/// screen: the prototype's `ndcFrom`.
+pub fn ndc(at: (f32, f32), size: (f32, f32)) -> (f32, f32) {
+    (
+        at.0 / size.0.max(1.0) * 2.0 - 1.0,
+        -(at.1 / size.1.max(1.0)) * 2.0 + 1.0,
+    )
 }
 
 /// The planet's orientation and the flick that is still decaying.
@@ -158,6 +178,12 @@ impl Trackball {
     pub fn model(&self) -> [f32; 16] {
         Mat4::from_quat(self.orientation).to_cols_array()
     }
+
+    /// A world-space ray in the planet's own frame, where its meshes are built.
+    pub fn to_planet(&self, (origin, dir): (Vec3, Vec3)) -> (Vec3, Vec3) {
+        let inv = self.orientation.inverse();
+        (inv * origin, inv * dir)
+    }
 }
 
 /// Distance between two pointers, the pinch measure.
@@ -193,6 +219,47 @@ mod tests {
             c.wheel(-1.0);
         }
         assert_eq!(c.distance(), DIST_MIN);
+    }
+
+    #[test]
+    fn the_centre_ray_runs_down_the_axis() {
+        let c = Camera::default();
+        let (o, d) = c.ray(1.5, (0.0, 0.0));
+        assert!(
+            (o - Vec3::new(0.0, 0.0, DIST_START - NEAR)).length() < 1e-4,
+            "{o}"
+        );
+        assert!((d - Vec3::NEG_Z).length() < 1e-5, "{d}");
+        // A point right of centre leans right, one above leans up.
+        assert!(c.ray(1.5, (0.5, 0.0)).1.x > 0.0);
+        assert!(c.ray(1.5, (0.0, 0.5)).1.y > 0.0);
+        // The edge of the screen is half the field of view off the axis, vertically.
+        let (_, top) = c.ray(1.5, (0.0, 1.0));
+        let half = (FOV_DEG / 2.0).to_radians();
+        assert!((top.angle_between(Vec3::NEG_Z) - half).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ndc_follows_nd_from() {
+        assert_eq!(ndc((0.0, 0.0), (800.0, 600.0)), (-1.0, 1.0));
+        assert_eq!(ndc((800.0, 600.0), (800.0, 600.0)), (1.0, -1.0));
+        assert_eq!(ndc((400.0, 300.0), (800.0, 600.0)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_ray_turns_into_the_planets_frame() {
+        let mut t = Trackball::default();
+        t.spin_by(std::f32::consts::FRAC_PI_2, 0.0);
+        // The planet turned a quarter about +y, so the camera's -z looks along the planet's +x… or
+        // -x: whichever it is, turning the result back by the orientation recovers the ray.
+        let ray = (Vec3::new(0.0, 0.0, 3.0), Vec3::NEG_Z);
+        let (o, d) = t.to_planet(ray);
+        assert!((t.orientation * o - ray.0).length() < 1e-5);
+        assert!((t.orientation * d - ray.1).length() < 1e-5);
+        assert!(
+            d.z.abs() < 1e-5,
+            "a quarter turn moves the ray off the z axis: {d}"
+        );
     }
 
     #[test]
