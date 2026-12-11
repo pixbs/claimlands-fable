@@ -6,12 +6,13 @@
 //! previous owner's parts are resolved by [`split`], the mover's territory by [`join`].
 
 use std::collections::VecDeque;
+use std::ops::ControlFlow;
 
 use cl_model::{Board, Cover, Faction, TileId};
 
 use crate::capital::{can_host, capture_capital, relocate};
 use crate::command::Event;
-use crate::state::{GameState, Territory, Treasury, component, territory_of};
+use crate::state::{GameState, Territory, Treasury, component, flood_until, territory_of};
 
 /// Where the treasury shared among the parts of a split territory comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,12 @@ pub(crate) enum Heir {
 /// (R-UNIT-10): R-CAP-01 if `at` held an enemy capital (`captured`), otherwise R-CAP-03 for the
 /// territory of `previous`, the tile's former owner; then R-CAP-04 and R-CAP-05 for the
 /// mover's territory around `at`.
+///
+/// Most claims change no capital: the former owner's land around `at` stays in one piece with
+/// its capital, and the mover's territory still has exactly one. [`split_is_settled`] and
+/// [`join_is_settled`] recognise those claims with a walk that collects nothing and stops as
+/// soon as it can, so [`split`] and [`join`] run only where they have work to do and the
+/// result is the same as running them every time.
 pub(crate) fn settle_claim(
     state: &mut GameState,
     board: &dyn Board,
@@ -39,12 +46,88 @@ pub(crate) fn settle_claim(
         capture_capital(state, board, at, previous)
     } else {
         match previous {
-            Some(owner) => split(state, board, at, owner, Heir::Kept),
-            None => Vec::new(),
+            Some(owner) if !split_is_settled(state, board, at, owner) => {
+                split(state, board, at, owner, Heir::Kept)
+            }
+            Some(_) | None => Vec::new(),
         }
     };
-    events.extend(join(state, board, at));
+    if !join_is_settled(state, board, at) {
+        events.extend(join(state, board, at));
+    }
     events
+}
+
+/// Whether `split(state, board, at, owner, Heir::Kept)` would change nothing: the tiles of
+/// `owner` around `at` are none, or they lie in one territory that holds a capital.
+///
+/// Neighbours of `at` that touch one another, directly or through other such neighbours, are in
+/// one territory without a walk; that settles the common claim at the edge of a territory. The
+/// walk from the first neighbour then stops as soon as it has met a capital and every other
+/// neighbour, and walks the whole territory only when the claim did cut it.
+pub(crate) fn split_is_settled(
+    state: &GameState,
+    board: &dyn Board,
+    at: TileId,
+    owner: Faction,
+) -> bool {
+    let around: Vec<TileId> = board
+        .neighbors(at)
+        .iter()
+        .copied()
+        .filter(|&n| state.tile(n).owner == Some(owner))
+        .collect();
+    let Some(&first) = around.first() else {
+        return true;
+    };
+    // Grow the set of neighbours known to share `first`'s territory through direct contacts.
+    let mut joined = vec![first];
+    let mut next = 0;
+    while let Some(&id) = joined.get(next) {
+        next += 1;
+        for &other in &around {
+            if !joined.contains(&other) && board.neighbors(id).contains(&other) {
+                joined.push(other);
+            }
+        }
+    }
+    let mut pending = around.len() - joined.len();
+    let mut capital = false;
+    let mut seen = vec![false; state.tiles.len()];
+    let walked = flood_until(state, board, first, &mut seen, |id| {
+        capital |= state.tile(id).cover == Cover::Capital;
+        if !joined.contains(&id) && around.contains(&id) {
+            pending -= 1;
+        }
+        if capital && pending == 0 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    walked.is_break()
+}
+
+/// Whether `join(state, board, at)` would change nothing: `at` is unowned, or its territory
+/// holds exactly one capital. Walks that territory, collecting nothing and stopping at a
+/// second capital.
+pub(crate) fn join_is_settled(state: &GameState, board: &dyn Board, at: TileId) -> bool {
+    if state.tile(at).owner.is_none() {
+        return true;
+    }
+    let mut capitals = 0;
+    let mut seen = vec![false; state.tiles.len()];
+    let walked = flood_until(state, board, at, &mut seen, |id| {
+        if state.tile(id).cover == Cover::Capital {
+            capitals += 1;
+        }
+        if capitals > 1 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    walked.is_continue() && capitals == 1
 }
 
 /// R-CAP-03: `owner` has just lost `at`; resolves each of its territories that touched `at`.
@@ -174,7 +257,12 @@ fn inherit(
 
 /// Moves `amount` from the treasury on `from` to the one on `to`, reported as a debit and a
 /// credit. Nothing moves and nothing is reported for an empty amount.
-fn transfer(state: &mut GameState, from: TileId, to: TileId, amount: Treasury) -> Vec<Event> {
+pub(crate) fn transfer(
+    state: &mut GameState,
+    from: TileId,
+    to: TileId,
+    amount: Treasury,
+) -> Vec<Event> {
     if amount == Treasury::default() {
         return Vec::new();
     }
@@ -255,14 +343,10 @@ fn merge(
     capitals: &[TileId],
     at: TileId,
 ) -> Vec<Event> {
-    let distance = steps_within(board, &territory.tiles, at, None);
-    let size = component_sizes(board, &territory.tiles, at);
-    let local = |id: TileId| {
-        territory
-            .tiles
-            .binary_search(&id)
-            .expect("capitals are in the territory")
-    };
+    let local = Local::new(state.tiles.len(), &territory.tiles);
+    let distance = steps_within(board, &local, at, None);
+    let size = component_sizes(board, &local, &territory.tiles, at);
+    let local = |id: TileId| local.get(id).expect("capitals are in the territory");
     let stays = capitals
         .iter()
         .copied()
@@ -295,30 +379,56 @@ fn merge(
     events
 }
 
-/// Steps from `from` to each of `tiles` (ascending ids), walking through `tiles` only and never
-/// through `blocked`; `None` where unreachable.
+/// Board id → position in a set of tiles, so searches over the set work on arrays of its size
+/// and look a tile up in constant time.
+struct Local {
+    /// Per board id: the position in the set, or `u32::MAX` outside it.
+    at: Vec<u32>,
+    /// Tiles in the set.
+    len: usize,
+}
+
+impl Local {
+    fn new(board_tiles: usize, tiles: &[TileId]) -> Self {
+        let mut at = vec![u32::MAX; board_tiles];
+        for (k, &id) in tiles.iter().enumerate() {
+            at[id.index()] = u32::try_from(k).expect("tile counts fit a u32");
+        }
+        Self {
+            at,
+            len: tiles.len(),
+        }
+    }
+
+    /// The position of `id` in the set; `None` outside it.
+    fn get(&self, id: TileId) -> Option<usize> {
+        let &k = self.at.get(id.index())?;
+        (k != u32::MAX).then_some(k as usize)
+    }
+}
+
+/// Steps from `from` to each tile of the set `local` (by position), walking through the set
+/// only and never through `blocked`; `None` where unreachable.
 fn steps_within(
     board: &dyn Board,
-    tiles: &[TileId],
+    local: &Local,
     from: TileId,
     blocked: Option<TileId>,
 ) -> Vec<Option<u32>> {
-    let mut steps = vec![None; tiles.len()];
-    let Ok(start) = tiles.binary_search(&from) else {
+    let mut steps = vec![None; local.len];
+    let Some(start) = local.get(from) else {
         return steps;
     };
     steps[start] = Some(0);
     let mut queue = VecDeque::from([from]);
     while let Some(id) = queue.pop_front() {
-        let walked = steps[tiles
-            .binary_search(&id)
-            .expect("queued tiles are in the set")]
-        .expect("queued tiles have a step count");
+        let walked = steps[local.get(id).expect("queued tiles are in the set")]
+            .expect("queued tiles have a step count");
         for &next in board.neighbors(id) {
             if Some(next) == blocked {
                 continue;
             }
-            if let Ok(k) = tiles.binary_search(&next)
+            if let Some(k) = local.get(next)
                 && steps[k].is_none()
             {
                 steps[k] = Some(walked + 1);
@@ -329,15 +439,16 @@ fn steps_within(
     steps
 }
 
-/// For each of `tiles` (ascending ids), the size of the territory it belonged to before `at`
-/// joined them: its connected component of `tiles` without `at`. Zero for `at` itself.
-fn component_sizes(board: &dyn Board, tiles: &[TileId], at: TileId) -> Vec<usize> {
+/// For each of `tiles` (ascending ids, the set `local`), the size of the territory it belonged
+/// to before `at` joined them: its connected component of `tiles` without `at`. Zero for `at`
+/// itself.
+fn component_sizes(board: &dyn Board, local: &Local, tiles: &[TileId], at: TileId) -> Vec<usize> {
     let mut size = vec![0; tiles.len()];
     for (k, &id) in tiles.iter().enumerate() {
         if id == at || size[k] != 0 {
             continue;
         }
-        let reach = steps_within(board, tiles, id, Some(at));
+        let reach = steps_within(board, local, id, Some(at));
         let members: Vec<usize> = (0..tiles.len()).filter(|&j| reach[j].is_some()).collect();
         for &j in &members {
             size[j] = members.len();
