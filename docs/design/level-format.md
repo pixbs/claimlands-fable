@@ -118,6 +118,7 @@ the starting territories. `crates/cl-level/tests/campaign.rs` holds every level 
 | Each faction reaches at least 40 land tiles before any rival, and the smallest such share is at least 75 % of the largest | enough land to grow, and nobody boxed in |
 | No rival's share holds more fields than Red's | the human never starts poorer than an AI |
 
-Walkable land is land without a town: a pawn cannot enter a town (R-UNIT-05), so the unowned towns
-of a generated world are walls for a starting faction. Distances and shares are measured over
+Walkable land is land without a town: a pawn cannot enter a town outside its territory (R-UNIT-05),
+so the unowned towns of a generated world are walls for a starting faction until it has warriors
+(R-UNIT-06). Distances and shares are measured over
 walkable land, and each tile counts for the faction that reaches it first, ties for nobody.

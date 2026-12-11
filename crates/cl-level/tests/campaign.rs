@@ -40,7 +40,8 @@ fn capitals(world: &WorldSnapshot) -> Vec<(TileId, Faction)> {
 }
 
 /// Whether a pawn can walk onto the tile: land without a town (R-UNIT-05). Unowned towns are walls
-/// for a starting faction, so they count as such for every distance and share below.
+/// for a starting faction until it has warriors (R-UNIT-06), so they count as such for every
+/// distance and share below.
 fn walkable(world: &WorldSnapshot, t: TileId) -> bool {
     let tile = world.tile(t);
     tile.terrain.is_land() && tile.cover != Cover::Town
