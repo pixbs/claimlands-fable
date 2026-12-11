@@ -18,7 +18,7 @@ territory outline and the space pass.
 | `cover_zones`, `zone_frame`, `ZoneFrame::{to2, to3, to2e, to3e}`, `ring_normal` | `coverZones`, `zoneFrame`, `ringNormal` | ported |
 | `poly`: `clip_half`, `clip_to_hull`, `trim_convex`, `dedupe`, `mitre_offset`, `parcel_split`, `poly_area`, `poly_thickness`, `hull_at` | the 2D convex polygon kit | ported |
 | `build_houses(&sphere, &frames, &snapshot, px, seed)` -> `Option<Houses>` (every house and wing in one mesh, plus zone, tile, house and wing counts) | `buildHouses` | ported |
-| `build_border(&sphere, &frames, &snapshot)` (outline ribbons, positions only), `cover_lift(&frames, &snapshot, tile)`, `hover_ring(&sphere, &frames, &snapshot, tile)` -> one `[f32; 3]` per corner for a line loop, `paint_territory(&mut terrain, &snapshot)` / `territory_tint(owned)`, `TERRITORY_COLOR`, `HOVER_COLOR` | `rebuildBorder`, `coverLift`, `setRing`, `paintTile` | ported |
+| `build_border(&sphere, &frames, &snapshot)` (outline ribbons, positions only), `cover_lift(&frames, &snapshot, tile)`, `hover_ring(&sphere, &frames, &snapshot, tile)` -> one `[f32; 3]` per corner for a line loop, `paint_tile(&mut terrain, &snapshot, tile)` (one tile whose owner changed) / `paint_territory(&mut terrain, &snapshot)` (every tile, after a terrain rebuild) / `territory_tint(owned)`, `TERRITORY_COLOR`, `HOVER_COLOR` | `rebuildBorder`, `coverLift`, `setRing`, `paintTile` | ported |
 | `build_space(w, h)` -> `Space` (vignette, star quads, `Star` list), `step_stars(&mut colors, &list, t)` | `buildSpace`, `stepStars` | ported |
 | `pick(ray, …)` | raycast to tile via `faceTile` / `wallTile` | issue M1 |
 | `Shell` | radius plus mesh, for shells whose radius the app needs | ported |
@@ -55,8 +55,9 @@ territory outline and the space pass.
   faction's connected land reads as one shape; where two factions meet, both draw their side. The
   outline rides `cover_lift` above the facet, the hover ring 15 % higher still (at least 0.4 % of
   the radius). A capital lifts like a village until its castle mesh exists (#72).
-- Territory never rebuilds the terrain: `paint_territory` rewrites the ground's vertex colours in
-  place through `vertex_start` / `vertex_count`, and only the border mesh is rebuilt.
+- Territory never rebuilds the terrain: `paint_tile` rewrites one tile's ground vertex colours in
+  place through `vertex_start` / `vertex_count`, and only the border mesh is rebuilt. A rebuilt
+  terrain comes out white, so `paint_territory` repaints every tile after it.
 - The backdrop is the one builder in clip space rather than world space, and the one whose input is
   the render target rather than the world: its stars are quads snapped to the render-pixel lattice,
   so a new target size means a new star field. The prototype's plane is indexed and `MeshData` is
@@ -75,10 +76,9 @@ where the prototype passes `(0,0,1)`, and pinning it would pin the shim. The bac
 float for float at both fixture sizes — vignette, star quads, the whole `Star` list, and the star
 colours after two flicker steps. The territory outline is pinned against `n4-s31676-border.json`
 (exact hash, plus `coverLift` for every tile to the bit) and the hover ring against
-`n4-s31676-ring.json` (a pentagon and a wooded tile). Both fixtures were taken in the `n4-s1234`
-world despite their name: the prototype caches one world per frequency and the harness builds
-`n4-s1234` after `n4-s31676`, so its `rebuild(4)` gets the later one; a test pins that by matching
-the fixture's `owned` list. The polygon kit and the zone machinery carry unit tests on hand-made
+`n4-s31676-ring.json` (a pentagon and a wooded tile). A test checks the fixture's `owned` list
+against that world's land: the prototype keeps one world per frequency, so a harness that builds
+another n = 4 world last would otherwise take them in the wrong world unnoticed. The polygon kit and the zone machinery carry unit tests on hand-made
 shapes, where the expected answer can be read off by hand.
 
 ## Non-goals

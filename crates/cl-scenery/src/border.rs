@@ -105,9 +105,23 @@ pub fn build_border(sphere: &HexSphere, frames: &Frames, snapshot: &WorldSnapsho
     out
 }
 
-/// The prototype's `paintTile` for every tile: claimed ground takes [`TERRITORY_TINT`], the rest
-/// goes back to plain white. Writes the ground's vertex colours through `vertex_start` and
-/// `vertex_count`, so a territory change needs no rebuild of the terrain.
+/// The prototype's `paintTile`: `tile`'s ground takes [`TERRITORY_TINT`] if it is claimed and goes
+/// back to plain white if not. Writes the ground's vertex colours in place through `vertex_start`
+/// and `vertex_count`, so a territory change needs no rebuild of the terrain; call it for each tile
+/// whose owner changed.
+///
+/// # Panics
+/// If `tile` is out of range for `terrain` or `snapshot`.
+pub fn paint_tile(terrain: &mut Terrain, snapshot: &WorldSnapshot, tile: TileId) {
+    let rgb = territory_tint(snapshot.tile(tile).owner.is_some());
+    let start = terrain.vertex_start[tile.index()] * 3;
+    let end = start + terrain.vertex_count[tile.index()] * 3;
+    for c in terrain.mesh.colors[start..end].as_chunks_mut::<3>().0 {
+        *c = rgb;
+    }
+}
+
+/// [`paint_tile`] for every tile, as after [`crate::build_terrain`], whose ground comes out white.
 ///
 /// # Panics
 /// If `terrain` was not built from a snapshot with as many tiles as `snapshot`.
@@ -117,13 +131,8 @@ pub fn paint_territory(terrain: &mut Terrain, snapshot: &WorldSnapshot) {
         snapshot.tiles.len(),
         "terrain built for this world"
     );
-    for (i, state) in snapshot.tiles.iter().enumerate() {
-        let rgb = territory_tint(state.owner.is_some());
-        let start = terrain.vertex_start[i] * 3;
-        let end = start + terrain.vertex_count[i] * 3;
-        for c in terrain.mesh.colors[start..end].as_chunks_mut::<3>().0 {
-            *c = rgb;
-        }
+    for tile in snapshot.ids() {
+        paint_tile(terrain, snapshot, tile);
     }
 }
 
@@ -283,7 +292,7 @@ mod tests {
             snapshot.tile_mut(id).cover = cover;
             cover_lift(&frames, &snapshot, id)
         };
-        assert_eq!(at(Cover::None), BARE_LIFT);
+        assert_eq!(at(Cover::None), BARE_LIFT * RADIUS);
         assert_eq!(at(Cover::Field), texel * FIELD_LIFT_PX);
         assert_eq!(at(Cover::Forest), texel * 16.5);
         assert_eq!(at(Cover::Town), texel * 15.5);
@@ -333,5 +342,29 @@ mod tests {
         snapshot.tiles[3].owner = None;
         paint_territory(&mut terrain, &snapshot);
         assert_eq!(terrain.mesh.colors, plain);
+    }
+
+    #[test]
+    fn painting_one_tile_leaves_the_others_alone() {
+        use cl_pixelart::build_terrain_atlas;
+        let (sphere, mut snapshot, frames) = land(2);
+        let atlas = build_terrain_atlas(&sphere, &frames, &snapshot, 1.0);
+        let mut terrain = crate::build_terrain(&sphere, &frames, &snapshot, &atlas);
+        // Claimed in the snapshot but only tile 7 repainted: the rest keep their colours.
+        snapshot.tiles[7].owner = Some(Faction::Blue);
+        snapshot.tiles[8].owner = Some(Faction::Blue);
+        paint_tile(&mut terrain, &snapshot, TileId(7));
+        let mut warm = 0;
+        for (i, c) in terrain.mesh.colors.as_chunks::<3>().0.iter().enumerate() {
+            let tile = terrain.mesh.face_tile[i / 3];
+            assert_eq!(*c, territory_tint(tile.index() == 7), "vertex {i}");
+            warm += usize::from(tile.index() == 7);
+        }
+        assert_eq!(warm, terrain.vertex_count[7]);
+        // Repainting everything picks up tile 8 too and agrees with tile-by-tile painting.
+        paint_tile(&mut terrain, &snapshot, TileId(8));
+        let by_tile = terrain.mesh.colors.clone();
+        paint_territory(&mut terrain, &snapshot);
+        assert_eq!(terrain.mesh.colors, by_tile);
     }
 }
