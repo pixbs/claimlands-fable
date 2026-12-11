@@ -52,7 +52,9 @@ fn recording_at_the_cap() -> Recording {
                 break;
             }
             picks += 1;
-            session.apply(legal[picks * PICK_STRIDE % legal.len()]).unwrap();
+            session
+                .apply(legal[picks * PICK_STRIDE % legal.len()])
+                .unwrap();
             len += 1;
         }
         session.apply(Command::EndTurn).unwrap();
@@ -92,6 +94,9 @@ fn r_stat_02_a_recording_at_the_cap_replays_under_a_second() {
     println!("Replay::load: {load_time:?}");
     assert_eq!(replay.len(), MAX_COMMANDS);
 
-    assert!(replay_time < REPLAY_BUDGET, "Session::replay took {replay_time:?}");
+    assert!(
+        replay_time < REPLAY_BUDGET,
+        "Session::replay took {replay_time:?}"
+    );
     assert!(load_time < REPLAY_BUDGET, "Replay::load took {load_time:?}");
 }

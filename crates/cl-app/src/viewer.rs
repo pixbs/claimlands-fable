@@ -348,10 +348,7 @@ mod tests {
 
     #[test]
     fn r_stat_02_the_canonical_level_grows_at_most_canonical_level_growth() {
-        for typed in [
-            "CL1;n=2",
-            "CL1;n=2;players=4;ai=Y:;ai=G:;ai=B:",
-        ] {
+        for typed in ["CL1;n=2", "CL1;n=2;players=4;ai=Y:;ai=G:;ai=B:"] {
             let level = cl_level::Level::parse(typed).unwrap();
             let grown = level.to_string().len() - typed.len();
             assert!(grown <= CANONICAL_LEVEL_GROWTH, "{typed}: {grown}");
