@@ -88,9 +88,12 @@ pub(crate) fn move_unit(
         });
         tile.cover = Cover::None;
     }
+    // `entry` refuses foreign capitals until R-UNIT-06 lets warriors and knights in (#24).
     if foreign && tile.cover == Cover::Capital {
         events.extend(capture_capital(state, board, to, previous_owner));
     }
+    // TODO(#29): a claim can split the previous owner's territory or join two of the mover's;
+    // capitals and treasuries are rebalanced here (R-CAP-03..05).
     Ok(events)
 }
 
@@ -192,7 +195,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{Command, Settings, Tile, apply};
+    use crate::{Command, Settings, Tile, apply, territory_of};
 
     /// A hexagon of radius 2 in axial coordinates, ids row by row:
     ///
@@ -340,6 +343,28 @@ mod tests {
             reachable(&state, &board, TileId(0)),
             ids(&[(1, 1), (2, 2), (3, 3), (4, 4), (5, 5)]),
             "a foreign tile next to the fourth step is the fifth; 6 would be a second claim"
+        );
+    }
+
+    #[test]
+    fn r_unit_04_no_walk_across_a_foreign_tile_into_another_own_territory() {
+        // Red owns 0–1 and 3–4; tile 2 between them is unowned, tile 5 is Yellow's.
+        let board = line(6);
+        let mut state = land(&board);
+        own(&mut state, Faction::Red, &[0, 1, 3, 4]);
+        own(&mut state, Faction::Yellow, &[5]);
+        put(&mut state, 0, UnitKind::Pawn, Faction::Red);
+        assert_eq!(
+            reachable(&state, &board, TileId(0)),
+            ids(&[(1, 1), (2, 2)]),
+            "the second red territory lies past a foreign tile"
+        );
+        // Claiming 2 joins both red groups into one territory (capitals and treasuries: #29).
+        apply(&mut state, &board, mv(0, 2)).unwrap();
+        let joined = territory_of(&state, &board, TileId(0)).unwrap();
+        assert_eq!(
+            joined.tiles,
+            vec![TileId(0), TileId(1), TileId(2), TileId(3), TileId(4)]
         );
     }
 

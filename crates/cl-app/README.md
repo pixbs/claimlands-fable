@@ -2,7 +2,7 @@
 
 ## Purpose
 The application shell that every platform boots into: a winit event loop, the `cl-render` GPU
-context, the egui layer, and (from M1) the planet scene, camera, input and animation clocks. It is a
+context, the egui layer, the planet scene, camera, input and animation clocks. It is a
 library with three entry points (`start` for the web, `android_main`, `claimlands_main` for iOS) and
 no desktop binary. Local runs use the web build.
 
@@ -10,17 +10,19 @@ no desktop binary. Local runs use the web build.
 | Item | Role | Status |
 |---|---|---|
 | `App` (`winit::application::ApplicationHandler`) | Window, GPU init (async on the web), resize, redraw, input, egui events | ported |
-| `Planet` | The ported builders assembled once and drawn every frame, the cloud decks included | ported |
+| `Planet` | The ported builders assembled once and drawn every frame, the cloud decks and the territory outline included; `Planet::update` re-uploads only what a change rebuilt | ported |
+| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover and the territory outline. `World::update` runs only the planned builders and reports which parts it replaced | ported |
+| `Dirty`, `Build` | Tiles whose level, cover or owner changed, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
 | `Backdrop` | The space pass: vignette and stars, rebuilt when the target size changes, drawn before the depth clear | ported |
 | `Camera`, `Trackball` | fov 38°, distance 1.35–6 from 3.3; trackball spin, flick inertia, wheel and pinch | ported |
 | `start()` (wasm) | Installs panic and log hooks, appends the canvas, spawns the event loop | ported |
 | `android_main` | `GameActivity` entry via `android-activity` | compiled by `mobile.yml` |
 | `claimlands_main` | iOS entry called from the Xcode project's `main.m` | compiled by `mobile.yml` |
 | Tap picking and the hover ring | prototype section 6 | issue M1 |
-| Surf clock | section 8 | ported |
+| `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion | ported |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
-| Scene sync from `cl-session` events; star and cloud-drift clocks | sections 5, 8 | issues M1, M3 |
+| `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -30,14 +32,30 @@ no desktop binary. Local runs use the web build.
   `performance.now()` on the web, where `std::time::Instant` panics.
 - Dragging spins the planet, never the camera, which stays on `+z` looking at the origin. That is
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
-- The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the surf steps and a
-  flick decays on a clock.
+- The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the clocks step and
+  a flick decays with time.
+- The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
+  `now_ms`, once per frame, so their output is a function of the frame times alone. Stepped clocks
+  fire on the first frame strictly past their period and count the next period from that frame,
+  as the prototype's do. Reduced motion is read once at start-up (`prefers-reduced-motion` on the
+  web; Android and iOS always animate until #45) and holds drift, flicker and surf still.
 - The cloud decks share one uploaded shell; their scale rides the model matrix, which the shader
   already takes to be a rotation and a uniform scale. They draw last, being the outermost shells,
   and the depth buffer is what separates them — the order only settles ties between decks.
 - The see-through hole tracks the camera's distance, not a clock, so it is set every frame beside
   the model rather than on the animation clocks. The camera stays on `+z`, so the opening always
   faces the viewer and only its width and depth change.
+- An update reaches the same state as a rebuild from scratch. The plan is the prototype's
+  (hex-planet.html 2617–2700), merged over a batch:
+
+  | Change | Routines, in order |
+  |---|---|
+  | owner | `paintTile` on the tile, `rebuildBorder` |
+  | cover | `ground.repaint` of the tile and its ring, `refreshCover`, `rebuildBorder` |
+  | level | `computeTileFrames`, `ground.refresh` around the tile, `buildMesh`, `paintTile` on every owned tile, `refreshCover`, `rebuildBorder` |
+
+  Unit, turn, treasury and victory events dirty nothing here. The atmosphere and the cloud decks
+  sit at fixed heights and are never rebuilt.
 - A frame is two passes into one target: the backdrop clears the colour and writes no depth, then
   the depth clear starts the planet, so nothing behind the planet can ever occlude it.
 - The halo belongs to the planet's pass rather than to the backdrop's: the trackball never reaches
@@ -46,11 +64,20 @@ no desktop binary. Local runs use the web build.
   two distances, which keeps it the same multiple of the atmosphere at every zoom.
 
 ## Testing
-The camera and trackball are unit tested: the zoom range and its wheel and pinch ratios, the basis
-`spinBy` reads out of the camera, that the planet stays inside the depth range across the whole zoom
-range, and that a flick decays to a stop without the orientation drifting off unit length. The rest
-is reviewed on the preview against `/reference/`. Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI; behaviour is
-reviewed on the web preview and, from M1, by the screenshot regression test.
+The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
+the strict gate, the first-frame step, the drift rate, whole-texel offsets, the stall cap, the wrap,
+and reduced motion. The camera and trackball are unit tested: the zoom range and its wheel and
+pinch ratios, the basis `spinBy` reads out of the camera, that the planet stays inside the depth
+range across the whole zoom range, and that a flick decays to a stop without the orientation
+drifting off unit length. `Dirty` is unit tested per `Event` variant and per batch. `World` is
+tested against `World::build` of the same snapshot: each cover kind, sinking and raising a tile,
+rule events from a `cl-session` match, an undo through `Dirty::between`, a claim retinting only its
+own tile and a terrain rebuild keeping every claim's tint, a village whose neighbours are sunk and
+raised around it, and a property test over random batches of level, cover and owner edits, half of
+them near one coast so that a village's bare earth, a moved coastline and a re-cut zone overlap. The
+GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
+Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI;
+behaviour is reviewed on the web preview and, from M1, by the screenshot regression test.
 
 ## Non-goals
 Rules, generation, meshes, textures, GPU pipelines beyond wiring them together.

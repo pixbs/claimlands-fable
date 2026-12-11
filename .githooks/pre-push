@@ -1,20 +1,39 @@
 #!/usr/bin/env bash
 # Refuses to push banned branch names or commits whose message or identity contains banned text.
 # Enabled by `cargo xtask setup` (git config core.hooksPath .githooks).
+#
+# Commits checked per pushed ref (docs/workflow.md, "Local layers"):
+#   main itself         remote_sha..local_sha (all of local_sha's history when main is new)
+#   any other branch    origin/main..local_sha, the set CI's policy job checks, so commits that a
+#                       merge of main brought in are not re-judged; when origin/main is unknown,
+#                       remote_sha..local_sha (or all of local_sha's history for a new branch)
+# Uses only local refs: no network access.
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 check="$root/.github/policy/check.sh"
 zero="0000000000000000000000000000000000000000"
+base="refs/remotes/origin/main"
 failed=0
+
+known() { git cat-file -e "$1^{commit}" 2>/dev/null; }
+
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ -z "$local_ref" ] && continue
   [ "$local_sha" = "$zero" ] && continue   # deleting a remote branch
   branch="${remote_ref#refs/heads/}"
   bash "$check" branch "$branch" || failed=1
-  if [ "$remote_sha" = "$zero" ]; then
-    if git rev-parse --verify -q origin/main >/dev/null; then range="origin/main..$local_sha"; else range="$local_sha"; fi
-  else
+  if [ "$branch" != main ] && known "$base"; then
+    range="$base..$local_sha"
+  elif [ "$remote_sha" != "$zero" ] && known "$remote_sha"; then
     range="$remote_sha..$local_sha"
+  else
+    # new ref, or a remote tip this clone has never fetched: check the whole history
+    range="$local_sha"
+  fi
+  if ! git rev-list "$range" >/dev/null 2>&1; then
+    echo "pre-push: cannot list the commits in $range; fetch and retry" >&2
+    failed=1
+    continue
   fi
   bash "$check" commits "$range" || failed=1
 done

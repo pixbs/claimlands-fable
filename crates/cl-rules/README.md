@@ -27,6 +27,7 @@ the same identifiers.
 - Every owned tile belongs to exactly one territory. A territory that loses its capital to a capture founds a new one or dissolves (R-CAP-01, R-CAP-02); every territory has exactly one capital after every command once split and merge (R-CAP-03, R-CAP-04) land.
 - Treasuries are keyed by capital tile: a capital that moves takes its treasury with it (`Event::CapitalMoved`).
 - Sea tiles never carry cover, owner or unit.
+- `EndTurn` runs the economy per territory of the ending faction in rule order: income (R-ECO-01..03), then upkeep with starvation (R-UNIT-02/03), then town feeding (R-ECO-04) from the wheat the units left (R-ECO-05). Events follow that order: income `TreasuryChanged`, `UnitDied { cause: Starved }` per starved unit, upkeep `TreasuryChanged`, feeding `TreasuryChanged` and `TownUnfed` per hungry town, then `TurnStarted`.
 - Determinism: same state + same command → same events and state on every platform (`cl_noise::Mulberry32` is the only randomness).
 
 ## Testing
