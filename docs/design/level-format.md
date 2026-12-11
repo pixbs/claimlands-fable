@@ -97,3 +97,22 @@ Error: level rejected: field `tiles`
 Caused by:
     tiles: entry "12LL": terrain given twice
 ```
+
+## Campaign
+
+Status: decided. Each campaign level is one canonical line in `crates/cl-level/levels/NN-slug.level`
+(`NN` its position from `01`, `slug` its title in lower case with `-` for spaces), embedded with
+`include_str!` so every platform has them without file access. `Level::campaign()` returns them in
+order as `CampaignLevel { index, title, difficulty, level }`; the title is `name` with `_` shown as
+a space. The difficulty ramp is in `docs/design/ai.md`.
+
+Every campaign level is generated (`seed` ≠ 0) with Red the only human, and its `tiles` only place
+the starting territories. `crates/cl-level/tests/campaign.rs` holds every level to these rules:
+
+| Rule | Why |
+|---|---|
+| One capital per faction in play, on a hexagon whose six neighbours are land | the start is the same seven tiles for everyone |
+| The six neighbours are owned, empty tiles; nothing else is owned; no units | equal income and recruiting on the first turn |
+| All capitals on one landmass | every faction can reach every other |
+| Capitals at least 6 land steps apart | at least three free tiles separate the starting territories on any land path |
+| Each faction reaches at least 40 land tiles before any rival, and the smallest such share is at least 75 % of the largest | enough land to grow, and no favoured start |

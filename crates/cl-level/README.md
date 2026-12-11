@@ -14,6 +14,11 @@ editor output and shared custom levels all pass through here.
 | `AiSpec`, `Victory`, `TileDiff` | Level fields as data |
 | `LevelError` | Every parse or validation failure; `field()` names the offending key, and the message names it too |
 | `FORMAT_VERSION` | `"CL1"`; unknown versions are rejected |
+| `Level::campaign()` | The ten campaign levels in play order as `CampaignLevel { index, title, difficulty, level }`, embedded from `levels/` |
+| `Level::title()` | Menu title: `name` with `_` shown as a space |
+| `Level::difficulty()` | `Difficulty` label from the strongest AI faction; `None` without AI factions |
+| `Difficulty` | `Easy`, `Normal`, `Hard`, `Brutal` (`docs/design/ai.md`), ordered, with `label()` |
+| `CAMPAIGN_LEN` | Number of campaign levels |
 
 ## Invariants
 - `parse(level.to_string()) == level` for every `Level` that `validate()` accepts, and `parse` rejects
@@ -23,10 +28,15 @@ editor output and shared custom levels all pass through here.
 - Unknown keys, duplicate keys, out-of-range values and tile ids beyond `10n² + 2` are errors, never
   silently ignored.
 - The snapshot produced always passes `WorldSnapshot::validate()`.
+- Every campaign level file is one canonical line that parses, builds a world with one capital per
+  faction and meets the playability rules of `docs/design/level-format.md` (campaign); players,
+  intelligence and hostility never fall from one level to the next.
 
 ## Testing
 Unit tests per field, error cases per rule in `docs/design/level-format.md`, and a proptest
-round trip over random levels.
+round trip over random levels. `tests/campaign.rs` checks every campaign level: canonical file,
+capitals, fair map (distances and land share per faction over land paths) and the difficulty ramp.
 
 ## Non-goals
-Game rules (owners' treasuries, unit moves), the editor (`cargo xtask level`), campaign level content.
+Game rules (owners' treasuries, unit moves), the editor (`cargo xtask level`), menus and campaign
+progress (`cl-ui`, `cl-app`).
