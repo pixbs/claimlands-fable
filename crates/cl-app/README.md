@@ -11,7 +11,7 @@ no desktop binary. Local runs use the web build.
 |---|---|---|
 | `App` (`winit::application::ApplicationHandler`) | Window, GPU init (async on the web), resize, redraw, input, egui events | ported |
 | `Planet` | The ported builders assembled once and drawn every frame, the cloud decks and the territory outline included; `Planet::update` re-uploads only what a change rebuilt | ported |
-| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover and the territory outline. `World::update` runs only the planned builders and reports which parts it replaced | ported |
+| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover, the capital castles and the territory outline. `World::update` runs only the planned builders and reports which parts it replaced | ported |
 | `Dirty`, `Build` | Tiles whose level, cover or owner changed, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
 | `edits` | The debug panel's edits as snapshot changes (`tap` per `ClickMode`, `clear_territory`, `clear_cover`); the app applies them through `Dirty::between` and `Planet::update` | ported |
 | `Shared`, `Layers` | The strips and the sky every world shares, built once; the `Air` / `Clouds` / `Edges` switches | ported |
@@ -79,6 +79,10 @@ no desktop binary. Local runs use the web build.
   | cover | `ground.repaint` of the tile and its ring, `refreshCover`, `rebuildBorder` |
   | level | `computeTileFrames`, `ground.refresh` around the tile, `buildMesh`, `paintTile` on every owned tile, `refreshCover`, `rebuildBorder` |
 
+  The castles, which the prototype does not have, follow `cl_scenery::capital_refresh` of the
+  snapshot before and after: a capital appearing, vanishing or changing level rebuilds them, an
+  owner change only recolours the banners in place.
+
   Unit, turn, treasury and victory events dirty nothing here. The atmosphere and the cloud decks
   sit at fixed heights and are never rebuilt.
 - A frame is two passes into one target: the backdrop clears the colour and writes no depth, then
@@ -100,7 +104,8 @@ range across the whole zoom range, and that a flick decays to a stop without the
 drifting off unit length. `Dirty` is unit tested per `Event` variant and per batch. `World` is
 tested against `World::build` of the same snapshot: each cover kind, sinking and raising a tile,
 rule events from a `cl-session` match, an undo through `Dirty::between`, a claim retinting only its
-own tile and a terrain rebuild keeping every claim's tint, a village whose neighbours are sunk and
+own tile and a terrain rebuild keeping every claim's tint, a capital built, captured (banner only)
+and razed, a village whose neighbours are sunk and
 raised around it, and a property test over random batches of level, cover and owner edits, half of
 them near one coast so that a village's bare earth, a moved coastline and a re-cut zone overlap. The debug edits are
 tested through `Dirty::between` and `World::update` against `World::build` (claim, cover, sinking

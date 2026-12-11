@@ -44,6 +44,8 @@ Unit tests on tiny levels (`seed=0` plus explicit tiles) for undo, replay and AI
 position of a three-turn recording reached by stepping both ways and by every seek pair; the empty
 recording; malformed text cases. Property tests for the text round trip, parsing arbitrary text,
 random walks of steps and seeks, and autoplay under random frame times.
+`tests/campaign.rs` starts every campaign level: one capital and starting treasury per faction, the
+human and AI players, one full round, and its replay.
 
 ## Non-goals
 Rendering, input, networking (multiplayer arrives later as another command source).
