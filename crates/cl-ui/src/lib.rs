@@ -360,6 +360,9 @@ fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
                 .show(ui, |ui| {
                     ui.set_min_width(READOUT_MIN_W);
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    // A row is one line of text, as the prototype's are: nothing here is a
+                    // control, and egui would otherwise hold each row to a button's height.
+                    ui.spacing_mut().interact_size.y = 0.0;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.label(
