@@ -31,6 +31,7 @@ the same identifiers.
 - Every owned tile belongs to exactly one territory. A territory that loses its capital to a capture founds a new one or dissolves (R-CAP-01, R-CAP-02); every territory has exactly one capital after every command once split and merge (R-CAP-03, R-CAP-04) land.
 - Treasuries are keyed by capital tile: a capital that moves takes its treasury with it (`Event::CapitalMoved`).
 - Sea tiles never carry cover, owner or unit.
+- Covers change at `EndTurn` only where forests grow (R-FOR-03): at the end of a round, onto bare land without a unit next to a forest.
 - Units stand on their own faction's land, or on unowned land where a dissolved territory left them (R-CAP-02); never on a rival's tile.
 - No treasury goes into debt: purchases check the gold, upkeep starves units rather than overdraw (R-UNIT-03), towns eat only the wheat left (R-ECO-04).
 - The events of a command describe it completely: folding them over the previous state gives the new owners, covers, units and treasuries.
@@ -50,7 +51,7 @@ the events fold to the new state, and replaying the log reproduces every state a
 (R-STAT-02). Each run draws new games; failing cases are saved in
 `proptest-regressions/invariants.txt` and replayed first. A second test plays 48 games from a fixed
 seed and asserts floors on what they reach (captures, capital captures, dissolutions, starvation,
-fed and unfed towns, both victories), so a generator that stops reaching a rule fails. Until split
+fed and unfed towns, forest growth, both victories), so a generator that stops reaching a rule fails. Until split
 and merge land (#29) one capital per territory is not checked between a split or merge and the
 moment every territory holds one capital again. `insta` snapshots of scripted games once the move
 rules land.
