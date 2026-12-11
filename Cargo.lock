@@ -3412,6 +3412,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cargo_metadata",
+ "cl-level",
+ "cl-model",
  "clap",
  "image",
  "regex",

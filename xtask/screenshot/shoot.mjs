@@ -5,7 +5,7 @@
 // What makes the render repeatable (docs/testing.md, "Visual regression"):
 // - the same Chromium build everywhere, pinned in package.json next to this file;
 // - SwiftShader for WebGPU, the Vulkan compositor and ANGLE, so no GPU or driver takes part;
-// - a fixed viewport and device pixel ratio;
+// - a fixed viewport, device pixel ratio and `prefers-reduced-motion`;
 // - `performance.now()` frozen, which is the only clock the game reads (cl-app `time::now_ms`),
 //   so the surf, the star flicker and anything else on a clock stand still;
 // - the default world and camera, and a fixed number of wheel notches for the close view.
@@ -110,7 +110,13 @@ async function settledCapture(page, deadline) {
 }
 
 async function shoot(browser, url, view) {
-  const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1 });
+  // The animation clocks hold still under `prefers-reduced-motion: reduce` (cl-app `clocks`), so
+  // the media feature is pinned rather than left to the browser's default.
+  const context = await browser.newContext({
+    viewport: VIEWPORT,
+    deviceScaleFactor: 1,
+    reducedMotion: 'no-preference',
+  });
   await context.addInitScript((frozen) => {
     // An own property on the `performance` object shadows `Performance.prototype.now`, which is
     // what the game's `performance.now()` calls resolve to.

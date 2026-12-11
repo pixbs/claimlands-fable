@@ -54,7 +54,7 @@ What makes the render repeatable:
 |---|---|
 | Browser | Playwright `1.63.0` in `xtask/screenshot/package.json`, which installs Chromium `153.0.8010.12`; that version is pinned beside it (`config.chromium`) and the script refuses any other, because a machine can hold a different build under the same revision name |
 | GPU | SwiftShader everywhere, even on machines with a GPU: it is the WebGPU adapter (`--use-webgpu-adapter=swiftshader`), the compositor runs on its Vulkan with no window-system surface (`--enable-features=Vulkan --use-vulkan=swiftshader --disable-vulkan-surface`), and ANGLE stays on it for GL (`--use-angle=swiftshader`). The GL compositor has no shared-image backing for a WebGPU swap chain in headless Chromium, so without the Vulkan one the device is destroyed on the first frame and the capture is blank. The script also fails if the page has no WebGPU adapter rather than let wgpu fall back |
-| Size | a 960 × 600 viewport at device pixel ratio 1, so a 320 × 200 target at the default pixel scale |
+| Size | a 960 × 600 viewport at device pixel ratio 1, so a 320 × 200 target at the default pixel scale; `prefers-reduced-motion: no-preference`, which the animation clocks read |
 | Clock | `performance.now()` frozen at 0 before the page loads: it is the game's only clock (`cl-app` `time::now_ms`), so the surf, the star flicker and every later animation stand still |
 | World and camera | the app's default world (`n = 8`, seed `8 × 7919`) and camera; no input for `planet`, twenty wheel notches in (clamped at the closest distance) for `close` |
 | Frame | captured once three captures in a row, two animation frames apart, are byte-identical |
