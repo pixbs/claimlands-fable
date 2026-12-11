@@ -919,6 +919,20 @@ mod tests {
                 prop_assert_eq!(founded, Some(site));
                 prop_assert_eq!(state.tile(site).cover, best_cover);
                 prop_assert_eq!(ecc[new[0]], least, "{:?} → {}", part, site);
+                // One draw exactly when several sites tie, indexing them in id order.
+                let tied: Vec<TileId> = part
+                    .tiles
+                    .iter()
+                    .zip(&ecc)
+                    .filter(|(t, e)| state.tile(**t).cover == best_cover && **e == least)
+                    .map(|(t, _)| *t)
+                    .collect();
+                let mut rng = state.rng.clone();
+                if tied.len() > 1 {
+                    let i = (rng.next_f64() * tied.len() as f64) as usize;
+                    prop_assert_eq!(site, tied[i], "{:?}", tied);
+                }
+                prop_assert_eq!(&after.rng, &rng, "{} tied sites", tied.len());
                 prop_assert_eq!(after.treasuries.get(&site), Some(&treasury));
                 prop_assert_eq!(
                     &events,
