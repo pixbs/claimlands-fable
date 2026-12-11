@@ -611,6 +611,15 @@ pub fn build_capitals(
 }
 
 impl Capitals {
+    /// Top of the castle on `tile`, its pole top in world pixels above the facet; `None` where no
+    /// castle stands. The availability star over the capital clears this (#34, `build_stars`).
+    pub fn top(&self, tile: TileId) -> Option<f64> {
+        self.castles
+            .binary_search_by_key(&tile, |c| c.tile)
+            .ok()
+            .map(|i| self.castles[i].plan.flag.top())
+    }
+
     /// Recolours every banner for the owners in `snapshot`. Positions, normals and every other
     /// colour stay as built.
     ///
@@ -907,35 +916,61 @@ mod tests {
     }
 
     #[test]
-    fn r_ui_02_the_capital_star_clears_every_castle_by_two_pixels() {
-        use crate::stars::{STAR_RADIUS_WP, star_lift};
-        use crate::units::{PawnLook, UNIT_CLEARANCE_WP};
+    fn r_ui_02_the_capital_star_clears_its_own_castle_by_two_pixels() {
+        use crate::stars::{STAR_RADIUS_WP, build_stars, star_lift};
+        use crate::units::{PawnLook, UNIT_CLEARANCE_WP, UnitLook};
         let (sphere, frames, mut snap) = world(4, 31676, &all(4));
         let px = frames.px;
         let caps = build_capitals(&sphere, &frames, &snap, px).unwrap();
         let mut start = 0;
+        let mut heights = std::collections::BTreeSet::new();
         for c in &caps.castles {
             let count = triangles(&castle_parts(&c.plan)) * 3;
             let top = (start..start + count)
                 .map(|v| dot(sub(vertex(&caps.surface, v), c.base), c.up) / px)
                 .fold(f64::NEG_INFINITY, f64::max);
             start += count;
-            assert!(
-                (top - c.plan.flag.top()).abs() < 1e-3,
-                "tile {}: top {top}, pole {}",
-                c.tile.0,
-                c.plan.flag.top()
-            );
+            assert!((top - c.plan.flag.top()).abs() < 1e-3, "tile {}", c.tile.0);
+            assert_eq!(caps.top(c.tile), Some(c.plan.flag.top()));
             let tile = snap.tile_mut(c.tile);
             tile.can_build = true;
-            let lift = star_lift(tile, PawnLook::A).expect("a capital that can build shows a star");
+            let lift = star_lift(tile, PawnLook::A, caps.top(c.tile)).expect("a star shows");
+            // The pack's rule against this castle's own pole: ceil(top) + 2 + 3.
+            assert_eq!(lift, c.plan.flag.top().ceil() + 5.0, "tile {}", c.tile.0);
+            assert!(lift - STAR_RADIUS_WP >= top + UNIT_CLEARANCE_WP - 1e-3);
+            heights.insert(lift as i64);
+        }
+        assert!(
+            heights.len() > 1,
+            "castles of different heights carry stars at different heights"
+        );
+        // `build_stars` puts each star there, on the tile's axis.
+        let mesh = build_stars(
+            &snap,
+            &frames,
+            &UnitLook::default(),
+            Some(&caps),
+            [0.0, 0.0, 0.0, 1.0],
+            0.0,
+        );
+        for c in caps.castles.iter().take(8) {
+            let tf = &frames.tiles[c.tile.index()];
+            let verts: Vec<V3> = (0..mesh.vertex_count())
+                .filter(|&v| mesh.face_tile[v / 3] == c.tile)
+                .map(|v| vertex(&mesh, v))
+                .collect();
+            let centre = mul(
+                verts.iter().fold([0.0; 3], |a, &p| add(a, p)),
+                1.0 / verts.len() as f64,
+            );
+            let h = dot(sub(centre, tf.mid), norm(tf.normal)) / px;
             assert!(
-                lift - STAR_RADIUS_WP >= top + UNIT_CLEARANCE_WP - 1e-3,
-                "tile {}: star bottom {} under castle top {top}",
-                c.tile.0,
-                lift - STAR_RADIUS_WP
+                (h - (c.plan.flag.top().ceil() + 5.0)).abs() < 1e-6,
+                "tile {}: {h}",
+                c.tile.0
             );
         }
+        assert_eq!(caps.top(TileId(u32::MAX)), None);
     }
 
     #[test]

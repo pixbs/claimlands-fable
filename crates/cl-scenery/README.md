@@ -20,10 +20,10 @@ does not have.
 | `cover_zones`, `zone_frame`, `ZoneFrame::{to2, to3, to2e, to3e}`, `ring_normal` | `coverZones`, `zoneFrame`, `ringNormal` | ported |
 | `poly`: `clip_half`, `clip_to_hull`, `trim_convex`, `dedupe`, `mitre_offset`, `parcel_split`, `poly_area`, `poly_thickness`, `hull_at` | the 2D convex polygon kit | ported |
 | `build_houses(&sphere, &frames, &snapshot, px, seed)` -> `Option<Houses>` (every house and wing in one mesh, plus zone, tile, house and wing counts) | `buildHouses` | ported |
-| `build_capitals(&sphere, &frames, &snapshot, px)` -> `Option<Capitals>` (one mesh, and per castle its tile, plan, seed variant, banner vertex range, base and up); `Capitals::retint(&snapshot)`, `capital_refresh(&before, &after)` -> `CapitalRefresh` | `capital.js` (design pack) | ported |
+| `build_capitals(&sphere, &frames, &snapshot, px)` -> `Option<Capitals>` (one mesh, and per castle its tile, plan, seed variant, banner vertex range, base and up); `Capitals::retint(&snapshot)`, `Capitals::top(tile)` (pole top, for the star), `capital_refresh(&before, &after)` -> `CapitalRefresh` | `capital.js` (design pack) | ported |
 | `generate(seed, Selection)` -> `Option<Plan>`, `validate`, `inside`, `overlap`, `castle_hash`; `castle_parts(&plan)` -> `Vec<Part>`; `capital_plan`, `capital_seed`, `banner_tone`, `CASTLE_TOP_MAX_WP` (14 WP, the highest pole top) | `capital-layout.js`, the part list of `capital.js` | ported |
 | `build_units(&snapshot, &frames, &look)` -> `MeshData`: every unit figure, `face_tile` per triangle; `UnitLook` (pawn look A/B, faction tints), `cover_top`, `unit_floor`, `unit_height`, `subject_top` | `reference/designs/pawn-a.js`, `pawn-b.js`, `warrior.js`, `knight.js` | ported |
-| `build_stars(&snapshot, &frames, &look, mount, seconds)` -> `MeshData`: one star per R-UI-01/R-UI-02 tile, turned for one frame; `StarClock`, `star_spin`, `star_lift` | `reference/designs/star.js` | ported |
+| `build_stars(&snapshot, &frames, &look, capitals, mount, seconds)` -> `MeshData`: one star per R-UI-01/R-UI-02 tile, turned for one frame; `StarClock`, `star_spin`, `star_lift` | `reference/designs/star.js` | ported |
 | `build_border(&sphere, &frames, &snapshot)` (outline ribbons, positions only), `cover_lift(&frames, &snapshot, tile)`, `hover_ring(&sphere, &frames, &snapshot, tile)` -> one `[f32; 3]` per corner for a line loop, `paint_tile(&mut terrain, &snapshot, tile)` (one tile whose owner changed) / `paint_territory(&mut terrain, &snapshot)` (every tile, after a terrain rebuild) / `territory_tint(owned)`, `TERRITORY_COLOR`, `HOVER_COLOR` | `rebuildBorder`, `coverLift`, `setRing`, `paintTile` | ported |
 | `build_space(w, h)` -> `Space` (vignette, star quads, `Star` list), `step_stars(&mut colors, &list, t)` | `buildSpace`, `stepStars` | ported |
 | `pick(&Ray, &terrain)` -> `Option<TileId>`, `Ray::new(origin, direction)` (planet space) | `pickTile`: `Raycaster.intersectObjects([mesh, walls])`, then `faceTile` / `wallTile` | ported |
@@ -74,8 +74,8 @@ does not have.
   of its own tile. A crown spilling over from a neighbouring wood is not counted, as in the pack.
 - The star's centre is `ceil(subject_top) + 2 + 3` world pixels up, where the subject is the unit
   if one stands there (a unit on its own capital tops the stack, so one star shows for either flag)
-  and otherwise the capital, bounded by `CAPITAL_TOP_WP`, which is the castle builder's tight
-  `CASTLE_TOP_MAX_WP` (14 WP), so every capital's star stands at one height.
+  and otherwise the capital's own castle: its real pole top from `Capitals::top`, or, without
+  built castles, `CAPITAL_TOP_WP`, which is the castle builder's tight `CASTLE_TOP_MAX_WP` (14 WP).
 - The star is the one builder that takes the camera: `mount * rotationY(seconds * 2π / 8)`, rebuilt
   per frame. Nothing in it reads a clock or a random stream; the app owns `StarClock`, which holds
   still under reduced motion.
@@ -105,9 +105,8 @@ does not have.
   with the back-face-culled Lambert material; the reference's `DoubleSide` is not needed.
 - Stray forest bushes never root on a capital tile, where they would grow through a castle wall;
   crowns rooted in the wood still spill over the border as in the prototype.
-- The castle has no star of its own: `build_stars` draws the capital's star at
-  `CAPITAL_TOP_WP + 2 + 3` WP, and a test checks that it clears every castle's real pole top by
-  two pixels.
+- The capital's star is `build_stars`' star, given the castles: its centre stands
+  `ceil(pole top) + 2 + 3` WP over the facet, two pixels of air over that castle's own banner.
 
 ## Testing
 `tests/fixtures.rs` compares each ported builder with `fixtures/scenery/*.json`: vertex counts, the
@@ -143,7 +142,7 @@ the design pack by `reference/harness/designs.mjs`: 284 complete plans over ever
 and seeds that exercise the UTF-16 hash, family and attempt for 1,000 seeds per selection, and the
 viewer's own list of boxes and pennant for 40 castles, all compared exactly. Unit tests in
 `capitals.rs` place castles on every tile of `n = 4` and `n = 8` worlds and check that each stands on
-its facet, 0.5 WP inside its own outline, below its pole top, with `build_stars`' capital star two pixels clear of it; that retint
+its facet, 0.5 WP inside its own outline, below its pole top, with `build_stars`' capital star at `ceil(pole top) + 5`; that retint
 touches only banner vertices; that `capital_refresh` names the right work; and they pin the mesh
 hash of six castles covering every family, a pentagon and fallen-back seed variants.
 
