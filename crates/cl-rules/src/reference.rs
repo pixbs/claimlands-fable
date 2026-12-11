@@ -1,8 +1,8 @@
 //! The implementation of `apply`, `legal_commands`, `price`, `reachable`, `move_path`,
-//! `territories` and `territory_of` before #149 made them cheaper, kept as the oracle that the property test below
-//! compares the current implementation with. Each function here is the code `main` ran, with
-//! paths adjusted; the rules it shares with the current implementation (capture, R-CAP-01..03
-//! resolution, R-CAP-02 placement, the economy) were not changed by #149.
+//! `territories` and `territory_of` before #149 made them cheaper, kept as the oracle that the
+//! property tests below compare the current implementation with. Each function here is the code
+//! `main` ran, with paths adjusted; the rules it shares with the current implementation (capture,
+//! R-CAP-01..03 resolution, R-CAP-02 placement, the economy) were not changed by #149.
 
 #![allow(clippy::pedantic)]
 
