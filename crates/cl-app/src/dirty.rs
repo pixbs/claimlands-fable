@@ -101,9 +101,11 @@ impl Dirty {
                 self.cover_changed(to);
             }
             // TODO(#34): units and the availability stars are not drawn yet; their meshes take a
-            // flag here when they land. Turns, treasuries and victory are the HUD's alone.
+            // flag here when they land. Turns, treasuries, hungry towns and victory are the HUD's
+            // alone.
             Event::TurnStarted { .. }
             | Event::TreasuryChanged { .. }
+            | Event::TownUnfed { .. }
             | Event::UnitCreated { .. }
             | Event::UnitUpgraded { .. }
             | Event::UnitMoved { .. }
@@ -257,6 +259,7 @@ mod tests {
                 gold: 3,
                 wheat: -1,
             },
+            Event::TownUnfed { tile: T },
             Event::UnitCreated {
                 tile: T,
                 kind: UnitKind::Pawn,

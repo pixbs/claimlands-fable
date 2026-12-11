@@ -10,9 +10,9 @@ no desktop binary. Local runs use the web build.
 | Item | Role | Status |
 |---|---|---|
 | `App` (`winit::application::ApplicationHandler`) | Window, GPU init (async on the web), resize, redraw, input, egui events | ported |
-| `Planet` | The ported builders assembled once and drawn every frame, the cloud decks included; `Planet::update` re-uploads only what a change rebuilt | ported |
-| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain and cover. `World::update` runs only the planned builders and reports which parts it replaced | ported |
-| `Dirty`, `Build` | Tiles whose level, cover or owner changed, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported (tint and border run with #16) |
+| `Planet` | The ported builders assembled once and drawn every frame, the cloud decks and the territory outline included; `Planet::update` re-uploads only what a change rebuilt | ported |
+| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover and the territory outline. `World::update` runs only the planned builders and reports which parts it replaced | ported |
+| `Dirty`, `Build` | Tiles whose level, cover or owner changed, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
 | `Backdrop` | The space pass: vignette and stars, rebuilt when the target size changes, drawn before the depth clear | ported |
 | `Camera`, `Trackball` | fov 38°, distance 1.35–6 from 3.3; trackball spin, flick inertia, wheel and pinch | ported |
 | `start()` (wasm) | Installs panic and log hooks, appends the canvas, spawns the event loop | ported |
@@ -64,7 +64,8 @@ The camera and trackball are unit tested: the zoom range and its wheel and pinch
 range, and that a flick decays to a stop without the orientation drifting off unit length. `Dirty` is
 unit tested per `Event` variant and per batch. `World` is tested against `World::build` of the
 same snapshot: each cover kind, sinking and raising a tile, rule events from a `cl-session` match,
-an undo through `Dirty::between`, a village whose neighbours are sunk and raised around it, and a
+an undo through `Dirty::between`, a claim retinting only its own tile and a terrain rebuild keeping
+every claim's tint, a village whose neighbours are sunk and raised around it, and a
 property test over random batches of level, cover and owner edits, half of them near one coast so
 that a village's bare earth, a moved coastline and a re-cut zone overlap. The GPU half of `Planet::update` and the rest are reviewed on the preview against
 `/reference/`. Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI; behaviour is

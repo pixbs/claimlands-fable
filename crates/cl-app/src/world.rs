@@ -2,10 +2,11 @@
 //! running only the routines a [`Dirty`] plan names.
 
 use cl_hexsphere::{Frames, HexSphere, compute_tile_frames};
-use cl_model::WorldSnapshot;
+use cl_model::{MeshData, WorldSnapshot};
 use cl_pixelart::{Atlas, build_terrain_atlas};
 use cl_scenery::{
-    Fields, Forest, Houses, Terrain, build_fields, build_forest, build_houses, build_terrain,
+    Fields, Forest, Houses, Terrain, build_border, build_fields, build_forest, build_houses,
+    build_terrain, paint_territory, paint_tile,
 };
 
 use crate::dirty::{Build, Dirty};
@@ -21,7 +22,7 @@ pub struct World {
     pub frames: Frames,
     /// The ground atlas.
     pub atlas: Atlas,
-    /// The surface meshes.
+    /// The surface meshes, the ground tinted where it is claimed.
     pub terrain: Terrain,
     /// The farmland, where any grows.
     pub fields: Option<Fields>,
@@ -29,6 +30,8 @@ pub struct World {
     pub forest: Option<Forest>,
     /// The villages, where any stand.
     pub houses: Option<Houses>,
+    /// The territory outline; empty when nothing is claimed.
+    pub border: MeshData,
 }
 
 /// Which built parts an update replaced, so the caller uploads those and nothing else.
@@ -38,8 +41,12 @@ pub struct Rebuilt {
     pub atlas: bool,
     /// The terrain meshes.
     pub terrain: bool,
+    /// Only the ground's vertex colours, retinted in place; implied by `terrain`.
+    pub tint: bool,
     /// Farmland, woods and villages.
     pub cover: bool,
+    /// The territory outline.
+    pub border: bool,
 }
 
 /// The world seed as the builders take it.
@@ -56,8 +63,12 @@ impl World {
         let seed = seed_of(&snapshot);
         let frames = compute_tile_frames(&sphere, &snapshot.levels());
         let atlas = build_terrain_atlas(&sphere, &frames, &snapshot, seed);
-        let terrain = build_terrain(&sphere, &frames, &snapshot, &atlas);
+        let mut terrain = build_terrain(&sphere, &frames, &snapshot, &atlas);
+        // The ground comes out white; claimed tiles take the warm shift, as the prototype's
+        // `toggleTerrain` paints them again after every `buildMesh`.
+        paint_territory(&mut terrain, &snapshot);
         let (fields, forest, houses) = cover(&sphere, &frames, &snapshot);
+        let border = build_border(&sphere, &frames, &snapshot);
         Self {
             sphere,
             snapshot,
@@ -67,6 +78,7 @@ impl World {
             fields,
             forest,
             houses,
+            border,
         }
     }
 
@@ -112,9 +124,16 @@ impl World {
                         cover(&self.sphere, &self.frames, &self.snapshot);
                     rebuilt.cover = true;
                 }
-                // TODO(#16): the ground tint and the outline are ported there; their builders run
-                // from these two steps once they land.
-                Build::Tint(_) | Build::Border => {}
+                Build::Tint(tiles) => {
+                    for tile in tiles {
+                        paint_tile(&mut self.terrain, &self.snapshot, tile);
+                    }
+                    rebuilt.tint = true;
+                }
+                Build::Border => {
+                    self.border = build_border(&self.sphere, &self.frames, &self.snapshot);
+                    rebuilt.border = true;
+                }
             }
         }
         rebuilt
@@ -180,6 +199,9 @@ mod tests {
         }
         if incremental.houses != full.houses {
             wrong.push("houses");
+        }
+        if incremental.border != full.border {
+            wrong.push("border");
         }
         assert!(
             wrong.is_empty(),
@@ -283,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn an_owner_change_rebuilds_nothing_on_the_cpu() {
+    fn an_owner_change_retints_its_tile_and_rebuilds_only_the_outline() {
         let mut w = generated();
         let before = w.clone();
         let t = first(&w, |s| s.terrain.is_land());
@@ -292,10 +314,57 @@ mod tests {
         let mut d = Dirty::default();
         d.owner_changed(t);
         let rebuilt = w.update(s.clone(), &d);
-        assert_eq!(rebuilt, Rebuilt::default(), "owner of {t}");
+        assert_eq!(
+            rebuilt,
+            Rebuilt {
+                tint: true,
+                border: true,
+                ..Rebuilt::default()
+            },
+            "owner of {t}"
+        );
         assert_eq!(w.atlas, before.atlas, "owner of {t}");
-        assert_eq!(w.terrain, before.terrain, "owner of {t}");
-        assert_same(&w, &World::build(w.sphere.clone(), s), "owner");
+        assert_eq!(w.terrain.mesh.positions, before.terrain.mesh.positions);
+        // Only the claimed tile's ground changed colour, to the warm shift.
+        let start = w.terrain.vertex_start[t.index()] * 3;
+        let end = start + w.terrain.vertex_count[t.index()] * 3;
+        let changed: Vec<usize> = (0..w.terrain.mesh.colors.len())
+            .filter(|&i| w.terrain.mesh.colors[i] != before.terrain.mesh.colors[i])
+            .collect();
+        assert!(!changed.is_empty(), "{t} is tinted");
+        assert!(changed.iter().all(|i| (start..end).contains(i)), "{t} only");
+        assert!(
+            before.border.is_empty() && !w.border.is_empty(),
+            "{t} is outlined"
+        );
+        assert_same(&w, &World::build(w.sphere.clone(), s.clone()), "claim");
+        // And released again: back to the world it started as.
+        s.tile_mut(t).owner = None;
+        w.update(s, &d);
+        assert_same(&w, &before, "release");
+    }
+
+    #[test]
+    fn claimed_ground_is_retinted_after_a_terrain_rebuild() {
+        let mut w = generated();
+        let claimed = first(&w, |s| s.terrain.is_land());
+        let mut s = w.snapshot.clone();
+        s.tile_mut(claimed).owner = Some(Faction::Red);
+        let mut d = Dirty::default();
+        d.owner_changed(claimed);
+        w.update(s, &d);
+        // Sinking a tile elsewhere rebuilds the terrain white; the claim must come back.
+        let other = first(&w, |s| s.terrain.is_land() && s.owner.is_none());
+        check(
+            &mut w,
+            |s, d| toggle_level(s, d, other),
+            &format!("sink {other}"),
+        );
+        assert_ne!(
+            w.terrain.mesh.colors[w.terrain.vertex_start[claimed.index()] * 3..][..3],
+            [1.0, 1.0, 1.0],
+            "{claimed} keeps its tint"
+        );
     }
 
     #[test]
@@ -310,8 +379,9 @@ mod tests {
             w.update(s.clone(), &d),
             Rebuilt {
                 atlas: true,
-                terrain: false,
-                cover: true
+                cover: true,
+                border: true,
+                ..Rebuilt::default()
             }
         );
         let mut d = Dirty::default();
@@ -321,7 +391,9 @@ mod tests {
             Rebuilt {
                 atlas: true,
                 terrain: true,
-                cover: true
+                cover: true,
+                border: true,
+                ..Rebuilt::default()
             }
         );
         assert_eq!(

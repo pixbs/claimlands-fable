@@ -15,7 +15,7 @@ use cl_render::{
     DrawUniform, FLAG_CLOUD_HOLE, FLAG_TEXTURED, FLAG_VERTEX_COLOR, GpuTexture, Material,
     MaterialDesc, Mesh, Renderer,
 };
-use cl_scenery::{build_atmosphere, build_clouds, hole_at, hole_rest};
+use cl_scenery::{TERRITORY_COLOR, build_atmosphere, build_clouds, hole_at, hole_rest};
 
 use crate::dirty::Dirty;
 use crate::world::World;
@@ -108,6 +108,8 @@ pub struct Planet {
     walls: Part,
     foam: Part,
     air: Part,
+    /// The territory outline, drawn unlit over whatever it lies on.
+    border: Part,
     clouds: CloudStack,
     /// Field tops and sides, the fence posts, the crowns, then the villages — the prototype's
     /// cover order. Empty where the world grew no cover at all.
@@ -126,6 +128,26 @@ fn color(hex: &str) -> [f32; 4] {
         f32::from(c[2]) / 255.0,
         1.0,
     ]
+}
+
+/// [`color`] for a colour given as `0xRRGGBB`, as the scenery's constants are.
+fn color_rgb(rgb: u32) -> [f32; 4] {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    [
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        1.0,
+    ]
+}
+
+/// The outline's material: flat [`TERRITORY_COLOR`], with `model` the orientation it starts with.
+fn border_uniform(model: [f32; 16]) -> DrawUniform {
+    DrawUniform {
+        color: color_rgb(TERRITORY_COLOR),
+        model,
+        ..DrawUniform::default()
+    }
 }
 
 /// `uv_transform` of the surf at frame `f`: the sheet stacks every frame, so `repeat.y` is one
@@ -209,6 +231,15 @@ impl Planet {
             None,
         );
 
+        let border = Part::upload(
+            renderer,
+            device,
+            &world.border,
+            MaterialDesc::border(),
+            border_uniform(DrawUniform::default().model),
+            None,
+        );
+
         // The sky: one shell on the GPU, one deck per map. `alphaTest` at the dither floor keeps
         // the pixel edges hard and the depth correct in a single pass, and the hole rides the
         // uniform, shut until something opens it.
@@ -256,6 +287,7 @@ impl Planet {
             walls,
             foam,
             air,
+            border,
             clouds,
             cover,
             foam_frame: 0,
@@ -286,8 +318,8 @@ impl Planet {
             self.atlas_map = renderer.upload_texture(device, queue, &self.world.atlas.texture);
         }
         // The ground's material binds the atlas, so a repainted atlas rebinds it even when the
-        // mesh itself stayed.
-        if rebuilt.atlas || rebuilt.terrain {
+        // mesh itself stayed; a retint changes only its vertex colours, which live in the mesh.
+        if rebuilt.atlas || rebuilt.terrain || rebuilt.tint {
             let mesh = &self.world.terrain.mesh;
             self.ground.replace(
                 renderer,
@@ -318,6 +350,15 @@ impl Planet {
             let model = self.ground.uniform.model;
             self.cover = cover_parts(renderer, device, &self.world, &self.field_map, model);
         }
+        if rebuilt.border {
+            self.border.replace(
+                renderer,
+                device,
+                &self.world.border,
+                MaterialDesc::border(),
+                None,
+            );
+        }
     }
 
     /// Advances the surf. `now` is milliseconds from any fixed origin; returns `true` when the
@@ -340,6 +381,7 @@ impl Planet {
             &mut self.walls,
             &mut self.foam,
             &mut self.air,
+            &mut self.border,
         ];
         for part in fixed.into_iter().chain(self.cover.iter_mut()) {
             part.uniform.model = model;
@@ -366,15 +408,16 @@ impl Planet {
         }
     }
 
-    /// Draws the planet: opaque solids first, then the surf, then the cloud decks low to high, as
-    /// the prototype's `renderOrder` asks. The decks are the outermost shells and each writes
+    /// Draws the planet: opaque solids first, then the territory outline and the surf (the
+    /// prototype's `renderOrder` 1), then the cloud decks low to high, as the prototype's
+    /// `renderOrder` asks. The decks are the outermost shells and each writes
     /// depth, so what separates them is the depth buffer; the order only settles ties between
     /// decks.
     pub fn draw(&self, renderer: &Renderer, pass: &mut wgpu::RenderPass<'_>) {
         for part in [&self.ground, &self.walls]
             .into_iter()
             .chain(self.cover.iter())
-            .chain([&self.air, &self.foam])
+            .chain([&self.air, &self.border, &self.foam])
         {
             renderer.draw(pass, &part.material, &part.mesh);
         }
