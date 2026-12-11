@@ -18,6 +18,7 @@ the same identifiers.
 | `apply` | The only entry point that changes a state |
 | `reachable(&state, board, from)` | Legal `MoveUnit` destinations of the unit on `from` with their step counts (R-UNIT-04..07), takes included; `apply` accepts exactly these |
 | `move_path(board, from, to, own)` | The tiles a move crosses, ends included, on the same search `reachable` measures (R-UNIT-04): one tile per step, every tile between the ends the mover's own; for a view that draws the move tile by tile |
+| `takes_unit(attacker, defender)`, `enters_buildings(kind)` | The capture matrix of R-UNIT-05..07 for a destination alone, range aside: which unit kind takes which, and which kinds enter a foreign town or capital. For the AI's threat estimates |
 | `territories(&state, board)` | Connected same-owner components with their capital, recomputed on demand |
 | `legal_commands(&state, board)` | Every command `apply` accepts from the current faction, in a fixed order (tiles ascending; per tile moves, `Upgrade`, `RecruitPawn`, `BuildField`, `BuildTown`; `EndTurn` last); empty once the match is over. For the AI tiers and the UI |
 | `availability(&state, board)` | `Availability { units, capitals }`: units with a legal move or upgrade (R-UI-01) and capitals whose territory has a legal recruit or build (R-UI-02), derived from `legal_commands` |

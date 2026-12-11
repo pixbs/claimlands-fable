@@ -82,8 +82,8 @@ jobs:
           cargo llvm-cov -p cl-rules --summary-only --json --output-path cov.json
           pct=$(node -e "const c=require('./cov.json'); console.log(c.data[0].totals.lines.percent.toFixed(1))")
           echo "cl-rules line coverage: ${pct}%" | tee -a "$GITHUB_STEP_SUMMARY"
-          # Threshold from docs/testing.md; raise it as the rules land, never lower it.
-          node -e "process.exit(parseFloat('$pct') >= 80 ? 0 : 1)"
+          # Threshold from docs/testing.md; never lower it.
+          node -e "process.exit(parseFloat('$pct') >= 90 ? 0 : 1)"
 
   web:
     name: web bundle

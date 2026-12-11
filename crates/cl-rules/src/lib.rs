@@ -18,6 +18,7 @@ mod upkeep;
 mod victory;
 
 pub use apply::apply;
+pub use capture::{enters_buildings, takes_unit};
 pub use command::{Command, DeathCause, Event, RuleError};
 pub use legal::{Availability, availability, legal_commands, price};
 pub use movement::{move_path, reachable};
