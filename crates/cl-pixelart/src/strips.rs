@@ -53,6 +53,7 @@ pub fn make_cliff_texture() -> Texture {
         wrap_t: Wrap::Repeat,
         filter: Filter::Nearest,
         repeat: [1.0, 1.0],
+        flip_y: true,
     }
 }
 
@@ -92,6 +93,7 @@ pub fn make_foam_texture() -> Texture {
         wrap_t: Wrap::Clamp,
         filter: Filter::Nearest,
         repeat: [1.0, 1.0 / f64::from(FOAM_FRAMES)],
+        flip_y: true,
     }
 }
 
@@ -126,6 +128,7 @@ pub fn make_field_texture() -> Texture {
         wrap_t: Wrap::Clamp,
         filter: Filter::Nearest,
         repeat: [1.0, 1.0],
+        flip_y: true,
     }
 }
 
