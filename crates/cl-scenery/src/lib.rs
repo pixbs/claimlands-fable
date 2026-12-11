@@ -70,8 +70,9 @@ pub use stars::{
 };
 pub use terrain::{EDGE_HALF_PX, EDGE_LIFT, FOAM_LIFT, FOAM_V, Terrain, build_terrain};
 pub use units::{
-    CAPITAL_TOP_WP, FACTION_TINTS, KNIGHT_TOP_WP, PAWN_A_TOP_WP, PAWN_B_TOP_WP, PawnLook,
-    SHIELD_TURN_DEG, UNIT_CLEARANCE_WP, UNIT_DECAL_WP, UNIT_METAL, UNIT_SKIN, UNIT_WOOD, UnitLook,
-    WARRIOR_TOP_WP, build_units, cover_top, subject_top, unit_floor, unit_height,
+    CAPITAL_TOP_WP, FACTION_TINTS, Figure, KNIGHT_TOP_WP, PAWN_A_TOP_WP, PAWN_B_TOP_WP, PawnLook,
+    SHIELD_TURN_DEG, Stand, UNIT_CLEARANCE_WP, UNIT_DECAL_WP, UNIT_METAL, UNIT_SKIN, UNIT_WOOD,
+    UnitLook, WARRIOR_TOP_WP, build_units, build_units_except, cover_top, subject_top, unit_floor,
+    unit_height,
 };
 pub use zones::{ZoneFrame, Zones, cover_zones, ring_normal, zone_frame};
