@@ -947,7 +947,10 @@ mod tests {
     #[test]
     fn in_a_match_the_rail_is_hidden_and_the_world_tools_are_off() {
         let ctx = context();
-        let mut hud = Hud { debug: true };
+        let mut hud = Hud {
+            debug: true,
+            ..Hud::default()
+        };
         let info = playing(slots(&GameAction::ALL));
         let rail = pos2(EDGE + TOOL / 2.0, SCREEN.center().y);
         area(&ctx, &mut hud, &info, SCREEN, game::bar_id());
@@ -995,7 +998,10 @@ mod tests {
         for screen in [SCREEN, phone, desktop, sideways] {
             for debug in [false, true] {
                 let ctx = context();
-                let mut hud = Hud { debug };
+                let mut hud = Hud {
+                    debug,
+                    ..Hud::default()
+                };
                 let info = playing(slots(&GameAction::ALL));
                 area(&ctx, &mut hud, &info, screen, game::bar_id());
                 let bar = shown(&ctx, game::bar_id());
