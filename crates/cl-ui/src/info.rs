@@ -113,7 +113,9 @@ impl Settings {
             HudAction::SetFrequency(_)
             | HudAction::NewContinents
             | HudAction::ClearTerritory
-            | HudAction::ClearCover => return false,
+            | HudAction::ClearCover
+            | HudAction::Play
+            | HudAction::Leave => return false,
         }
         true
     }
@@ -142,6 +144,10 @@ pub enum HudAction {
     ClearTerritory,
     /// Strip every tile of its cover.
     ClearCover,
+    /// Start a match on the first campaign level against the computer opponent.
+    Play,
+    /// Leave the match and go back to the generated world of the current size.
+    Leave,
 }
 
 /// Farmland counts, present when any field grows.
@@ -333,6 +339,8 @@ pub struct HudInfo {
     pub build: &'static str,
     /// The panel's toggles and modes.
     pub settings: Settings,
+    /// A match is running: the panel offers `Leave` instead of `Play`.
+    pub in_match: bool,
 }
 
 impl Default for HudInfo {
@@ -345,6 +353,7 @@ impl Default for HudInfo {
             target: (0, 0),
             build: "",
             settings: Settings::default(),
+            in_match: false,
         }
     }
 }
@@ -403,6 +412,8 @@ mod tests {
         for a in [
             HudAction::SetFrequency(4),
             HudAction::NewContinents,
+            HudAction::Play,
+            HudAction::Leave,
             HudAction::ClearTerritory,
             HudAction::ClearCover,
         ] {

@@ -497,6 +497,16 @@ fn controls_ui(ctx: &egui::Context, info: &HudInfo, actions: &mut Vec<HudAction>
                                 actions.push(HudAction::ClearCover);
                             }
                         });
+                        // Not in the prototype: the way into a match until the main menu (#40).
+                        ctrl(ui, "Match", |ui| {
+                            if info.in_match {
+                                if button(ui, "Leave") {
+                                    actions.push(HudAction::Leave);
+                                }
+                            } else if button(ui, "Play") {
+                                actions.push(HudAction::Play);
+                            }
+                        });
                         if screen.width() > NARROW {
                             hint(ui);
                         }
@@ -622,6 +632,45 @@ mod tests {
         assert!(covers(&ctx, readout));
         assert!(covers(&ctx, controls));
         assert!(!covers(&ctx, SCREEN.center()));
+    }
+
+    /// The middle of the text `label` as the last frame drew it, if it drew it.
+    fn find_text(ctx: &egui::Context, hud: &mut Hud, info: &HudInfo, label: &str) -> Option<Pos2> {
+        let input = RawInput {
+            screen_rect: Some(SCREEN),
+            ..RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ctx| {
+            hud.ui(ctx, info);
+        });
+        output.textures_delta.clear();
+        output.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_match_control_plays_and_leaves() {
+        let ctx = context();
+        let mut hud = Hud { debug: true };
+        let mut info = HudInfo::default();
+        for _ in 0..2 {
+            frame(&ctx, &mut hud, &info, vec![]);
+        }
+        let play = find_text(&ctx, &mut hud, &info, "Play").expect("Play is offered");
+        assert_eq!(find_text(&ctx, &mut hud, &info, "Leave"), None);
+        assert!(covers(&ctx, play), "a click on Play never reaches the planet");
+        assert_eq!(click(&ctx, &mut hud, &info, play), [HudAction::Play]);
+        info.in_match = true;
+        for _ in 0..2 {
+            frame(&ctx, &mut hud, &info, vec![]);
+        }
+        let leave = find_text(&ctx, &mut hud, &info, "Leave").expect("Leave is offered");
+        assert_eq!(find_text(&ctx, &mut hud, &info, "Play"), None);
+        assert_eq!(click(&ctx, &mut hud, &info, leave), [HudAction::Leave]);
     }
 
     #[test]

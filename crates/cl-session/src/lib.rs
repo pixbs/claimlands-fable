@@ -159,6 +159,11 @@ impl Session {
         Ok(events)
     }
 
+    /// Whether the current turn has a command [`Session::undo`] can take back (R-TURN-03).
+    pub fn can_undo(&self) -> bool {
+        !self.since_turn_start.is_empty()
+    }
+
     /// Undoes the last command of the current turn; `None` when the turn has no commands yet.
     pub fn undo(&mut self) -> Option<Command> {
         let undone = self.since_turn_start.pop()?;
@@ -232,8 +237,10 @@ mod tests {
         let before = s.state().clone();
         s.apply(Command::BuildField { at: TileId(1) }).unwrap();
         assert_ne!(s.state(), &before);
+        assert!(s.can_undo());
         assert_eq!(s.undo(), Some(Command::BuildField { at: TileId(1) }));
         assert_eq!(s.state(), &before);
+        assert!(!s.can_undo());
         assert_eq!(s.undo(), None);
     }
 
@@ -242,6 +249,8 @@ mod tests {
         let mut s = tiny();
         s.apply(Command::BuildField { at: TileId(1) }).unwrap();
         s.apply(Command::EndTurn).unwrap();
+        // The turn is over: its commands can no longer be taken back.
+        assert!(!s.can_undo());
         assert_eq!(
             s.current_player(),
             PlayerKind::Ai(Profile {

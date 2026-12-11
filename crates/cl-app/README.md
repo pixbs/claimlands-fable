@@ -27,6 +27,35 @@ no desktop binary. Local runs use the web build.
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
 | `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
+| `Game` | A match as the human plays it: the `cl_session::Session`, the `Selection`, `Game::tap` (select, move, deselect), `Game::dispatch` (every human order), `Game::step_ai` (one opponent's whole turn), `Game::view` | game |
+| `Order`, `Action`, `Refusal` | What `Game::dispatch` takes — a `Command`, a purchase on the selection (`Act`), `Undo`, `EndTurn` — and why it refuses one | game |
+| `Selection`, `GameView`, `TerritoryView` | The selected tile, its unit and that unit's reachable tiles; the HUD's view-model (faction, turn, winner, the selected territory's treasury, the legal actions on the selection, `can_undo`, `can_end_turn`) | game |
+| `App::match_view` | `Game::view` of the running match, for the HUD | game |
+| `World::rings`, `Planet::set_marks` | The selection ring and the range preview, one line list each | game |
+| `camera::planet_ray` | The tap's ray: from the camera's eye through the tapped point, carried into the planet's frame by the inverse of its orientation | ported |
+
+## Playing a match
+Until the main menu (#40) exists, the debug panel's `Match` control starts the first campaign level
+(`Play`) and ends it (`Leave`); the size slider, "New continents" and the clears also leave it, since
+they edit the generated worlds. The match is drawn on a planet of its own, built from the level, and
+the generated worlds stay cached behind it.
+
+The selection model and the command dispatch belong to this crate; the HUD only reads and asks.
+`cl-ui` depends on `cl-model` alone, so the seam is in `app.rs`:
+
+- read: `App::match_view()` → `GameView`, mapped into the HUD's own types in `App::hud_info`;
+- act: the HUD returns `HudAction`s, and `App::apply_actions` turns each into an `Order` for
+  `App::order(gpu, order)`, which refuses with `Refusal::Busy` while the camera follows an opponent
+  and otherwise runs `Game::dispatch` and brings the planet up to date. Keys take the same path.
+
+| Input | Effect |
+|---|---|
+| tap a tile | select it; on a unit of the human's with a move left, select the unit and ring its range |
+| tap a ringed tile | `MoveUnit` there; the selection follows the unit |
+| tap the selected tile, tap space, `Escape` | deselect |
+| `R`, `F`, `T`, `U` (HUD buttons later) | `RecruitPawn`, `BuildField`, `BuildTown` on the selected tile, `Upgrade` of the selected unit |
+| `Backspace`, `Ctrl`/`Cmd`+`Z` | undo the last command of the turn (R-TURN-03) |
+| `Enter` | end the turn; the opponents then play one turn a frame, each once the camera has followed the one before, and the human is up again |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -82,9 +111,18 @@ no desktop binary. Local runs use the web build.
   does and owns the orientation only while it plays: the human's own moves never feed it, a press
   on the planet interrupts it, and its last frame lands exactly on the last stop. Its total time
   per faction's turn is bounded by `TURN_BUDGET_MS`. It plans on the board of the planet on screen.
-  Who drives `App::watch` is the session loop (#33, #35); until then nothing calls it and the
-  planet behaves as before. That loop can hold the human's next turn while `App::following` is
-  true, so a turn that ends mid-glide does not hand the planet over mid-glide.
+  The match drives `App::watch`: every order and every opponent turn hands it their events, and the
+  human's next turn is held while `App::following` is true, so a turn that ends mid-glide does not
+  hand the planet over mid-glide.
+- Every human command goes through `Game::dispatch`, which applies a command only when it is in
+  `cl_rules::legal_commands` for the state at hand; the range preview is exactly the selected unit's
+  legal `MoveUnit` destinations. A refused order changes nothing.
+- The match's planet follows the session by `Dirty::between` of the snapshot on screen and the
+  session's, for every order alike (an undo has no events). The unit figures and the availability
+  stars are drawn by #130; until it lands a unit shows as its tile's ownership and the selection.
+- An opponent's turn is played only while the camera is not following, and the human's orders are
+  held while it is, so a turn never starts mid-glide. A press on the planet still stops the follow
+  at once (R-TURN-04), so a tap is never held.
 - A frame is two passes into one target: the backdrop clears the colour and writes no depth, then
   the depth clear starts the planet, so nothing behind the planet can ever occlude it.
 - The halo belongs to the planet's pass rather than to the backdrop's: the trackball never reaches
@@ -112,8 +150,15 @@ raised around it, and a property test over random batches of level, cover and ow
 them near one coast so that a village's bare earth, a moved coastline and a re-cut zone overlap. The debug edits are
 tested through `Dirty::between` and `World::update` against `World::build` (claim, cover, sinking
 and raising, the clears, capitals left alone, sea refused), and picking by a ray onto every tile.
-Tap detection, the order of taps against HUD input, the prewarm order and the reroll seeds are unit
-tested in the app. The GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
+Tap detection, the order of taps against HUD input, the match's keys, the prewarm order and the
+reroll seeds are unit tested in the app. Picking is tested by turning a tile under the screen's
+centre and off to one side and tapping where it lands. `tests/human_turn.rs` drives `Game` on real
+sessions: selection and its territory, recruit, move by tap, fields and towns, upgrade, undo of each
+step (R-TURN-03), end turn through the opponent and back (R-TURN-02), refusals of everything outside
+the legal list, a property test over random taps and orders (only legal commands applied, refusals
+change nothing, the range equals the legal moves, the recording replays), and a whole campaign match
+won against the tier-0 opponent through the same entry points. The rings are tested against the
+hover ring. The GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
 Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI;
 behaviour is reviewed on the web preview and, from M1, by the screenshot regression test.
 

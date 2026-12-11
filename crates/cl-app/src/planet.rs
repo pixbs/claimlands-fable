@@ -5,6 +5,7 @@
 //! it is one more mesh and one more material, not a change to how the scene is put together. The
 //! backdrop behind all of it is [`crate::space::Backdrop`], drawn in the pass before this one.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use cl_model::{Texture, TileId, WorldSnapshot, hex_rgb};
@@ -25,6 +26,15 @@ use crate::world::World;
 
 /// Colour of the debug edge ribbons (`MeshBasicMaterial({color: 0x1b2c22})`).
 pub const EDGE_COLOR: &str = "#1b2c22";
+
+/// Ring around the selected tile: the territory outline's gold, which is also the HUD's accent
+/// (`cl_ui::theme::GOLD`). Not in the prototype, which has no selection.
+pub const SELECT_COLOR: u32 = TERRITORY_COLOR;
+
+/// Rings around the tiles the selected unit can reach: the HUD's text colour
+/// (`cl_ui::theme::TEXT`), so the range reads apart from the gold selection and the teal hover
+/// ring. Not in the prototype, which has no units to move.
+pub const REACH_COLOR: u32 = 0x00ec_e4d4;
 
 /// `alphaTest` of the surf: its sheet is either a foam texel or nothing.
 pub const FOAM_ALPHA_TEST: f32 = 0.5;
@@ -163,11 +173,22 @@ pub struct Planet {
     border: Part,
     /// The hover ring and the tile it is drawn around, while one is hovered.
     ring: Option<(TileId, Part)>,
+    /// The selection ring and the range preview, and what they were drawn for.
+    marks: Marks,
     clouds: CloudStack,
     /// Field tops and sides, the fence posts, the crowns, then the villages — the prototype's
     /// cover order — and last the castles, which the prototype does not have. Empty where the
     /// world grew no cover at all.
     cover: Vec<Part>,
+}
+
+/// The selected tile and the tiles its unit can reach, as last drawn.
+#[derive(Default)]
+struct Marks {
+    selected: Option<TileId>,
+    reach: BTreeSet<TileId>,
+    /// The selection ring, then the range rings; a part only where it has a tile.
+    parts: Vec<Part>,
 }
 
 /// A palette colour as the shader wants it: raw, with no colour-space conversion, exactly as
@@ -339,6 +360,7 @@ impl Planet {
             air,
             border,
             ring: None,
+            marks: Marks::default(),
             clouds,
             cover,
         }
@@ -415,10 +437,61 @@ impl Planet {
                 None,
             );
         }
-        // The ring rides above the hovered tile's cover and level, which the update may have moved.
+        // The rings ride above their tiles' cover and level, which the update may have moved.
         if let Some((tile, _)) = self.ring.take() {
             self.set_hover(renderer, device, Some(tile));
         }
+        let marks = std::mem::take(&mut self.marks);
+        self.set_marks(renderer, device, marks.selected, &marks.reach);
+    }
+
+    /// Draws the selection ring around `selected` and the range preview around `reach`, or hides
+    /// them. Rebuilds only when either changes, so the redraw can call it every frame.
+    ///
+    /// The prototype has neither: the rings are the hover ring's, drawn as one line list per
+    /// colour ([`SELECT_COLOR`], [`REACH_COLOR`]). A tile both selected and reachable cannot occur:
+    /// a unit never reaches the tile it stands on.
+    pub fn set_marks(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        selected: Option<TileId>,
+        reach: &BTreeSet<TileId>,
+    ) {
+        if self.marks.selected == selected && self.marks.reach == *reach {
+            return;
+        }
+        let model = self.ground.uniform.model;
+        let world = &self.world;
+        let parts = [
+            (world.rings(selected), SELECT_COLOR),
+            (world.rings(reach.iter().copied()), REACH_COLOR),
+        ]
+        .into_iter()
+        .filter(|(mesh, _)| mesh.vertex_count() > 0)
+        .map(|(mesh, rgb)| {
+            Part::upload(
+                renderer,
+                device,
+                &mesh,
+                MaterialDesc {
+                    topology: Topology::LineList,
+                    ..MaterialDesc::unlit_double_sided()
+                },
+                DrawUniform {
+                    color: color_rgb(rgb),
+                    model,
+                    ..DrawUniform::default()
+                },
+                None,
+            )
+        })
+        .collect();
+        self.marks = Marks {
+            selected,
+            reach: reach.clone(),
+            parts,
+        };
     }
 
     /// Draws the hover ring around `tile`, or hides it: the prototype's `setRing(hoverRing, …)`.
@@ -489,7 +562,12 @@ impl Planet {
             &mut self.border,
         ];
         let ring = self.ring.as_mut().map(|(_, p)| p);
-        for part in fixed.into_iter().chain(self.cover.iter_mut()).chain(ring) {
+        for part in fixed
+            .into_iter()
+            .chain(self.cover.iter_mut())
+            .chain(ring)
+            .chain(self.marks.parts.iter_mut())
+        {
             part.uniform.model = model;
             part.flush(queue);
         }
@@ -530,8 +608,10 @@ impl Planet {
             .chain(self.cover.iter())
             .chain(air)
             .chain([&self.border, &self.foam])
-            // The ring last of the solids: its `renderOrder` is 2.
+            // The ring last of the solids: its `renderOrder` is 2. The selection and range rings
+            // are lines like it and follow it.
             .chain(self.ring.as_ref().map(|(_, p)| p))
+            .chain(self.marks.parts.iter())
         {
             renderer.draw(pass, &part.material, &part.mesh);
         }
@@ -629,4 +709,18 @@ fn cover_parts(
         ));
     }
     cover
+}
+
+#[cfg(test)]
+#[allow(clippy::pedantic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_selection_rings_wear_the_huds_colours() {
+        let rgb = |c: egui::Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
+        assert_eq!(SELECT_COLOR, rgb(cl_ui::theme::GOLD));
+        assert_eq!(REACH_COLOR, rgb(cl_ui::theme::TEXT));
+        assert_ne!(REACH_COLOR, HOVER_COLOR);
+    }
 }

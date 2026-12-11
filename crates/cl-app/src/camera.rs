@@ -186,6 +186,21 @@ impl Trackball {
     }
 }
 
+/// The ray under the logical-pixel position `at` of a `size` screen, in the planet's own frame: the
+/// one a tap picks along. It starts at the camera's eye and runs through `at` on a render target of
+/// aspect `aspect`; the planet turns and the camera does not, so the inverse of the planet's
+/// orientation carries both into the frame the tiles are built in.
+pub fn planet_ray(
+    camera: &Camera,
+    trackball: &Trackball,
+    aspect: f32,
+    size: (f32, f32),
+    at: (f32, f32),
+) -> (Vec3, Vec3) {
+    let (_, direction) = camera.ray(aspect, ndc(at, size));
+    trackball.to_planet((camera.eye(), direction))
+}
+
 /// Distance between two pointers, the pinch measure.
 pub fn spread(a: (f32, f32), b: (f32, f32)) -> f32 {
     let dx = a.0 - b.0;
@@ -196,6 +211,8 @@ pub fn spread(a: (f32, f32), b: (f32, f32)) -> f32 {
 #[cfg(test)]
 #[allow(clippy::pedantic)]
 mod tests {
+    use cl_model::TileId;
+
     use super::*;
 
     #[test]
@@ -219,6 +236,47 @@ mod tests {
             c.wheel(-1.0);
         }
         assert_eq!(c.distance(), DIST_MIN);
+    }
+
+    /// Where `p`, in world space, lands on a `size` screen: the inverse of [`ndc`].
+    fn on_screen(camera: &Camera, aspect: f32, size: (f32, f32), p: Vec3) -> (f32, f32) {
+        let clip = Mat4::from_cols_array(&camera.view_proj(aspect)) * p.extend(1.0);
+        let (x, y) = (clip.x / clip.w, clip.y / clip.w);
+        ((x + 1.0) / 2.0 * size.0, (1.0 - y) / 2.0 * size.1)
+    }
+
+    #[test]
+    fn a_tap_picks_the_tile_the_planet_turned_under_it() {
+        let world = crate::world::World::generate(4, 31676);
+        let camera = Camera::default();
+        let size = (1280.0, 800.0);
+        let aspect = size.0 / size.1;
+        let n = world.sphere.tiles.len();
+        for id in [0, 7, 50, n / 2, n - 1] {
+            let c = world.sphere.tiles[id].center;
+            let center = Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32).normalize();
+            let radius = world.frames.tiles[id].radius as f32;
+            // Facing the camera: the tile is under the middle of the screen.
+            let facing = Trackball {
+                orientation: Quat::from_rotation_arc(center, Vec3::Z),
+                ..Trackball::default()
+            };
+            let (origin, dir) = planet_ray(&camera, &facing, aspect, size, (640.0, 400.0));
+            assert_eq!(origin, facing.orientation.inverse() * camera.eye());
+            assert_eq!(world.pick(origin, dir), Some(TileId(id as u32)), "{id} centred");
+            // Turned up and to the left of the axis: the tile is wherever its centre projects.
+            let aside = Trackball {
+                orientation: Quat::from_rotation_arc(
+                    center,
+                    Vec3::new(-0.25, 0.2, 1.0).normalize(),
+                ),
+                ..Trackball::default()
+            };
+            let at = on_screen(&camera, aspect, size, aside.orientation * (center * radius));
+            assert!(at.0 < 640.0 && at.1 < 400.0, "{at:?} is up and left");
+            let (origin, dir) = planet_ray(&camera, &aside, aspect, size, at);
+            assert_eq!(world.pick(origin, dir), Some(TileId(id as u32)), "{id} aside");
+        }
     }
 
     #[test]

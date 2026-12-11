@@ -153,6 +153,26 @@ impl World {
         Some(mesh)
     }
 
+    /// Closed rings around `tiles` as separate segments, two vertices each, to be drawn as a line
+    /// list: the selection and the range preview, every ring in one draw. Each ring is the hover
+    /// ring's ([`World::ring`]), so it rides at the same height over the tile's cover. Ids outside
+    /// this world are skipped.
+    pub fn rings(&self, tiles: impl IntoIterator<Item = TileId>) -> MeshData {
+        let mut mesh = MeshData::default();
+        for tile in tiles {
+            if tile.index() >= self.snapshot.tiles.len() {
+                continue;
+            }
+            let corners = hover_ring(&self.sphere, &self.frames, &self.snapshot, tile);
+            for (i, a) in corners.iter().enumerate() {
+                let b = corners[(i + 1) % corners.len()];
+                mesh.positions.extend(a);
+                mesh.positions.extend(b);
+            }
+        }
+        mesh
+    }
+
     /// The tile a ray in planet space meets first, ground or cliff: the prototype's `pickTile`.
     pub fn pick(&self, origin: glam::Vec3, direction: glam::Vec3) -> Option<TileId> {
         let wide = |v: glam::Vec3| [f64::from(v.x), f64::from(v.y), f64::from(v.z)];
@@ -589,6 +609,30 @@ mod tests {
             &World::build(session.board().clone(), session.snapshot()),
             "undo",
         );
+    }
+
+    #[test]
+    fn rings_close_every_tile_in_one_line_list() {
+        let w = generated();
+        let hexagon = first(&w, |_| true);
+        let tiles = [hexagon, TileId(1), TileId(u32::MAX)];
+        let mesh = w.rings(tiles);
+        let corners: usize = tiles[..2]
+            .iter()
+            .map(|&t| w.sphere.tile(t).corners.len())
+            .sum();
+        // Two vertices per side, every side of every tile on the board; the id beyond it skipped.
+        assert_eq!(mesh.vertex_count(), 2 * corners);
+        // Each ring is the hover ring's corners, closed back to its first.
+        let ring = w.ring(hexagon).unwrap();
+        let sides = w.sphere.tile(hexagon).corners.len();
+        for i in 0..sides {
+            assert_eq!(mesh.positions[i * 6..i * 6 + 3], ring.positions[i * 3..i * 3 + 3]);
+            assert_eq!(
+                mesh.positions[i * 6 + 3..i * 6 + 6],
+                ring.positions[(i + 1) * 3..(i + 1) * 3 + 3]
+            );
+        }
     }
 
     /// A coastal land tile and every tile within two steps of it. Random tiles of the whole world
