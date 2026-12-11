@@ -9,6 +9,7 @@ mod capture;
 mod command;
 pub mod constants;
 mod feeding;
+mod forest;
 mod legal;
 mod movement;
 mod state;
@@ -17,7 +18,7 @@ mod victory;
 
 pub use apply::apply;
 pub use command::{Command, DeathCause, Event, RuleError};
-pub use legal::{Availability, availability, legal_commands};
+pub use legal::{Availability, availability, legal_commands, price};
 pub use movement::reachable;
 pub use state::{
     GameState, Settings, Stats, Territory, Tile, Treasury, Unit, VictoryRule, territories,
