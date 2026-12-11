@@ -1,1 +1,1 @@
-CL1;name=Three_Crowns;n=7;seed=274;players=3;human=R;ai=Y:h40,i2;ai=G:h40,i2;land=42;forest=10;victory=majority:60,3;tiles=32CR,28ER,29ER,31ER,34ER,191ER,194ER,57CY,52EY,53EY,56EY,60EY,154EY,159EY,100CG,93EG,94EG,99EG,101EG,105EG,106EG
+CL1;name=Three_Crowns;n=7;seed=274;players=3;human=R;ai=Y:h40,i2;ai=G:h40,i2;land=42;forest=10;victory=majority:60,3;tiles=24CR,18ER,19ER,23ER,25ER,28ER,29ER,444CY,338EY,340EY,441EY,442EY,445EY,446EY,307CG,302EG,303EG,306EG,308EG,310EG,311EG

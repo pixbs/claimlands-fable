@@ -5,33 +5,26 @@
 //! a [`MenuAction`], and the app answers with [`Menu::started`] or [`Menu::reject`], so `cl-ui`
 //! stays free of the game crates (`docs/design/menus.md`).
 
-use std::ops::RangeInclusive;
-
 use egui::{Align2, Button, Color32, Key, Rect, RichText, Stroke, pos2, vec2};
 
 use crate::screen::Screen;
-use crate::theme;
+use crate::{BODY_PX, EDGE, PIXEL_SCALES, TOGGLE, TOOL, TOOL_GAP, label, panel, theme};
 
-/// Smallest side of anything the player taps. The prototype's tool buttons are 40 px squares, which
-/// is also the usual minimum for a finger.
-pub const TOUCH: f32 = 40.0;
-/// Distance of every panel from the screen edge: the prototype's panels sit 12 px in.
-pub const GUTTER: f32 = 12.0;
+/// Smallest side of anything the player taps: the painting rail's 40 px buttons, which is also the
+/// usual minimum for a finger.
+pub const TOUCH: f32 = TOOL;
+/// Distance of the menu panel from the screen edge, the same as every HUD panel.
+pub const GUTTER: f32 = EDGE;
 /// Widest the menu panel grows, so the level list stays one glance wide on a desktop screen.
 pub const PANEL_MAX_WIDTH: f32 = 360.0;
-/// Side of the debug toggle in the top-right corner (the prototype's `#dbg`, 28 px). The in-game
-/// menu button sits to its left.
-const DEBUG_TOGGLE: f32 = 28.0;
 /// Border of the panel and the buttons: the prototype's 1 px lines.
 const BORDER: f32 = 1.0;
 /// Width of the focus ring: the prototype's `:focus-visible` outline is 2 px of teal.
 const FOCUS_RING: f32 = 2.0;
 /// Inner padding of the panel, the prototype's `#readout` side padding.
 const PADDING: f32 = 12.0;
-/// Space between stacked controls, the prototype's `#tools` gap.
-const GAP: f32 = 8.0;
-/// Pixel sizes offered in settings: the prototype's PIXEL SIZE control runs from 1× to 4×.
-pub const PIXEL_SCALES: RangeInclusive<u32> = 1..=4;
+/// Space between stacked controls, the painting rail's gap.
+const GAP: f32 = TOOL_GAP;
 /// Shown when PLAY is pressed with an empty field.
 pub const EMPTY_LEVEL: &str = "paste a level string first";
 
@@ -277,24 +270,20 @@ impl Menu {
             .constrain_to(rect)
             .show(ctx, |ui| {
                 button_visuals(ui, Color32::TRANSPARENT);
-                egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .stroke(Stroke::new(BORDER, theme::LINE))
-                    .inner_margin(PADDING)
-                    .show(ui, |ui| {
-                        let inner = rect.shrink(PADDING + BORDER);
-                        ui.set_width(inner.width());
-                        // The scroll area may use the whole panel height whatever the area's
-                        // size last frame, and shrinks to its content below that.
-                        egui::ScrollArea::vertical()
-                            .min_scrolled_height(inner.height())
-                            .max_height(inner.height())
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-                                action = self.screen_ui(ui, pixel_scale, focus);
-                            });
-                    });
+                panel().inner_margin(PADDING).show(ui, |ui| {
+                    let inner = rect.shrink(PADDING + BORDER);
+                    ui.set_width(inner.width());
+                    // The scroll area may use the whole panel height whatever the area's
+                    // size last frame, and shrinks to its content below that.
+                    egui::ScrollArea::vertical()
+                        .min_scrolled_height(inner.height())
+                        .max_height(inner.height())
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+                            action = self.screen_ui(ui, pixel_scale, focus);
+                        });
+                });
             });
         action
     }
@@ -302,7 +291,7 @@ impl Menu {
     fn screen_ui(&mut self, ui: &mut egui::Ui, pixel_scale: u32, focus: Focus) -> MenuAction {
         ui.label(
             RichText::new("CLAIM LANDS")
-                .size(theme::TEXT_SIZE)
+                .size(BODY_PX)
                 .color(theme::TEXT),
         );
         let subtitle = match self.screen {
@@ -358,9 +347,9 @@ impl Menu {
         let field = ui.add(
             egui::TextEdit::singleline(&mut text)
                 .hint_text("CL1;n=8;...")
-                .font(egui::FontId::monospace(theme::TEXT_SIZE))
+                .font(egui::FontId::monospace(BODY_PX))
                 .text_color(theme::TEXT)
-                .margin(vec2(GAP, (TOUCH - theme::TEXT_SIZE) / 2.0))
+                .margin(vec2(GAP, (TOUCH - BODY_PX) / 2.0))
                 .desired_width(f32::INFINITY),
         );
         // Typing goes straight into the field: it takes focus whenever the screen opens.
@@ -416,7 +405,7 @@ impl Menu {
                     [TOUCH, TOUCH],
                     Button::new(text_of(&format!("{s}×"))).selected(s == pixel_scale),
                 );
-                if focus_first && s == *PIXEL_SCALES.start() {
+                if focus_first && s == PIXEL_SCALES[0] {
                     r.request_focus();
                 }
                 if r.clicked() {
@@ -431,11 +420,7 @@ impl Menu {
     fn error_ui(&self, ui: &mut egui::Ui) {
         if let Some(e) = &self.error {
             ui.label(label("ERROR"));
-            ui.label(
-                RichText::new(e.as_str())
-                    .size(theme::TEXT_SIZE)
-                    .color(theme::GOLD),
-            );
+            ui.label(RichText::new(e.as_str()).size(BODY_PX).color(theme::GOLD));
         }
     }
 
@@ -449,10 +434,7 @@ impl Menu {
     /// In a match: one button beside the debug toggle that opens the main menu.
     fn game_ui(&mut self, ctx: &egui::Context) {
         egui::Area::new(egui::Id::unique("menu-button"))
-            .anchor(
-                Align2::RIGHT_TOP,
-                vec2(-(GUTTER + DEBUG_TOGGLE + GAP), GUTTER),
-            )
+            .anchor(Align2::RIGHT_TOP, vec2(-(GUTTER + TOGGLE + GAP), GUTTER))
             .show(ctx, |ui| {
                 // Over the planet the button carries the panel fill, as the prototype's `#dbg` does.
                 button_visuals(ui, theme::PANEL);
@@ -527,13 +509,7 @@ fn button_visuals(ui: &mut egui::Ui, fill: Color32) {
 }
 
 fn text_of(text: &str) -> RichText {
-    RichText::new(text).size(theme::TEXT_SIZE)
-}
-
-fn label(text: &str) -> RichText {
-    RichText::new(text)
-        .size(theme::LABEL_SIZE)
-        .color(theme::MUTED)
+    RichText::new(text).size(BODY_PX)
 }
 
 fn wide_button(ui: &mut egui::Ui, text: &str) -> egui::Response {

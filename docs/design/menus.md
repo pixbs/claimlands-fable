@@ -15,7 +15,9 @@ HUD, the replay viewer, the victory screen) joins as a variant.
 | `Settings` | PIXEL SIZE 1×–4×, the readout's control | main menu |
 | `Game` | the match; a MENU button left of the debug toggle | main menu |
 
-Starting a level, from the list or the field, replaces the match in memory without asking.
+Starting a level, from the list or the field, replaces the match in memory without asking. The
+debug HUD (readout, controls, painting rail) is drawn only on `Game`. While a menu is open the
+planet behind it still turns and zooms, but a tap on it edits nothing.
 
 ## Split between `cl-ui` and `cl-app`
 

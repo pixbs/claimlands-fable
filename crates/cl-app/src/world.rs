@@ -1,0 +1,744 @@
+//! The planet's CPU side: the snapshot, and every texture and mesh built from it, kept up to date by
+//! running only the routines a [`Dirty`] plan names.
+
+use cl_hexsphere::{Frames, HexSphere, compute_tile_frames, tiles_around};
+use cl_model::{MeshData, TileId, WorldSnapshot};
+use cl_pixelart::{Atlas, build_terrain_atlas};
+use cl_scenery::{
+    CapitalRefresh, Capitals, Fields, Forest, Houses, Ray, Terrain, build_border, build_capitals,
+    build_fields, build_forest, build_houses, build_terrain, capital_refresh, hover_ring,
+    paint_territory, paint_tile, pick,
+};
+use cl_ui::{FieldCount, Readout, TileLine, TownCount, WoodCount};
+
+use crate::dirty::{Build, Dirty};
+
+/// The world and what is built from it, before anything reaches the GPU.
+#[derive(Debug, Clone, PartialEq)]
+pub struct World {
+    /// The tiling.
+    pub sphere: HexSphere,
+    /// What stands on it.
+    pub snapshot: WorldSnapshot,
+    /// Per-tile frames for the snapshot's levels.
+    pub frames: Frames,
+    /// The ground atlas.
+    pub atlas: Atlas,
+    /// The surface meshes, the ground tinted where it is claimed.
+    pub terrain: Terrain,
+    /// The farmland, where any grows.
+    pub fields: Option<Fields>,
+    /// The woods, where any grow.
+    pub forest: Option<Forest>,
+    /// The villages, where any stand.
+    pub houses: Option<Houses>,
+    /// The castles, one per capital.
+    pub capitals: Option<Capitals>,
+    /// The territory outline; empty when nothing is claimed.
+    pub border: MeshData,
+    /// Tiles a pawn crosses to circle the planet: the readout's `Around`. A property of the tiling,
+    /// so no update changes it.
+    pub around: u32,
+}
+
+/// Which built parts an update replaced, so the caller uploads those and nothing else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rebuilt {
+    /// Texels of the ground atlas.
+    pub atlas: bool,
+    /// The terrain meshes.
+    pub terrain: bool,
+    /// Only the ground's vertex colours, retinted in place; implied by `terrain`.
+    pub tint: bool,
+    /// Farmland, woods and villages.
+    pub cover: bool,
+    /// The territory outline.
+    pub border: bool,
+    /// The castles: rebuilt, or only their banners recoloured.
+    pub capitals: bool,
+}
+
+/// The world seed as the builders take it.
+fn seed_of(snapshot: &WorldSnapshot) -> f64 {
+    f64::from(snapshot.seed)
+}
+
+impl World {
+    /// Builds everything for `snapshot` from scratch.
+    ///
+    /// # Panics
+    /// If `snapshot` does not have one tile state per tile of `sphere`.
+    pub fn build(sphere: HexSphere, snapshot: WorldSnapshot) -> Self {
+        let seed = seed_of(&snapshot);
+        let frames = compute_tile_frames(&sphere, &snapshot.levels());
+        let atlas = build_terrain_atlas(&sphere, &frames, &snapshot, seed);
+        let mut terrain = build_terrain(&sphere, &frames, &snapshot, &atlas);
+        // The ground comes out white; claimed tiles take the warm shift, as the prototype's
+        // `toggleTerrain` paints them again after every `buildMesh`.
+        paint_territory(&mut terrain, &snapshot);
+        let (fields, forest, houses) = cover(&sphere, &frames, &snapshot);
+        let border = build_border(&sphere, &frames, &snapshot);
+        let capitals = build_capitals(&sphere, &frames, &snapshot, frames.px);
+        let around = tiles_around(&sphere);
+        Self {
+            sphere,
+            snapshot,
+            frames,
+            atlas,
+            terrain,
+            fields,
+            forest,
+            houses,
+            capitals,
+            border,
+            around,
+        }
+    }
+
+    /// The prototype's `makeWorld(n, seed)`: continents and cover for `(n, seed)`, then everything
+    /// built from them.
+    pub fn generate(n: u8, seed: u32) -> Self {
+        Self::build(HexSphere::build(n), cl_worldgen::generate_world(n, seed))
+    }
+
+    /// The readout's statistics: the prototype's `updateStats`.
+    pub fn readout(&self) -> Readout {
+        let tiles = &self.snapshot.tiles;
+        Readout {
+            tiles: tiles.len(),
+            pentagons: self.sphere.pentagons().len(),
+            around: self.around,
+            land: tiles.iter().filter(|t| t.terrain.is_land()).count(),
+            fields: self.fields.as_ref().map(|f| FieldCount {
+                tiles: f.tiles,
+                parcels: f.parcels,
+                fences: f.fences,
+            }),
+            wood: self.forest.as_ref().map(|w| WoodCount {
+                tiles: w.tiles,
+                crowns: w.crowns,
+            }),
+            town: self.houses.as_ref().map(|h| TownCount {
+                tiles: h.tiles,
+                houses: h.houses,
+            }),
+            territory: tiles.iter().filter(|t| t.owner.is_some()).count(),
+        }
+    }
+
+    /// What the readout says about `tile`, or `None` for an id outside this world.
+    pub fn tile_line(&self, tile: TileId) -> Option<TileLine> {
+        let t = self.snapshot.tiles.get(tile.index())?;
+        Some(TileLine {
+            id: tile,
+            land: t.terrain.is_land(),
+            pentagon: self.sphere.tile(tile).is_pentagon(),
+            cover: t.cover,
+            claimed: t.owner.is_some(),
+        })
+    }
+
+    /// The hover ring around `tile` (`setRing`) as a closed line strip: its corners in order and
+    /// the first again at the end, since the prototype's `LineLoop` closes itself and a strip does
+    /// not. `None` for an id outside this world.
+    pub fn ring(&self, tile: TileId) -> Option<MeshData> {
+        if tile.index() >= self.snapshot.tiles.len() {
+            return None;
+        }
+        let corners = hover_ring(&self.sphere, &self.frames, &self.snapshot, tile);
+        let mut mesh = MeshData::default();
+        for p in corners.iter().chain(corners.first()) {
+            mesh.positions.extend(p);
+        }
+        Some(mesh)
+    }
+
+    /// The tile a ray in planet space meets first, ground or cliff: the prototype's `pickTile`.
+    pub fn pick(&self, origin: glam::Vec3, direction: glam::Vec3) -> Option<TileId> {
+        let wide = |v: glam::Vec3| [f64::from(v.x), f64::from(v.y), f64::from(v.z)];
+        pick(&Ray::new(wide(origin), wide(direction)), &self.terrain)
+    }
+
+    /// Moves to `snapshot`, running only the routines `dirty` plans. The result equals
+    /// [`World::build`] of `snapshot` as long as `dirty` names every tile that changed.
+    ///
+    /// # Panics
+    /// If `snapshot` is of another world (frequency or seed): the atlas style and every cover
+    /// builder are keyed on both, so that is a new world, not an update.
+    pub fn update(&mut self, snapshot: WorldSnapshot, dirty: &Dirty) -> Rebuilt {
+        assert!(
+            snapshot.frequency == self.snapshot.frequency && snapshot.seed == self.snapshot.seed,
+            "an update keeps the world: n={} seed={} became n={} seed={}",
+            self.snapshot.frequency,
+            self.snapshot.seed,
+            snapshot.frequency,
+            snapshot.seed
+        );
+        let before = std::mem::replace(&mut self.snapshot, snapshot);
+        let mut rebuilt = Rebuilt::default();
+        for build in dirty.plan(&self.snapshot) {
+            match build {
+                Build::Frames => {
+                    self.frames = compute_tile_frames(&self.sphere, &self.snapshot.levels());
+                }
+                Build::Refresh(tile) => {
+                    self.atlas
+                        .refresh(&self.sphere, &self.frames, &self.snapshot, tile);
+                    rebuilt.atlas = true;
+                }
+                Build::Repaint(tiles) => {
+                    self.atlas
+                        .repaint(&self.sphere, &self.frames, &self.snapshot, &tiles);
+                    rebuilt.atlas = true;
+                }
+                Build::Terrain => {
+                    self.terrain =
+                        build_terrain(&self.sphere, &self.frames, &self.snapshot, &self.atlas);
+                    rebuilt.terrain = true;
+                }
+                Build::Cover => {
+                    (self.fields, self.forest, self.houses) =
+                        cover(&self.sphere, &self.frames, &self.snapshot);
+                    rebuilt.cover = true;
+                }
+                Build::Tint(tiles) => {
+                    for tile in tiles {
+                        paint_tile(&mut self.terrain, &self.snapshot, tile);
+                    }
+                    rebuilt.tint = true;
+                }
+                Build::Border => {
+                    self.border = build_border(&self.sphere, &self.frames, &self.snapshot);
+                    rebuilt.border = true;
+                }
+            }
+        }
+        // Castles follow the snapshot itself, not the dirty plan: a castle depends only on its
+        // own tile's cover, level and owner, which `capital_refresh` compares directly.
+        match capital_refresh(&before, &self.snapshot) {
+            CapitalRefresh::Keep => {}
+            CapitalRefresh::Retint => {
+                if let Some(c) = &mut self.capitals {
+                    c.retint(&self.snapshot);
+                }
+                rebuilt.capitals = true;
+            }
+            CapitalRefresh::Rebuild => {
+                self.capitals =
+                    build_capitals(&self.sphere, &self.frames, &self.snapshot, self.frames.px);
+                rebuilt.capitals = true;
+            }
+        }
+        rebuilt
+    }
+}
+
+/// The prototype's `refreshCover`: every cover layer, rebuilt whole. Each builder returns `None`
+/// where the world has none of its cover.
+fn cover(
+    sphere: &HexSphere,
+    frames: &Frames,
+    snapshot: &WorldSnapshot,
+) -> (Option<Fields>, Option<Forest>, Option<Houses>) {
+    let seed = seed_of(snapshot);
+    (
+        build_fields(sphere, frames, snapshot, frames.px),
+        build_forest(sphere, frames, snapshot, frames.px, seed),
+        build_houses(sphere, frames, snapshot, frames.px, seed),
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::pedantic)]
+mod tests {
+    use cl_level::Level;
+    use cl_model::{Cover, Faction, TileId};
+    use cl_rules::Command;
+    use cl_session::Session;
+    use cl_worldgen::generate_world;
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// Frequency of the generated test worlds: big enough for coasts, woods and several zones.
+    const N: u8 = 4;
+    /// A seed whose continents leave both land and sea on an `N` sphere.
+    const SEED: u32 = 31676;
+
+    fn generated() -> World {
+        World::build(HexSphere::build(N), generate_world(N, SEED))
+    }
+
+    /// Names every part that differs, so a failure says which builder fell behind.
+    fn assert_same(incremental: &World, full: &World, context: &str) {
+        let mut wrong = Vec::new();
+        if incremental.snapshot != full.snapshot {
+            wrong.push("snapshot");
+        }
+        if incremental.frames != full.frames {
+            wrong.push("frames");
+        }
+        if incremental.atlas != full.atlas {
+            wrong.push("atlas");
+        }
+        if incremental.terrain != full.terrain {
+            wrong.push("terrain");
+        }
+        if incremental.fields != full.fields {
+            wrong.push("fields");
+        }
+        if incremental.forest != full.forest {
+            wrong.push("forest");
+        }
+        if incremental.houses != full.houses {
+            wrong.push("houses");
+        }
+        if incremental.border != full.border {
+            wrong.push("border");
+        }
+        if incremental.capitals != full.capitals {
+            wrong.push("capitals");
+        }
+        assert!(
+            wrong.is_empty(),
+            "{context}: {wrong:?} differ from a full rebuild"
+        );
+    }
+
+    /// Applies `edit` to the world's snapshot, updates with the tiles it reports, and checks the
+    /// result against a rebuild from scratch.
+    fn check(world: &mut World, edit: impl FnOnce(&mut WorldSnapshot, &mut Dirty), context: &str) {
+        let mut snapshot = world.snapshot.clone();
+        let mut dirty = Dirty::default();
+        edit(&mut snapshot, &mut dirty);
+        world.update(snapshot.clone(), &dirty);
+        assert_same(
+            world,
+            &World::build(world.sphere.clone(), snapshot),
+            context,
+        );
+    }
+
+    fn first(world: &World, pred: impl Fn(&cl_model::TileState) -> bool) -> TileId {
+        world
+            .snapshot
+            .ids()
+            .find(|&id| pred(world.snapshot.tile(id)))
+            .expect("the test world has such a tile")
+    }
+
+    /// The prototype's `toggleTerrain`: sinking releases claim and cover.
+    fn toggle_level(s: &mut WorldSnapshot, d: &mut Dirty, t: TileId) {
+        let tile = s.tile_mut(t);
+        if tile.terrain.is_land() {
+            tile.terrain = cl_model::Terrain::Sea;
+            if tile.owner.take().is_some() {
+                d.owner_changed(t);
+            }
+            if tile.cover != Cover::None {
+                tile.cover = Cover::None;
+                d.cover_changed(t);
+            }
+            tile.unit = None;
+            tile.can_build = false;
+        } else {
+            tile.terrain = cl_model::Terrain::Land;
+        }
+        d.level_changed(t);
+    }
+
+    #[test]
+    fn a_new_village_repaints_and_recovers_like_a_full_rebuild() {
+        let mut w = generated();
+        let t = first(&w, |s| s.terrain.is_land() && s.cover == Cover::None);
+        check(
+            &mut w,
+            |s, d| {
+                s.tile_mut(t).cover = Cover::Town;
+                d.cover_changed(t);
+            },
+            &format!("town on {t}"),
+        );
+        assert!(w.houses.is_some(), "the village is built on {t}");
+        check(
+            &mut w,
+            |s, d| {
+                s.tile_mut(t).cover = Cover::None;
+                d.cover_changed(t);
+            },
+            &format!("town razed on {t}"),
+        );
+    }
+
+    #[test]
+    fn every_cover_kind_matches_a_full_rebuild() {
+        let mut w = generated();
+        let t = first(&w, |s| s.terrain.is_land());
+        for cover in [
+            Cover::Field,
+            Cover::Forest,
+            Cover::Town,
+            Cover::Capital,
+            Cover::None,
+        ] {
+            check(
+                &mut w,
+                |s, d| {
+                    s.tile_mut(t).cover = cover;
+                    d.cover_changed(t);
+                },
+                &format!("{cover:?} on {t}"),
+            );
+        }
+    }
+
+    #[test]
+    fn sinking_and_raising_a_tile_matches_a_full_rebuild() {
+        let mut w = generated();
+        let t = first(&w, |s| s.terrain.is_land() && s.cover != Cover::None);
+        check(&mut w, |s, d| toggle_level(s, d, t), &format!("sink {t}"));
+        check(&mut w, |s, d| toggle_level(s, d, t), &format!("raise {t}"));
+    }
+
+    #[test]
+    fn an_owner_change_retints_its_tile_and_rebuilds_only_the_outline() {
+        let mut w = generated();
+        let before = w.clone();
+        let t = first(&w, |s| s.terrain.is_land());
+        let mut s = w.snapshot.clone();
+        s.tile_mut(t).owner = Some(Faction::Red);
+        let mut d = Dirty::default();
+        d.owner_changed(t);
+        let rebuilt = w.update(s.clone(), &d);
+        assert_eq!(
+            rebuilt,
+            Rebuilt {
+                tint: true,
+                border: true,
+                ..Rebuilt::default()
+            },
+            "owner of {t}"
+        );
+        assert_eq!(w.atlas, before.atlas, "owner of {t}");
+        assert_eq!(w.terrain.mesh.positions, before.terrain.mesh.positions);
+        // Only the claimed tile's ground changed colour, to the warm shift.
+        let start = w.terrain.vertex_start[t.index()] * 3;
+        let end = start + w.terrain.vertex_count[t.index()] * 3;
+        let changed: Vec<usize> = (0..w.terrain.mesh.colors.len())
+            .filter(|&i| w.terrain.mesh.colors[i] != before.terrain.mesh.colors[i])
+            .collect();
+        assert!(!changed.is_empty(), "{t} is tinted");
+        assert!(changed.iter().all(|i| (start..end).contains(i)), "{t} only");
+        assert!(
+            before.border.is_empty() && !w.border.is_empty(),
+            "{t} is outlined"
+        );
+        assert_same(&w, &World::build(w.sphere.clone(), s.clone()), "claim");
+        // And released again: back to the world it started as.
+        s.tile_mut(t).owner = None;
+        w.update(s, &d);
+        assert_same(&w, &before, "release");
+    }
+
+    #[test]
+    fn a_capital_is_built_retinted_on_capture_and_razed_like_a_full_rebuild() {
+        let mut w = generated();
+        assert!(w.capitals.is_none(), "the generated world has no capital");
+        let t = first(&w, |s| s.terrain.is_land() && s.cover == Cover::None);
+        check(
+            &mut w,
+            |s, d| {
+                let tile = s.tile_mut(t);
+                tile.cover = Cover::Capital;
+                tile.owner = Some(Faction::Red);
+                d.cover_changed(t);
+                d.owner_changed(t);
+            },
+            &format!("capital on {t}"),
+        );
+        let built = w.capitals.clone().expect("the castle stands");
+        // Capture: the banner changes colour, no stone moves, and the castles report a rebuild.
+        let mut s = w.snapshot.clone();
+        s.tile_mut(t).owner = Some(Faction::Blue);
+        let mut d = Dirty::default();
+        d.owner_changed(t);
+        let rebuilt = w.update(s.clone(), &d);
+        assert!(
+            rebuilt.capitals && !rebuilt.cover,
+            "capture of {t}: {rebuilt:?}"
+        );
+        let after = w.capitals.as_ref().unwrap();
+        assert_eq!(after.surface.positions, built.surface.positions);
+        assert_ne!(after.surface.colors, built.surface.colors);
+        assert_same(&w, &World::build(w.sphere.clone(), s), "capture");
+        check(
+            &mut w,
+            |s, d| {
+                s.tile_mut(t).cover = Cover::None;
+                d.cover_changed(t);
+            },
+            &format!("capital razed on {t}"),
+        );
+        assert!(w.capitals.is_none());
+    }
+
+    #[test]
+    fn claimed_ground_is_retinted_after_a_terrain_rebuild() {
+        let mut w = generated();
+        let claimed = first(&w, |s| s.terrain.is_land());
+        let mut s = w.snapshot.clone();
+        s.tile_mut(claimed).owner = Some(Faction::Red);
+        let mut d = Dirty::default();
+        d.owner_changed(claimed);
+        w.update(s, &d);
+        // Sinking a tile elsewhere rebuilds the terrain white; the claim must come back.
+        let other = first(&w, |s| s.terrain.is_land() && s.owner.is_none());
+        check(
+            &mut w,
+            |s, d| toggle_level(s, d, other),
+            &format!("sink {other}"),
+        );
+        assert_ne!(
+            w.terrain.mesh.colors[w.terrain.vertex_start[claimed.index()] * 3..][..3],
+            [1.0, 1.0, 1.0],
+            "{claimed} keeps its tint"
+        );
+    }
+
+    #[test]
+    fn an_update_reports_what_it_replaced() {
+        let mut w = generated();
+        let t = first(&w, |s| s.terrain.is_land());
+        let mut s = w.snapshot.clone();
+        s.tile_mut(t).cover = Cover::Forest;
+        let mut d = Dirty::default();
+        d.cover_changed(t);
+        assert_eq!(
+            w.update(s.clone(), &d),
+            Rebuilt {
+                atlas: true,
+                cover: true,
+                border: true,
+                ..Rebuilt::default()
+            }
+        );
+        let mut d = Dirty::default();
+        toggle_level(&mut s, &mut d, t);
+        assert_eq!(
+            w.update(s, &d),
+            Rebuilt {
+                atlas: true,
+                terrain: true,
+                cover: true,
+                border: true,
+                ..Rebuilt::default()
+            }
+        );
+        assert_eq!(
+            w.update(w.snapshot.clone(), &Dirty::default()),
+            Rebuilt::default()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "an update keeps the world")]
+    fn an_update_refuses_another_world() {
+        let mut w = generated();
+        let other = generate_world(N, SEED + 1);
+        w.update(other, &Dirty::default());
+    }
+
+    /// Red: capital 0 plus tiles 1-3; Yellow: capital 5 plus 4 and 6. Frequency 2 (42 tiles).
+    const TINY: &str =
+        "CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER,5CY,4EY,6EY";
+
+    #[test]
+    fn rule_events_bring_the_world_up_to_date() {
+        let mut session = Session::start(Level::parse(TINY).unwrap()).unwrap();
+        let mut w = World::build(session.board().clone(), session.snapshot());
+        let commands = [
+            Command::BuildField { at: TileId(1) },
+            Command::BuildTown { at: TileId(2) },
+            Command::EndTurn,
+        ];
+        for command in commands {
+            let events = session.apply(command).unwrap();
+            w.update(session.snapshot(), &Dirty::from_events(&events));
+            assert_same(
+                &w,
+                &World::build(session.board().clone(), session.snapshot()),
+                &format!("after {command:?}"),
+            );
+        }
+    }
+
+    #[test]
+    fn an_undo_is_brought_up_to_date_by_the_snapshot_difference() {
+        let mut session = Session::start(Level::parse(TINY).unwrap()).unwrap();
+        let mut w = World::build(session.board().clone(), session.snapshot());
+        let events = session.apply(Command::BuildTown { at: TileId(3) }).unwrap();
+        w.update(session.snapshot(), &Dirty::from_events(&events));
+        session.undo().unwrap();
+        let before = w.snapshot.clone();
+        w.update(
+            session.snapshot(),
+            &Dirty::between(&before, &session.snapshot()),
+        );
+        assert_same(
+            &w,
+            &World::build(session.board().clone(), session.snapshot()),
+            "undo",
+        );
+    }
+
+    /// A coastal land tile and every tile within two steps of it. Random tiles of the whole world
+    /// rarely touch, so most of the property test's edits land here, where a village's bare earth,
+    /// a moved coastline and a re-cut zone all overlap.
+    fn neighbourhood(w: &World) -> Vec<TileId> {
+        let coast = w
+            .snapshot
+            .ids()
+            .find(|&id| {
+                w.snapshot.tile(id).terrain.is_land()
+                    && w.sphere.tiles[id.index()]
+                        .neighbors
+                        .iter()
+                        .any(|&j| !w.snapshot.tile(j).terrain.is_land())
+            })
+            .expect("the test world has a coast");
+        let mut pool = vec![coast];
+        let mut ring = vec![coast];
+        for _ in 0..2 {
+            let mut next = Vec::new();
+            for &id in &ring {
+                for &j in &w.sphere.tiles[id.index()].neighbors {
+                    if !pool.contains(&j) {
+                        pool.push(j);
+                        next.push(j);
+                    }
+                }
+            }
+            ring = next;
+        }
+        pool
+    }
+
+    #[test]
+    fn levels_and_covers_beside_each_other_match_a_full_rebuild() {
+        let mut w = generated();
+        let pool = neighbourhood(&w);
+        let centre = pool[0];
+        let neighbours = w.sphere.tiles[centre.index()].neighbors.clone();
+        // A village beside the coast, then each neighbour sunk and raised around it, one at a
+        // time and then together with the village razed in the same batch.
+        check(
+            &mut w,
+            |s, d| {
+                s.tile_mut(centre).cover = Cover::Town;
+                d.cover_changed(centre);
+            },
+            &format!("town on {centre}"),
+        );
+        for &n in &neighbours {
+            check(&mut w, |s, d| toggle_level(s, d, n), &format!("toggle {n}"));
+            check(
+                &mut w,
+                |s, d| toggle_level(s, d, n),
+                &format!("toggle {n} back"),
+            );
+        }
+        check(
+            &mut w,
+            |s, d| {
+                for &n in &neighbours {
+                    toggle_level(s, d, n);
+                }
+                s.tile_mut(centre).cover = Cover::None;
+                d.cover_changed(centre);
+            },
+            "every neighbour toggled and the town razed in one batch",
+        );
+    }
+
+    /// One edit of the debug panel's click modes. Even indices pick from the
+    /// [`neighbourhood`], odd ones from the whole world.
+    #[derive(Debug, Clone, Copy)]
+    enum Edit {
+        Level(usize),
+        Cover(usize, Cover),
+        Owner(usize),
+    }
+
+    fn edit() -> impl Strategy<Value = Edit> {
+        let cover = prop_oneof![
+            Just(Cover::None),
+            Just(Cover::Field),
+            Just(Cover::Forest),
+            Just(Cover::Town),
+            Just(Cover::Capital),
+        ];
+        prop_oneof![
+            any::<usize>().prop_map(Edit::Level),
+            (any::<usize>(), cover).prop_map(|(i, c)| Edit::Cover(i, c)),
+            any::<usize>().prop_map(Edit::Owner),
+        ]
+    }
+
+    /// Applies an edit as the prototype's tools do: covers and owners only on land.
+    fn apply_edit(s: &mut WorldSnapshot, d: &mut Dirty, pool: &[TileId], e: Edit) {
+        let count = s.tiles.len();
+        let pick = |i: usize| {
+            if i.is_multiple_of(2) {
+                pool[(i / 2) % pool.len()]
+            } else {
+                TileId(((i / 2) % count) as u32)
+            }
+        };
+        match e {
+            Edit::Level(i) => {
+                let t = pick(i);
+                toggle_level(s, d, t);
+            }
+            Edit::Cover(i, cover) => {
+                let t = pick(i);
+                if s.tile(t).terrain.is_land() {
+                    s.tile_mut(t).cover = cover;
+                    d.cover_changed(t);
+                }
+            }
+            Edit::Owner(i) => {
+                let t = pick(i);
+                if s.tile(t).terrain.is_land() {
+                    let tile = s.tile_mut(t);
+                    tile.owner = match tile.owner {
+                        None => Some(Faction::Red),
+                        Some(_) => None,
+                    };
+                    d.owner_changed(t);
+                }
+            }
+        }
+    }
+
+    proptest! {
+        // Each case builds two worlds per batch; a handful of cases covers the interactions.
+        #![proptest_config(ProptestConfig::with_cases(12))]
+
+        #[test]
+        fn incremental_updates_equal_a_full_rebuild(
+            batches in prop::collection::vec(prop::collection::vec(edit(), 1..5), 1..4)
+        ) {
+            let mut w = generated();
+            let pool = neighbourhood(&w);
+            for batch in &batches {
+                let mut s = w.snapshot.clone();
+                let mut d = Dirty::default();
+                for &e in batch {
+                    apply_edit(&mut s, &mut d, &pool, e);
+                }
+                w.update(s.clone(), &d);
+                assert_same(&w, &World::build(w.sphere.clone(), s), &format!("{batch:?}"));
+            }
+        }
+    }
+}

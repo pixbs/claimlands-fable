@@ -10,20 +10,25 @@ no desktop binary. Local runs use the web build.
 | Item | Role | Status |
 |---|---|---|
 | `App` (`winit::application::ApplicationHandler`) | Window, GPU init (async on the web), resize, redraw, input, egui events | ported |
-| `Planet` | The ported builders assembled once and drawn every frame, the cloud decks included | ported |
+| `Planet` | The ported builders assembled once and drawn every frame, the cloud decks and the territory outline included; `Planet::update` re-uploads only what a change rebuilt | ported |
+| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover, the capital castles and the territory outline. `World::update` runs only the planned builders and reports which parts it replaced | ported |
+| `Dirty`, `Build` | Tiles whose level, cover or owner changed, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
+| `edits` | The debug panel's edits as snapshot changes (`tap` per `ClickMode`, `clear_territory`, `clear_cover`); the app applies them through `Dirty::between` and `Planet::update` | ported |
+| `Shared`, `Layers` | The strips and the sky every world shares, built once; the `Air` / `Clouds` / `Edges` switches | ported |
+| World cache and prewarm | `rebuild(n)`, `warmWorlds`, `regenTerrain`: every size kept once built, the rest built one a frame in the background | ported |
 | `Backdrop` | The space pass: vignette and stars, rebuilt when the target size changes, drawn before the depth clear | ported |
 | `Camera`, `Trackball` | fov 38°, distance 1.35–6 from 3.3; trackball spin, flick inertia, wheel and pinch | ported |
 | `start()` (wasm) | Installs panic and log hooks, appends the canvas, spawns the event loop | ported |
 | `android_main` | `GameActivity` entry via `android-activity` | compiled by `mobile.yml` |
 | `claimlands_main` | iOS entry called from the Xcode project's `main.m` | compiled by `mobile.yml` |
-| Tap picking and the hover ring | prototype section 6 | issue M1 |
+| Tap picking and the hover ring | prototype section 6 through `cl_scenery::pick`; `setRing` as `Planet::set_hover`, a teal line strip around the hovered tile | ported |
 | `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion | ported |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
-| Menu wiring | `cl_ui::Menu` drawn every frame; a chosen level is parsed and started through `cl-level`/`cl-session` (`start.rs`) and the planet is rebuilt from the session's board and snapshot | done |
+| `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
+| Menu wiring | `cl_ui::Menu` drawn every frame, the HUD only on `Screen::Game`; a chosen level is parsed and started through `cl-level`/`cl-session` (`start.rs`) and its world, built from the session's board and snapshot, replaces the cached world of its size | done |
 | Clipboard | Ctrl/Cmd+V and the menu's PASTE read `navigator.clipboard` on the web (`clipboard.rs`); unavailable on Android and iOS | done |
-| Scene sync from `cl-session` events | section 5 | issue M3 |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -33,9 +38,23 @@ no desktop binary. Local runs use the web build.
   `performance.now()` on the web, where `std::time::Instant` panics.
 - Dragging spins the planet, never the camera, which stays on `+z` looking at the origin. That is
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
-- The app holds at most one `Session`. Starting a level replaces it and drops the planet, which
-  the next frame rebuilds from the session; the title planet is shown only until the first start.
-- Menu actions, like HUD actions, are applied after the frame is submitted.
+- The app holds at most one `Session`. Starting a level replaces it, and the level's world
+  replaces the cached world of its size and goes on screen. Menu actions, like HUD actions, are
+  applied after the frame is submitted. While a menu is open the planet behind it still spins and
+  zooms, but a tap on it edits nothing.
+- Edits, taps and HUD actions are applied inside a redraw, where the GPU is at hand, so a frame
+  never shows a world half rebuilt. The slider's size change therefore lands at most once a frame,
+  as the prototype's `requestAnimationFrame` throttle has it. A tap that follows a click on the HUD
+  is applied after that frame's HUD actions, so `Claim` then a tile claims the tile.
+- Whether a press or release belongs to the HUD or the planet is hit-tested at the event's own
+  position against the HUD's last layout (`cl_ui::covers`), not taken from egui-winit, whose answer
+  uses egui's pointer from the last pass: a touch on a button has no hover before it and would
+  otherwise also tap the tile under the button.
+- The background prewarm builds one size a frame only while no pointer is held, as the
+  prototype's `requestIdleCallback` does; a build at the largest sizes takes a few hundred
+  milliseconds.
+- "New continents" draws its seeds from a `Mulberry32` stream seeded with the opening world's seed
+  rather than from `Math.random()`, so the rerolls of a session replay.
 - The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the clocks step and
   a flick decays with time.
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
@@ -49,6 +68,29 @@ no desktop binary. Local runs use the web build.
 - The see-through hole tracks the camera's distance, not a clock, so it is set every frame beside
   the model rather than on the animation clocks. The camera stays on `+z`, so the opening always
   faces the viewer and only its width and depth change.
+- An update reaches the same state as a rebuild from scratch. The plan is the prototype's
+  (hex-planet.html 2617–2700), merged over a batch:
+
+  | Change | Routines, in order |
+  |---|---|
+  | owner | `paintTile` on the tile, `rebuildBorder` |
+  | cover | `ground.repaint` of the tile and its ring, `refreshCover`, `rebuildBorder` |
+  | level | `computeTileFrames`, `ground.refresh` around the tile, `buildMesh`, `paintTile` on every owned tile, `refreshCover`, `rebuildBorder` |
+
+  The castles, which the prototype does not have, follow `cl_scenery::capital_refresh` of the
+  snapshot before and after: a capital appearing, vanishing or changing level rebuilds them, an
+  owner change only recolours the banners in place.
+
+  Unit, turn, treasury and victory events dirty nothing here. The atmosphere and the cloud decks
+  sit at fixed heights and are never rebuilt.
+- The camera follow (`follow.rs`) is a pure function of the events, the board and the orientation
+  it starts from, planned in `f64` with `cl_noise::js` and `libm`. It turns the planet like a drag
+  does and owns the orientation only while it plays: the human's own moves never feed it, a press
+  on the planet interrupts it, and its last frame lands exactly on the last stop. Its total time
+  per faction's turn is bounded by `TURN_BUDGET_MS`. It plans on the board of the planet on screen.
+  Who drives `App::watch` is the session loop (#33, #35); until then nothing calls it and the
+  planet behaves as before. That loop can hold the human's next turn while `App::following` is
+  true, so a turn that ends mid-glide does not hand the planet over mid-glide.
 - A frame is two passes into one target: the backdrop clears the colour and writes no depth, then
   the depth clear starts the planet, so nothing behind the planet can ever occlude it.
 - The halo belongs to the planet's pass rather than to the backdrop's: the trackball never reaches
@@ -60,14 +102,30 @@ no desktop binary. Local runs use the web build.
 `start.rs` is unit tested: every campaign level starts a session on its own world, an index past
 the campaign is refused, a valid pasted string starts, and an invalid one yields the `LevelError`
 message without the session's prefix. The paste shortcut is unit tested for Ctrl, Cmd, the Paste
-key, a non-Latin layout and the combinations that must not paste. The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
+key, a non-Latin layout and the combinations that must not paste.
+The camera follow is unit tested (`r_turn_04_*`): which events are followed and which are not, that
+`aim` lands every tile of a sphere on the sub-camera point along the shortest arc, the antipodal
+and zero-length cases, that a glide stays on one great circle, the pause, reduced motion, the turn
+budget for one batch, for one command at a time and per faction, queueing mid-glide, interruption,
+late frames and a backwards clock, and that the same events give the same path.
+The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
 the strict gate, the first-frame step, the drift rate, whole-texel offsets, the stall cap, the wrap,
 and reduced motion. The camera and trackball are unit tested: the zoom range and its wheel and
-pinch ratios, the basis
-`spinBy` reads out of the camera, that the planet stays inside the depth range across the whole zoom
-range, and that a flick decays to a stop without the orientation drifting off unit length. The rest
-is reviewed on the preview against `/reference/`. Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI; behaviour is
-reviewed on the web preview and, from M1, by the screenshot regression test.
+pinch ratios, the basis `spinBy` reads out of the camera, that the planet stays inside the depth
+range across the whole zoom range, and that a flick decays to a stop without the orientation
+drifting off unit length. `Dirty` is unit tested per `Event` variant and per batch. `World` is
+tested against `World::build` of the same snapshot: each cover kind, sinking and raising a tile,
+rule events from a `cl-session` match, an undo through `Dirty::between`, a claim retinting only its
+own tile and a terrain rebuild keeping every claim's tint, a capital built, captured (banner only)
+and razed, a village whose neighbours are sunk and
+raised around it, and a property test over random batches of level, cover and owner edits, half of
+them near one coast so that a village's bare earth, a moved coastline and a re-cut zone overlap. The debug edits are
+tested through `Dirty::between` and `World::update` against `World::build` (claim, cover, sinking
+and raising, the clears, capitals left alone, sea refused), and picking by a ray onto every tile.
+Tap detection, the order of taps against HUD input, the prewarm order and the reroll seeds are unit
+tested in the app. The GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
+Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI;
+behaviour is reviewed on the web preview and, from M1, by the screenshot regression test.
 
 ## Non-goals
 Rules, generation, meshes, textures, GPU pipelines beyond wiring them together.

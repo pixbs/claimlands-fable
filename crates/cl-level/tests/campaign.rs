@@ -8,7 +8,7 @@ use cl_hexsphere::HexSphere;
 use cl_level::{CAMPAIGN_LEN, CampaignLevel, Difficulty, Level};
 use cl_model::{Board, Cover, Faction, TileId, WorldSnapshot};
 
-/// Fewest land steps between two capitals: at least three free tiles between the starting
+/// Fewest walkable steps between two capitals: at least three free tiles between the starting
 /// territories on any land path, so no faction meets another before its first expansion turns.
 const MIN_CAPITAL_DISTANCE: u32 = 6;
 /// Fewest land tiles a faction must reach before every rival (its share of the landmass).
@@ -39,14 +39,22 @@ fn capitals(world: &WorldSnapshot) -> Vec<(TileId, Faction)> {
         .collect()
 }
 
-/// Steps from `from` to every tile over land only; `u32::MAX` where no land path exists.
+/// Whether a pawn can walk onto the tile: land without a town (R-UNIT-05). Unowned towns are walls
+/// for a starting faction until it has warriors (R-UNIT-06), so they count as such for every
+/// distance and share below.
+fn walkable(world: &WorldSnapshot, t: TileId) -> bool {
+    let tile = world.tile(t);
+    tile.terrain.is_land() && tile.cover != Cover::Town
+}
+
+/// Steps from `from` to every tile over walkable land only; `u32::MAX` where no such path exists.
 fn land_distances(sphere: &HexSphere, world: &WorldSnapshot, from: TileId) -> Vec<u32> {
     let mut dist = vec![u32::MAX; sphere.len()];
     let mut queue = VecDeque::from([from]);
     dist[from.index()] = 0;
     while let Some(a) = queue.pop_front() {
         for &b in sphere.neighbors(a) {
-            if world.tile(b).terrain.is_land() && dist[b.index()] == u32::MAX {
+            if walkable(world, b) && dist[b.index()] == u32::MAX {
                 dist[b.index()] = dist[a.index()] + 1;
                 queue.push_back(b);
             }
@@ -192,11 +200,16 @@ fn every_level_has_a_fair_playable_map() {
             }
         }
         let mut share = vec![0usize; caps.len()];
+        let mut fields = vec![0usize; caps.len()];
         for t in 0..world.tiles.len() {
             let d: Vec<u32> = dist.iter().map(|row| row[t]).collect();
             let nearest = *d.iter().min().unwrap();
             if nearest != u32::MAX && d.iter().filter(|&&x| x == nearest).count() == 1 {
-                share[d.iter().position(|&x| x == nearest).unwrap()] += 1;
+                let who = d.iter().position(|&x| x == nearest).unwrap();
+                share[who] += 1;
+                if world.tiles[t].cover == Cover::Field {
+                    fields[who] += 1;
+                }
             }
         }
         let (least, most) = (*share.iter().min().unwrap(), *share.iter().max().unwrap());
@@ -204,6 +217,12 @@ fn every_level_has_a_fair_playable_map() {
         assert!(
             least * 100 >= most * MIN_SHARE_PERCENT,
             "{name}: shares {share:?}"
+        );
+        // The human starts no poorer than any rival: no AI's share holds more fields (R-ECO-03).
+        let red = caps.iter().position(|&(_, f)| f == Faction::Red).unwrap();
+        assert!(
+            fields.iter().all(|&x| x <= fields[red]),
+            "{name}: fields per share {fields:?}, Red is {red}"
         );
     }
 }

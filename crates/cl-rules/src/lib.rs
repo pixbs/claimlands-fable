@@ -4,14 +4,18 @@
 #![forbid(unsafe_code)]
 
 mod apply;
+mod capital;
+mod capture;
 mod command;
 pub mod constants;
 mod feeding;
+mod movement;
 mod state;
 mod upkeep;
 
 pub use apply::apply;
 pub use command::{Command, DeathCause, Event, RuleError};
+pub use movement::reachable;
 pub use state::{
     GameState, Settings, Stats, Territory, Tile, Treasury, Unit, VictoryRule, territories,
     territory_of,
@@ -357,6 +361,41 @@ mod tests {
         apply(&mut state, &board, Command::EndTurn).unwrap();
         assert_eq!(state.treasuries[&TileId(5)], Treasury { gold: 0, wheat: 1 });
         assert!(state.tile(TileId(4)).unit.is_some());
+    }
+
+    #[test]
+    fn r_unit_06_a_taken_unit_costs_its_old_territory_no_upkeep_and_counts_once() {
+        let (board, mut state) = two_player_flower();
+        place(&mut state, 3, UnitKind::Knight, Faction::Red, 0);
+        place(&mut state, 4, UnitKind::Knight, Faction::Yellow, 0);
+        set_treasury(&mut state, 0, 10, 10);
+        set_treasury(&mut state, 5, 0, 0);
+        let move_events = apply(
+            &mut state,
+            &board,
+            Command::MoveUnit {
+                from: TileId(3),
+                to: TileId(4),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            move_events[0],
+            Event::UnitDied {
+                tile: TileId(4),
+                kind: UnitKind::Knight,
+                cause: DeathCause::Captured
+            }
+        );
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+        // yellow keeps 5 and 6: capital +1 gold +1 wheat, tile 6 +1 wheat; the taken knight
+        // would have eaten 1 gold and 2 wheat and starved on an empty treasury
+        assert!(!events.iter().any(|e| matches!(e, Event::UnitDied { .. })));
+        assert_eq!(state.treasuries[&TileId(5)], Treasury { gold: 1, wheat: 2 });
+        assert_eq!(state.stats.killed.get(&Faction::Red), Some(&1));
+        assert_eq!(state.stats.lost.get(&Faction::Yellow), Some(&1));
+        assert_eq!(state.stats.lost.get(&Faction::Red), None);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 mod level;
 mod lint;
+mod screenshot;
 mod tools;
 mod web;
 mod work;
@@ -35,7 +36,7 @@ enum Cmd {
     Test,
     /// Repository lints: crate dependency graph, prose, unreferenced work markers, banned words, crate READMEs.
     LintRepo,
-    /// Regenerate `fixtures/` from the frozen prototype (`--full` also dumps complete arrays).
+    /// Regenerate `fixtures/` from the frozen prototype and the capital design (`--full` also dumps complete arrays).
     Fixtures {
         /// Also write complete arrays to reference/harness/out (gitignored).
         #[arg(long)]
@@ -53,6 +54,20 @@ enum Cmd {
         #[arg(long, default_value_t = 8080)]
         port: u16,
         /// Directory.
+        #[arg(long, default_value = "dist")]
+        dir: PathBuf,
+    },
+    /// Render `dist/` in headless Chromium (software WebGPU, fixed world, camera and clock) into
+    /// `target/screenshot/actual/`; `--check` compares with `fixtures/baseline/`.
+    Screenshot {
+        /// Compare with the baselines and fail above the tolerance in docs/testing.md; diffs go to
+        /// `target/screenshot/diff/`.
+        #[arg(long, conflicts_with = "update")]
+        check: bool,
+        /// Replace the baselines with this render (the PR then needs the `visual-change` label).
+        #[arg(long)]
+        update: bool,
+        /// Directory to serve.
         #[arg(long, default_value = "dist")]
         dir: PathBuf,
     },
@@ -124,10 +139,19 @@ fn main() -> Result<()> {
             if full {
                 args.push("--full");
             }
-            Ok(cmd!(sh, "node {args...}").run()?)
+            cmd!(sh, "node {args...}").run()?;
+            Ok(cmd!(sh, "node reference/harness/designs.mjs").run()?)
         }
         Cmd::Web { debug } => web::build(&sh, !debug),
         Cmd::Serve { port, dir } => web::serve(&dir, port),
+        Cmd::Screenshot { check, update, dir } => {
+            let mode = match (check, update) {
+                (true, _) => screenshot::Mode::Check,
+                (_, true) => screenshot::Mode::Update,
+                _ => screenshot::Mode::Render,
+            };
+            screenshot::run(&sh, mode, &dir)
+        }
         Cmd::Android { release } => tools::android(&sh, release),
         Cmd::Ios { release } => tools::ios(&sh, release),
         Cmd::Next => work::next(&sh),
