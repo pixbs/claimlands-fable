@@ -13,12 +13,13 @@ swapchain is sRGB the blit converts once so the hardware encode cancels it.
 |---|---|---|
 | `Gpu::new(target, width, height, pixel_scale)` | Adapter, device, surface, offscreen target, blit pipeline | ported |
 | `Gpu::resize`, `Gpu::set_pixel_scale` | Keep target and surface in step with the window | ported |
+| `Gpu::release_surface`, `Gpu::attach_surface`, `Gpu::has_surface` | Drop the swapchain when Android destroys the window and make a new one on resume, keeping the device, format, pipelines and uploads; `frame()` is `None` without one | done |
 | `Gpu::frame()` → `Frame` | Acquire the swapchain image and an encoder; `Frame::low_res_pass(clear)` draws into the target, `Frame::finish()` blits and presents | ported |
 | `Frame::surface_view()` | Full-resolution view for the UI layer | ported |
 | `SurfaceTarget` re-export | Anything wgpu can make a surface from (winit window, canvas) | ported |
 | `Frame::scene_pass(clear_color, clear_depth)` | A pass on the target and its depth buffer; the prototype draws space, clears depth, then the planet | ported |
 | `Renderer::new(device, queue, format)` | Shader, layouts, scene uniform and the pipeline cache | ported |
-| `Renderer::upload_mesh`, `Renderer::upload_texture` | `MeshData` and `cl_model::Texture` onto the GPU, wrap and filter as the prototype sets them | ported |
+| `Renderer::upload_mesh`, `Renderer::upload_texture` | `MeshData` and `cl_model::Texture` onto the GPU, wrap, filter and `flipY` as the prototype sets them (rows from `Texture::upload_rows`) | ported |
 | `Renderer::rewrite_mesh` | Rewrite an uploaded mesh's vertices in place, same count (the star flicker) | ported |
 | `Renderer::material(desc, uniform, map)`, `Renderer::draw` | One material, one draw | ported |
 | `MaterialDesc` presets: `lambert`, `lambert_double_sided`, `cloud`, `unlit`, `unlit_double_sided`, `border`, `halo`, `space` | the rows of the materials table | ported |
