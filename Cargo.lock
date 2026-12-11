@@ -421,6 +421,7 @@ dependencies = [
  "cl-model",
  "cl-noise",
  "cl-rules",
+ "proptest",
  "serde",
 ]
 

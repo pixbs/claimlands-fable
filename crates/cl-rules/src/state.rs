@@ -283,43 +283,51 @@ pub fn territories(state: &GameState, board: &dyn Board) -> Vec<Territory> {
         "state and board disagree on tile count"
     );
     let mut seen = vec![false; n];
-    let mut out = Vec::new();
-    for start in 0..n {
-        let Some(owner) = state.tiles[start].owner else {
-            continue;
-        };
-        if seen[start] {
-            continue;
-        }
-        let mut tiles = Vec::new();
-        let mut queue = vec![TileId(start as u32)];
-        seen[start] = true;
-        while let Some(id) = queue.pop() {
-            tiles.push(id);
-            for &j in board.neighbors(id) {
-                if !seen[j.index()] && state.tiles[j.index()].owner == Some(owner) {
-                    seen[j.index()] = true;
-                    queue.push(j);
-                }
+    (0..n)
+        .filter_map(|start| component(state, board, TileId(start as u32), &mut seen))
+        .collect()
+}
+
+/// The territory holding `start`, unless the tile is unowned or already `seen`; marks its tiles
+/// as seen.
+pub(crate) fn component(
+    state: &GameState,
+    board: &dyn Board,
+    start: TileId,
+    seen: &mut [bool],
+) -> Option<Territory> {
+    let owner = state.tile(start).owner?;
+    if seen[start.index()] {
+        return None;
+    }
+    let mut tiles = Vec::new();
+    let mut queue = vec![start];
+    seen[start.index()] = true;
+    while let Some(id) = queue.pop() {
+        tiles.push(id);
+        for &j in board.neighbors(id) {
+            if !seen[j.index()] && state.tiles[j.index()].owner == Some(owner) {
+                seen[j.index()] = true;
+                queue.push(j);
             }
         }
-        tiles.sort_unstable();
-        let capital = tiles
-            .iter()
-            .copied()
-            .find(|t| state.tile(*t).cover == Cover::Capital);
-        out.push(Territory {
-            owner,
-            capital,
-            tiles,
-        });
     }
-    out
+    tiles.sort_unstable();
+    let capital = tiles
+        .iter()
+        .copied()
+        .find(|t| state.tile(*t).cover == Cover::Capital);
+    Some(Territory {
+        owner,
+        capital,
+        tiles,
+    })
 }
 
 /// The territory containing `id`, if the tile is owned.
 pub fn territory_of(state: &GameState, board: &dyn Board, id: TileId) -> Option<Territory> {
-    territories(state, board)
-        .into_iter()
-        .find(|t| t.tiles.binary_search(&id).is_ok())
+    if id.index() >= state.tiles.len() {
+        return None;
+    }
+    component(state, board, id, &mut vec![false; state.tiles.len()])
 }
