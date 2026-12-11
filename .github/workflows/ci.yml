@@ -134,39 +134,6 @@ jobs:
           path: dist
       - name: compare with fixtures/baseline
         run: cargo xtask screenshot --check
-      - name: debug gpu
-        if: always()
-        run: |
-          (cargo xtask serve --port 8766 >/dev/null 2>&1 &)
-          sleep 5
-          pip install -q pillow
-          cd "$GITHUB_WORKSPACE/xtask/screenshot"
-          cat > /tmp/matrix.cjs <<'JS'
-          const {chromium}=require(process.cwd()+'/node_modules/playwright');
-          const W=['--enable-unsafe-webgpu','--use-webgpu-adapter=swiftshader','--use-vulkan=swiftshader','--disable-vulkan-surface'];
-          const V={
-           A_vk:[...W,'--enable-features=Vulkan'],
-           B_vk_angle_vk:[...W,'--enable-features=Vulkan','--use-angle=vulkan'],
-           C_vk_angle_ss:[...W,'--enable-features=Vulkan','--use-angle=swiftshader'],
-           D_vk_from_angle:[...W,'--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE','--use-angle=vulkan'],
-           E_vk_skia:[...W,'--enable-features=Vulkan,SkiaGraphite','--use-angle=vulkan','--ignore-gpu-blocklist'],
-          };
-          (async()=>{for (const [k,args] of Object.entries(V)) {
-            console.log('RES ===', k);
-            const b=await chromium.launch({args:[...args,'--enable-logging=stderr','--v=0']});
-            const c=await b.newContext({viewport:{width:400,height:200}});
-            await c.addInitScript(()=>{ if (window.GPUAdapter) { const rd=GPUAdapter.prototype.requestDevice; GPUAdapter.prototype.requestDevice=async function(...a){ const d=await rd.apply(this,a); d.lost.then(i=>console.log('DEVICE LOST', i.reason, i.message)); d.addEventListener('uncapturederror', e=>console.log('GPU ERROR', e.error.message.slice(0,300))); return d; }; } });
-            const p=await c.newPage(); p.on('console',m=>console.log('RES console', m.type(), m.text().slice(0,300))); p.on('pageerror',e=>console.log('RES pageerror',e.message.slice(0,300))); p.on('crash',()=>console.log('RES page crashed'));
-            await p.goto('http://127.0.0.1:8766/'); await p.waitForTimeout(8000);
-            await p.screenshot({path:`/tmp/m-${k}.png`}); await b.close();
-          }})();
-          JS
-          DEBUG=pw:browser node /tmp/matrix.cjs 2>&1 | grep -E "RES|SharedImage|Exiting GPU|VK_KHR|lost|LOST|FATAL|eglInitialize" | sort -u -k2 | cut -c1-300 | head -120
-          python3 -c "
-          import glob
-          from PIL import Image
-          for f in sorted(glob.glob('/tmp/m-*.png')):
-            im=Image.open(f).convert('RGBA'); print('SHOT', f, im.getpixel((200,100)), len(set(im.getdata())))"
       - name: debug dump
         if: always()
         run: for f in target/screenshot/actual/*.png; do echo "BEGIN $f"; base64 -w 0 "$f"; echo; echo "END $f"; done

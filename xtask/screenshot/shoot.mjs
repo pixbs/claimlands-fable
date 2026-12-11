@@ -4,7 +4,7 @@
 //   node xtask/screenshot/shoot.mjs --url http://127.0.0.1:PORT/ --out DIR
 // What makes the render repeatable (docs/testing.md, "Visual regression"):
 // - the same Chromium build everywhere, pinned in package.json next to this file;
-// - SwiftShader for WebGPU and, through Vulkan, for the compositor, so no GPU or driver takes part;
+// - SwiftShader for WebGPU, the Vulkan compositor and ANGLE, so no GPU or driver takes part;
 // - a fixed viewport and device pixel ratio;
 // - `performance.now()` frozen, which is the only clock the game reads (cl-app `time::now_ms`),
 //   so the surf, the star flicker and anything else on a clock stand still;
@@ -40,13 +40,15 @@ const SURFACE_READY = /^surface \d+x\d+ /;
 const CHROMIUM_ARGS = [
   // WebGPU is still behind this flag on Linux.
   '--enable-unsafe-webgpu',
-  // Software everywhere, even on machines with a GPU: SwiftShader is the WebGPU adapter, and the
-  // compositor and WebGL run on ANGLE over SwiftShader's Vulkan. Without the Vulkan compositor the
-  // WebGPU canvas is left out of headless screenshots.
+  // Software everywhere, even on machines with a GPU: SwiftShader is the WebGPU adapter.
   '--use-webgpu-adapter=swiftshader',
+  // The compositor must run on Vulkan (SwiftShader's, with no window-system surface in headless):
+  // the GL compositor has no shared-image backing for a WebGPU swap chain, so the device is
+  // destroyed on the first frame. ANGLE, for everything drawn with GL, stays on SwiftShader.
   '--enable-features=Vulkan',
   '--use-vulkan=swiftshader',
-  '--use-angle=vulkan',
+  '--disable-vulkan-surface',
+  '--use-angle=swiftshader',
 ];
 
 function parseArgs(argv) {
