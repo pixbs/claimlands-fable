@@ -28,8 +28,9 @@ pub const CASTLE_OPENING: &str = "#453227";
 /// The banner pole.
 pub const CASTLE_POLE: &str = "#665034";
 /// Banner cloth per faction, indexed by [`Faction::index`]: red, yellow, green, blue. These are the
-/// reference viewer's banner choices; the prototype has no faction colours of its own.
-pub const BANNER_TONES: [&str; 4] = ["#b44e36", "#d7b543", "#4c813a", "#4c92b2"];
+/// reference viewer's banner choices, the same four the units wear; the prototype has no faction
+/// colours of its own.
+pub const BANNER_TONES: [&str; 4] = crate::units::FACTION_TINTS;
 /// Banner of a capital that has no owner, which a valid snapshot never holds: the reference's
 /// default blue, so a broken snapshot still draws rather than panics.
 pub const BANNER_UNOWNED: &str = "#4c92b2";
@@ -61,16 +62,10 @@ pub const PENNANT: [[f64; 2]; 5] = [
     [4.0, -3.0],
     [0.0, -3.0],
 ];
-/// Gap between the castle's highest point (the pole top) and the bottom of the availability star,
-/// in world pixels.
-pub const STAR_CLEARANCE_WP: f64 = 2.0;
-/// Nominal radius of the availability star (#34), in world pixels: its centre sits this far above
-/// the bottom of its circle.
-pub const STAR_RADIUS_WP: f64 = 3.0;
-
 /// Highest point any castle reaches, the pole top, in world pixels above its facet: the tallest
-/// keep is 8 WP in every family, the pole stands 1 WP above it and is at most 5 WP long. A star or
-/// unit that cannot see the plan (#34) may anchor to this bound.
+/// keep is 8 WP in every family, the pole stands 1 WP above it and is at most 5 WP long. The units
+/// and availability stars over a capital stand on this bound (`CAPITAL_TOP_WP`), so every capital
+/// carries them at one height.
 pub const CASTLE_TOP_MAX_WP: f64 = 14.0;
 
 /// Seed strings a capital tile tries, in order, for a plan that fits its own outline.
@@ -135,9 +130,6 @@ pub struct Castle {
     pub base: V3,
     /// Away from the planet: the facet normal.
     pub up: V3,
-    /// Centre of the availability star (#34): [`STAR_CLEARANCE_WP`] plus [`STAR_RADIUS_WP`] above
-    /// the rounded-up pole top, on the tile's axis.
-    pub star: V3,
 }
 
 /// Every castle of one world in a single mesh.
@@ -603,10 +595,8 @@ pub fn build_capitals(
                 banner = start..surface.vertex_count();
             }
         }
-        let star_y = plan.flag.top().ceil() + STAR_CLEARANCE_WP + STAR_RADIUS_WP;
         castles.push(Castle {
             tile: id,
-            star: frame.at([0.0, star_y, 0.0]),
             plan,
             variant,
             banner,
@@ -633,15 +623,6 @@ impl Capitals {
                 self.surface.colors[v * 3..v * 3 + 3].copy_from_slice(&c);
             }
         }
-    }
-
-    /// Star centres for the capitals whose territory can afford an action (R-UI-02).
-    pub fn star_anchors(&self, snapshot: &WorldSnapshot) -> Vec<(TileId, V3)> {
-        self.castles
-            .iter()
-            .filter(|c| snapshot.tile(c.tile).can_build)
-            .map(|c| (c.tile, c.star))
-            .collect()
     }
 }
 
@@ -926,8 +907,10 @@ mod tests {
     }
 
     #[test]
-    fn star_clears_the_pole_top_by_two_pixels() {
-        let (sphere, frames, snap) = world(4, 31676, &all(4));
+    fn r_ui_02_the_capital_star_clears_every_castle_by_two_pixels() {
+        use crate::stars::{STAR_RADIUS_WP, star_lift};
+        use crate::units::{PawnLook, UNIT_CLEARANCE_WP};
+        let (sphere, frames, mut snap) = world(4, 31676, &all(4));
         let px = frames.px;
         let caps = build_capitals(&sphere, &frames, &snap, px).unwrap();
         let mut start = 0;
@@ -937,22 +920,21 @@ mod tests {
                 .map(|v| dot(sub(vertex(&caps.surface, v), c.base), c.up) / px)
                 .fold(f64::NEG_INFINITY, f64::max);
             start += count;
-            let pole = c.plan.flag.top();
             assert!(
-                (top - pole).abs() < 1e-3,
-                "tile {}: top {top}, pole {pole}",
-                c.tile.0
+                (top - c.plan.flag.top()).abs() < 1e-3,
+                "tile {}: top {top}, pole {}",
+                c.tile.0,
+                c.plan.flag.top()
             );
-            let star = sub(c.star, c.base);
-            let h = dot(star, c.up) / px;
+            let tile = snap.tile_mut(c.tile);
+            tile.can_build = true;
+            let lift = star_lift(tile, PawnLook::A).expect("a capital that can build shows a star");
             assert!(
-                (h - (pole.ceil() + 5.0)).abs() < 1e-6,
-                "tile {}: star at {h}",
-                c.tile.0
+                lift - STAR_RADIUS_WP >= top + UNIT_CLEARANCE_WP - 1e-3,
+                "tile {}: star bottom {} under castle top {top}",
+                c.tile.0,
+                lift - STAR_RADIUS_WP
             );
-            assert!(h - STAR_RADIUS_WP >= top + STAR_CLEARANCE_WP - 1e-3);
-            // On the tile's axis.
-            assert!(len(sub(star, mul(c.up, dot(star, c.up)))) < 1e-9);
         }
     }
 
@@ -996,17 +978,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn r_ui_02_star_anchors_follow_can_build() {
-        let (sphere, frames, mut snap) = world(4, 31676, &[3, 17, 40]);
-        let caps = build_capitals(&sphere, &frames, &snap, frames.px).unwrap();
-        assert!(caps.star_anchors(&snap).is_empty());
-        snap.tile_mut(TileId(17)).can_build = true;
-        let anchors = caps.star_anchors(&snap);
-        assert_eq!(anchors.len(), 1);
-        assert_eq!(anchors[0], (TileId(17), caps.castles[1].star));
     }
 
     #[test]

@@ -11,7 +11,9 @@ mod pick;
 mod poly;
 mod shells;
 mod space;
+mod stars;
 mod terrain;
+mod units;
 mod zones;
 
 pub use border::{
@@ -22,9 +24,9 @@ pub use border::{
 pub use capitals::{
     BANNER_TONES, BANNER_UNOWNED, CASTLE_EPS, CASTLE_OPENING, CASTLE_POLE, CASTLE_RECESS,
     CASTLE_STONE, CASTLE_TOP_MAX_WP, CapitalRefresh, Capitals, Castle, DOOR_WP, GATE_HEADROOM,
-    MERLON_PITCH, MERLON_WP, PENNANT, POLE_WP, Part, STAR_CLEARANCE_WP, STAR_RADIUS_WP,
-    TILE_FIT_TRIES, Tone, WINDOW_DROP, WINDOW_SILL_MIN, banner_tone, build_capitals, capital_plan,
-    capital_refresh, capital_seed, castle_parts,
+    MERLON_PITCH, MERLON_WP, PENNANT, POLE_WP, Part, TILE_FIT_TRIES, Tone, WINDOW_DROP,
+    WINDOW_SILL_MIN, banner_tone, build_capitals, capital_plan, capital_refresh, capital_seed,
+    castle_parts,
 };
 pub use castle::{
     Block, Building, CASTLE_ATTEMPTS, CASTLE_INSET, CASTLE_R, Family, Flag, GATE_GAP, Gate,
@@ -61,5 +63,14 @@ pub use space::{
     ARM_DIM, FLICKER_LEVELS, FLICKER_MS, FLICKER_SHARE, PLUS_SHARE, SKY_CORE, SKY_RIM,
     STAR_DENSITY, STAR_INSET, STAR_TONES, Space, Star, build_space, step_stars,
 };
+pub use stars::{
+    STAR_BACK, STAR_BOSS_WP, STAR_CLIP_WP, STAR_EDGE, STAR_FRONT, STAR_INNER_WP, STAR_PERIOD_S,
+    STAR_POINTS, STAR_RADIUS_WP, STAR_RIM_WP, StarClock, build_stars, star_lift, star_spin,
+};
 pub use terrain::{EDGE_HALF_PX, EDGE_LIFT, FOAM_LIFT, FOAM_V, Terrain, build_terrain};
+pub use units::{
+    CAPITAL_TOP_WP, FACTION_TINTS, KNIGHT_TOP_WP, PAWN_A_TOP_WP, PAWN_B_TOP_WP, PawnLook,
+    SHIELD_TURN_DEG, UNIT_CLEARANCE_WP, UNIT_DECAL_WP, UNIT_METAL, UNIT_SKIN, UNIT_WOOD, UnitLook,
+    WARRIOR_TOP_WP, build_units, cover_top, subject_top, unit_floor, unit_height,
+};
 pub use zones::{ZoneFrame, Zones, cover_zones, ring_normal, zone_frame};
