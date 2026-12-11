@@ -1,6 +1,7 @@
 //! Procedural meshes from a world snapshot: the visible planet as plain `MeshData`.
 #![forbid(unsafe_code)]
 
+mod border;
 mod capitals;
 mod castle;
 mod fields;
@@ -12,6 +13,11 @@ mod space;
 mod terrain;
 mod zones;
 
+pub use border::{
+    BARE_LIFT, BORDER_TEXELS, COVER_CLEAR_PX, FIELD_LIFT_PX, FOREST_TOP_PX, HOUSE_TOP_PX,
+    HOVER_COLOR, RING_MIN_LIFT, RING_OVER_BORDER, TERRITORY_COLOR, TERRITORY_TINT, build_border,
+    cover_lift, hover_ring, paint_territory, paint_tile, territory_tint,
+};
 pub use capitals::{
     BANNER_TONES, BANNER_UNOWNED, CASTLE_EPS, CASTLE_OPENING, CASTLE_POLE, CASTLE_RECESS,
     CASTLE_STONE, CapitalRefresh, Capitals, Castle, DOOR_WP, GATE_HEADROOM, MERLON_PITCH,
