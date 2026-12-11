@@ -1833,8 +1833,12 @@ mod tests {
         /// The middle of the button labelled `label` as the last frame laid it out, which is what
         /// a click is hit-tested against.
         fn find(&self, label: &str) -> Pos2 {
-            self.find_where(|l| l == label)
-                .unwrap_or_else(|| panic!("no button {label:?} on screen"))
+            self.find_where(|l| l == label).unwrap_or_else(|| {
+                panic!(
+                    "no button {label:?} on screen (egui records button labels only with \
+                         debug assertions on)"
+                )
+            })
         }
 
         fn find_where(&self, matches: impl Fn(&str) -> bool) -> Option<Pos2> {
@@ -1879,10 +1883,6 @@ mod tests {
     /// egui records the names of buttons only while it shows its interactive-widget overlay, and
     /// only in a build with debug assertions, as the test profile is; [`Driver::find`] reads them.
     fn label_buttons(driver: &mut Driver) {
-        assert!(
-            cfg!(debug_assertions),
-            "the input tests find buttons by label, which egui records only with debug assertions"
-        );
         driver
             .app
             .ui
