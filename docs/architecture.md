@@ -38,6 +38,9 @@ checks the allow-list in `xtask/src/lint.rs` on every PR.
 | `cl-ui` | HUD, menus, debug panel, theme | model, egui |
 | `cl-app` | window and events, GPU start-up, input, scene sync, animation, entry points | all of the above |
 
+`xtask` is tooling and never ships; it may use `cl-model` and `cl-level` for the level editor
+(`cargo xtask level`).
+
 ## Data flow
 
 1. `cl-level` turns a level string into a `WorldSnapshot`; `cl-session` builds the `GameState`.
@@ -46,7 +49,9 @@ checks the allow-list in `xtask/src/lint.rs` on every PR.
 3. `cl-app` maps events to dirty regions: tile repaint (ground atlas), cover zone rebuild, border
    rebuild, camera focus. It asks `cl-scenery` for new `MeshData` and `cl-pixelart` for new texels
    only for what changed, mirroring the prototype's `refresh`, `repaint`, `refreshCover`,
-   `rebuildBorder`.
+   `rebuildBorder` (`crates/cl-app/src/dirty.rs`). Changes without events take the same path:
+   an undo diffs the snapshots before and after (`Dirty::between`), and sculpting, which no rule
+   does, marks the tile's level directly.
 4. `cl-render` uploads meshes and textures, draws the space pass and the planet into the
    low-resolution target, blits it to the swapchain, and `cl-ui` draws the HUD on top.
 

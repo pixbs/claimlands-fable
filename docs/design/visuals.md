@@ -90,3 +90,19 @@ palette, world-pixel dimensions and placement rules. It excludes the later compa
 fixed castle compositions. These supplemental designs extend the frozen prototype with new game
 objects; they do not revise its scenery or fixtures. Issue #34 owns Rust units/stars, #72 owns
 Rust procedural capital meshes, and #11 remains the exact prototype village port.
+
+### Units and stars in the game (decided, #34)
+
+The reference pack settles the figures and the star; these choices settle what it leaves to the
+game. `cl-scenery/src/units.rs` and `stars.rs` hold the constants.
+
+| Question | Decision | Why |
+|---|---|---|
+| Which pawn look | `UnitLook::pawn`, A by default, one look for every pawn | Pawn A/B are one unit kind; the snapshot has no per-unit look, and a look rolled per tile would change a pawn's hat whenever it moves |
+| Faction colours | `FACTION_TINTS`: red `#b44e36`, yellow `#d7b543`, green `#4c813a`, blue `#4c92b2`; a parameter in `UnitLook::tints` | the four faction choices of the reference pack's pages, blue its default; the capital banners fly the same four |
+| Cover top under a unit | an upper bound per cover kind from the cover builders' constants: none 0, field 3, forest 15.432, town 8.439, capital 14 WP | every unit on a kind of cover stands at one height, and the 2-WP gap holds against the tallest crown or chimney the builders can grow on the unit's own tile; a test grows each cover for 24 seeds at three frequencies against it |
+| Capital top before #72 | `CAPITAL_TOP_WP` = 14: keep at most 8, one merlon course, pole at most 5 | the star must clear the banner of any layout the pack can generate |
+| Unit facing | model `+z` toward the planet's `+y` pole, square to the tile's facet | neighbouring units face one way instead of a per-tile random heading |
+| Unit and capital on one tile | one star, above the unit, shown for either flag | the unit stands over the castle; two stars would stack into each other |
+| Star mount | `build_stars` takes the camera's orientation in the planet's frame as a quaternion and rebuilds the star mesh per frame | the planet turns under a fixed camera, so the mount must be expressed in the frame the mesh is drawn in |
+| Reduced motion | `StarClock::advance` does not move under reduced motion; the star keeps its last angle | matches the pack's viewer, which pauses the spin rather than hiding the star |
