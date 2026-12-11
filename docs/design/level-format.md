@@ -30,11 +30,11 @@ terrain, cover, owner, unit. Likewise `h` and `i` in `ai` may come in either ord
 Status: decided (#121). The grammar has no empty pieces, and the parser never skips one: an empty
 field (`;;`, or a `;` ending the line), an empty `tiles` entry or `ai` property (`,,`, or a `,`
 starting or ending the list) is an error naming its position, and an empty value is an error naming
-its key. Whitespace around the whole line, such as the newline of a file
-or stdin, is ignored; inside the line it is an error. There is no escaping, so a `Level` built in code
-whose `name` holds a `;` and a whole field after it (`a;ai=Y:h1`) fails `Level::validate` and
-serialises to the text of a different level; `parse(to_string()) == Ok(level)` still holds exactly
-when `validate` accepts the level.
+its key. Whitespace around the whole line, such as the newline of a file or stdin, is ignored; inside
+the line it is an error. There is no escaping, so a `Level` built in code whose `name` holds a `;`
+and a whole field after it (`a;ai=Y:h1`) fails `Level::validate` and serialises to the text of a
+different level; `parse(to_string()) == Ok(level)` still holds exactly when `validate` accepts the
+level.
 
 ## Fields
 
@@ -100,7 +100,8 @@ chain: `cargo xtask level new --n 4 | cargo xtask level set - --tile 7LCR | carg
 
 Order of application: `--unset`, then the scalar fields, then `--ai`, then `--tile`; the result is
 parsed from scratch. A value containing `;` or an empty value is rejected before parsing, so an
-option cannot write a field other than its own. Errors exit with status 1 and name the field:
+option cannot write a field other than its own. Errors exit with status 1 and name the field, or,
+for an empty field, which has no name, its position (`level rejected` / `field 2 after CL1 is empty`):
 
 ```
 $ cargo xtask level set "CL1;n=8" --tile 12LL
