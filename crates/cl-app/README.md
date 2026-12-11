@@ -27,6 +27,8 @@ no desktop binary. Local runs use the web build.
 | `Pacer`, `Transition`, `Frame` | the pause while backgrounded or hidden: suspend, resume and occlusion; the clocks advance only on drawn frames, and `Frame::shown_ms` is the frame time with the pauses taken out, for the camera follow | done |
 | Reduced motion per platform (`platform::ReducedMotion`) | `prefers-reduced-motion` on the web, *Remove animations* on Android, *Reduce Motion* on iOS | done |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
+| `App::observe(&session, &events)` | Takes a command's events; the one that decides the match (R-VIC-01/02) opens the victory screen on the session's statistics and keeps its recording for `REPLAY`, which loads it into the replay viewer. `App::show_scripted_victory` does it for the web build's `?victory` | new |
+| `victory` | `victory_info(&GameState)`, the screen's pure view model (every `Stats` field destructured, so a new one fails to compile until shown); `decides(&events)`; `scripted_victory()`, a real R-VIC-01 win on `SCRIPTED_LEVEL`; `asks_for_scripted_victory(query)` | new |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
 | `Viewer` | Replay viewer glue (opened from the debug panels' `REPLAY` toggle): `ReplayAction`s to `cl_session::Replay`, the `ReplayInfo` readout, autoplay on the frame clock, and each move of the replay handed to the scene once | done |
@@ -58,6 +60,10 @@ no desktop binary. Local runs use the web build.
   frame. While the replay viewer is open (or its world still on screen) the match stands still:
   the computer does not play, a tap selects nothing, the ring leaves the selected tile and the
   game HUD is hidden; closing the viewer puts the match's world back.
+- A finished match keeps its victory screen up whenever it is on screen: the screen opens on the
+  frame after the deciding command, the human's or the computer's, and comes back when the replay
+  its `REPLAY` opened is closed. `NEW MATCH` leaves the match, and the play button offers the
+  opening level again until the menu (#40) sets up the next one.
 - The background prewarm builds one size a frame only while no pointer is held, as the
   prototype's `requestIdleCallback` does; a build at the largest sizes takes a few hundred
   milliseconds.
@@ -161,7 +167,11 @@ them near one coast so that a village's bare earth, a moved coastline and a re-c
 tested through `Dirty::between` and `World::update` against `World::build` (claim, cover, sinking
 and raising, the clears, capitals left alone, sea refused), and picking by a ray onto every tile.
 Tap detection, the order of taps against HUD input, the prewarm order and the reroll seeds are unit
-tested in the app. The GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
+tested in the app. The victory view model is tested with a distinct value per `Stats` field and
+faction, with factions missing from or added by the statistics, on a scripted R-VIC-01 win through
+`cl-session` and an R-VIC-02 win through `cl-rules`; the app opens the screen on the deciding
+events only, `NEW MATCH` closes it, and `REPLAY` opens the viewer on the match's recording at its
+first command. The GPU half of `Planet::update` and the rest are reviewed on the preview against `/reference/`.
 Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI;
 behaviour is reviewed on the web preview and, from M1, by the screenshot regression test.
 

@@ -15,6 +15,7 @@ pub mod platform;
 pub mod sample;
 pub mod space;
 mod time;
+pub mod victory;
 pub mod viewer;
 pub mod world;
 
