@@ -84,6 +84,8 @@ pub struct Session {
     since_turn_start: Vec<Command>,
     log: Vec<(Faction, Command)>,
     policies: Vec<(Faction, Box<dyn Policy>)>,
+    /// Changes to the log so far: see [`Session::revision`].
+    revision: u64,
 }
 
 impl Session {
@@ -123,6 +125,7 @@ impl Session {
             since_turn_start: Vec::new(),
             log: Vec::new(),
             policies,
+            revision: 0,
         })
     }
 
@@ -185,6 +188,7 @@ impl Session {
         self.state = turn_start.clone();
         self.turn_start = turn_start;
         self.since_turn_start.clear();
+        self.revision += 1;
     }
 
     /// The level the match runs on.
@@ -219,6 +223,7 @@ impl Session {
         let faction = self.state.current;
         let events = apply(&mut self.state, &self.sphere, command)?;
         self.log.push((faction, command));
+        self.revision += 1;
         if command == Command::EndTurn {
             self.turn_start = self.state.clone();
             self.since_turn_start.clear();
@@ -232,6 +237,7 @@ impl Session {
     pub fn undo(&mut self) -> Option<Command> {
         let undone = self.since_turn_start.pop()?;
         self.log.pop();
+        self.revision += 1;
         self.state = self.turn_start.clone();
         for &cmd in &self.since_turn_start {
             apply(&mut self.state, &self.sphere, cmd).expect("previously accepted commands replay");
@@ -279,6 +285,15 @@ impl Session {
     pub fn snapshot(&self) -> WorldSnapshot {
         self.state
             .snapshot(&self.sphere, self.level.frequency, self.level.seed)
+    }
+
+    /// Counts the changes to the match: every accepted command, every undo and every rewind adds
+    /// one, and nothing else does. While a session's revision stands still its
+    /// [`Session::recording`] is unchanged, so a caller that keeps the match somewhere (the app's
+    /// autosave) compares two numbers instead of two recordings. Revisions of different sessions
+    /// say nothing about each other.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The match so far.
@@ -451,5 +466,28 @@ mod tests {
         assert_eq!(s.play_ai(), None);
         assert_eq!(s.state(), &before);
         assert_eq!(s.recording().commands.len(), log);
+    }
+
+    #[test]
+    fn the_revision_moves_with_every_change_to_the_log_and_only_then() {
+        let mut s = tiny();
+        assert_eq!(s.revision(), 0);
+        s.apply(Command::BuildField { at: TileId(1) }).unwrap();
+        assert_eq!(s.revision(), 1);
+        // Refused: the field is already built; the log and the revision stay.
+        assert!(s.apply(Command::BuildField { at: TileId(1) }).is_err());
+        assert_eq!(s.revision(), 1);
+        s.undo().unwrap();
+        assert_eq!(s.revision(), 2, "an undo changes the recording");
+        assert_eq!(s.undo(), None);
+        assert_eq!(s.revision(), 2, "nothing to undo changes nothing");
+        // The same command again: the recording is what it was at revision 1, under a new number.
+        s.apply(Command::BuildField { at: TileId(1) }).unwrap();
+        s.apply(Command::EndTurn).unwrap();
+        assert_eq!(s.revision(), 4);
+        s.play_ai().unwrap();
+        assert_eq!(s.revision(), 5, "the AI's `EndTurn`");
+        assert_eq!(s.play_ai(), None);
+        assert_eq!(s.revision(), 5);
     }
 }

@@ -19,6 +19,7 @@ at a chosen speed, and written to or read from text for the clipboard.
 | `MAX_AI_COMMANDS_PER_TURN` | Commands an AI turn may issue before the session ends the turn for it |
 | `Session::snapshot()` | `WorldSnapshot` for the view |
 | `Session::recording()` / `Session::replay(&Recording)` | Save and reproduce a match |
+| `Session::revision()` | A counter of accepted commands, undos and rewinds: while it stands still the recording is unchanged, so the autosave writes only when it moved |
 | `PlayerKind` | `Human` or `Ai(Profile)` per faction |
 | `Recording` `Display` / `Recording::parse(&str)` | The `CLR1` text form (`docs/design/level-format.md`), at most `MAX_COMMANDS` commands; `RecordingError` names the line and the problem |
 | `MAX_COMMANDS` / `MAX_COMMAND_LINE_BYTES` | The one recording cap, 200 000 commands, on every path that reads a recording back (see "Recording cap"); the longest command line in bytes, `\r\n` included, so callers can bound the text |

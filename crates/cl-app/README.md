@@ -21,9 +21,13 @@ no desktop binary. Local runs use the web build.
 | World cache and prewarm | `rebuild(n)`, `warmWorlds`, `regenTerrain`: every size kept once built, the rest built one a frame in the background | ported |
 | `Backdrop` | The space pass: vignette and stars, rebuilt when the target size changes, drawn before the depth clear | ported |
 | `Camera`, `Trackball` | fov 38°, distance 1.35–6 from 3.3; trackball spin, flick inertia, wheel and pinch | ported |
-| `start()` (wasm) | Installs panic and log hooks, appends the canvas, spawns the event loop | ported |
-| `android_main` | `GameActivity` entry via `android-activity` | compiled by `mobile.yml` |
-| `claimlands_main` | iOS entry called from the Xcode project's `main.m` | compiled by `mobile.yml` |
+| `start()` (wasm) | Installs panic and log hooks, appends the canvas, spawns the event loop with `WebStorage` | ported |
+| `android_main` | `GameActivity` entry via `android-activity`; saves in the internal data path | compiled by `mobile.yml` |
+| `claimlands_main` | iOS entry called from the Xcode project's `main.m`; saves in `Library/Application Support` | compiled by `mobile.yml` |
+| `App::new(attributes, storage)` | The app on a platform's `save::Storage`: a saved match found there is offered as CONTINUE | done |
+| `save::Storage`, `StorageError`, `MATCH_SLOT` | The storage seam: `load`, `store` and `clear` of one named text slot | done |
+| `save::{WebStorage, FileStorage, MemoryStorage}` | `localStorage` with its errors returned, never thrown (wasm); one file per slot with atomic writes (native); slots in memory shared between clones (tests, and a platform with no data directory) | done |
+| `save::Autosave`, `save::resume` | The match in play kept in `MATCH_SLOT` as its `CLR1` recording: `restore` at start-up (discarding with a logged reason a save that does not parse, replay, or is decided), `begin` for a new or resumed match, `track` whenever the session may have changed, which writes only when `Session::revision` moved and clears the slot on victory; a refused write empties the slot (no older save comes back as the match) and is logged once until a write succeeds | done |
 | Tap picking and the hover ring | prototype section 6 through `cl_scenery::pick`; `setRing` as `Planet::set_hover`, a teal line strip around the hovered tile | ported |
 | `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion; and the availability stars' `StarClock` (`Tick::spin`) | ported |
 | `Pacer`, `Transition`, `Frame` | the pause while backgrounded or hidden: suspend, resume and occlusion; the clocks advance only on drawn frames, and `Frame::shown_ms` is the frame time with the pauses taken out, for the camera follow | done |
@@ -36,7 +40,7 @@ no desktop binary. Local runs use the web build.
 | `Viewer` | Replay viewer glue (opened from the debug panels' `REPLAY` toggle): `ReplayAction`s to `cl_session::Replay`, the `ReplayInfo` readout, autoplay on the frame clock, and each move of the replay handed to the scene once; `Viewer::take_played` gives the events of a change autoplay played | done |
 | Replay scene update | A move of the replay goes through `Dirty::between` and `Planet::update` on the world built for its size, so a step either way rebuilds only what it touched; what autoplay plays is animated (`Planet::animate`), every control jumps; a recording on another seed replaces that size's world and is shown, as "New continents" does | done |
 | `sample::recording()` | The SAMPLE match: Red and Yellow building, recruiting and walking a unit out each turn on the opening planet, scripted while the AI tiers are passive | done |
-| Clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
+| Replay clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
 | `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc, Window}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point; `Follow::watch` returns, per event, the `Window` in which the camera shows it | ported |
 | Match animation | Every command played in a match and every computer turn reaches the scene through `Planet::animate`: the world moves to the session's snapshot at once and the units the events touched are animated on the way there, in step with the camera follow; an undo jumps | new |
 | `motion::{Motion, Player, Frame, Shown, Spot, stand}`, `Planet::animate`, `Planet::set_motion`, `Planet::finish_motion`, `Planet::animating` | Units in motion (`docs/design/visuals.md`, *Units in motion*): a timeline planned from rule events (walk along `cl_rules::move_path`, recruit drop, upgrade hop, death sink, a taken unit going down under its taker), posed every frame into one reused mesh beside the static units, which leave the actors' tiles out; stars ride with their unit | new |
@@ -72,7 +76,13 @@ the replay viewer or its world on screen), then brings the planet up to date and
 - Dragging spins the planet, never the camera, which stays on `+z` looking at the origin. That is
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
 - The app holds at most one `Session`. Starting a level replaces it, and the level's world
-  replaces the cached world of its size and goes on screen. Menu actions, like HUD actions, are
+  replaces the cached world of its size and goes on screen. A saved match restored at start-up
+  waits beside it until CONTINUE puts it on screen; the title screen shows the default world either
+  way.
+- The session in play is saved after every frame and when the app is paused or suspended, by
+  `Autosave::track`, which writes only when the session's revision moved: any code that applies a
+  command, undoes or plays an AI turn on the session of `App::game` is saved without calling the autosave
+  itself. A replay on screen is never saved. Menu actions, like HUD actions, are
   applied after the frame is submitted. While a menu is open the planet behind it still spins and
   zooms, but a tap on it edits nothing.
 - Edits, taps and HUD actions are applied inside a redraw, where the GPU is at hand, so a frame
@@ -232,6 +242,19 @@ inside their windows and shrunk to fit (`r_turn_04_*`), a path the territory doe
 instead of cutting across, stars riding with their unit and hidden before a recruit drops in, a new
 command finishing the running animation, reduced motion, and that the same events give the same
 motion.
+
+The autosave is unit tested in `save.rs`: the storage contract on `MemoryStorage` and on a
+`FileStorage` in a temporary directory (empty slots, overwrites, clears, refused slot names), a
+write interrupted before its rename and one that cannot create its temporary file (both keep the
+previous save), a file that is not UTF-8, a write after each change and only then, a decided match
+clearing the slot, a refused write (a full storage) dropping the older save while the match plays
+on, corrupt and truncated saves discarded, and a storage that refuses everything. `app.rs` tests
+that a save is offered as CONTINUE without being put on screen, that a corrupt one is discarded,
+that the scripted victory panel does not resume one, and that a replay on screen holds the writes
+back. `tests/autosave.rs` is the property test: random matches on every campaign level, saved and
+restored after every command, undo and end of turn, give the same state, recording, players, turn
+and snapshot, and keep playing the same. The web storage runs in headless Chromium
+(`docs/testing.md`, "Browser checks").
 The camera follow is unit tested (`r_turn_04_*`): which events are followed and which are not, that
 `aim` lands every tile of a sphere on the sub-camera point along the shortest arc, the antipodal
 and zero-length cases, that a glide stays on one great circle, the pause, reduced motion, the turn
