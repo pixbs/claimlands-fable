@@ -23,7 +23,7 @@ reference pack (`reference/designs/`).
 | `build_stars(&snapshot, &frames, &look, mount, seconds)` -> `MeshData`: one star per R-UI-01/R-UI-02 tile, turned for one frame; `StarClock`, `star_spin`, `star_lift` | `reference/designs/star.js` | ported |
 | `build_border(&sphere, &frames, &snapshot)` (outline ribbons, positions only), `cover_lift(&frames, &snapshot, tile)`, `hover_ring(&sphere, &frames, &snapshot, tile)` -> one `[f32; 3]` per corner for a line loop, `paint_tile(&mut terrain, &snapshot, tile)` (one tile whose owner changed) / `paint_territory(&mut terrain, &snapshot)` (every tile, after a terrain rebuild) / `territory_tint(owned)`, `TERRITORY_COLOR`, `HOVER_COLOR` | `rebuildBorder`, `coverLift`, `setRing`, `paintTile` | ported |
 | `build_space(w, h)` -> `Space` (vignette, star quads, `Star` list), `step_stars(&mut colors, &list, t)` | `buildSpace`, `stepStars` | ported |
-| `pick(ray, …)` | raycast to tile via `faceTile` / `wallTile` | issue M1 |
+| `pick(&Ray, &terrain)` -> `Option<TileId>`, `Ray::new(origin, direction)` (planet space) | `pickTile`: `Raycaster.intersectObjects([mesh, walls])`, then `faceTile` / `wallTile` | ported |
 | `Shell` | radius plus mesh, for shells whose radius the app needs | ported |
 
 ## Invariants
@@ -74,6 +74,10 @@ reference pack (`reference/designs/`).
 - The star is the one builder that takes the camera: `mount * rotationY(seconds * 2π / 8)`, rebuilt
   per frame. Nothing in it reads a clock or a random stream; the app owns `StarClock`, which holds
   still under reduced motion.
+- Picking answers what three r128's raycaster answers: `f32` positions widened to `f64`,
+  front faces only (both materials are `FrontSide`), nearest hit by distance, and on a tie the
+  ground before the walls and the earlier triangle before the later. A cliff resolves to the tile
+  on top. The bounding-sphere test only saves work.
 - The backdrop is the one builder in clip space rather than world space, and the one whose input is
   the render target rather than the world: its stars are quads snapped to the render-pixel lattice,
   so a new target size means a new star field. The prototype's plane is indexed and `MeshData` is
@@ -101,6 +105,13 @@ count, Pawn A's cap meeting the skin at 6 without overlap, the shield's inward 2
 unit's floor and top over every cover, the cover bounds against forests, villages and farmland
 grown for 24 seeds at three frequencies, the capital star's anchor, R-UI-01/R-UI-02 visibility, and
 the star's orientation at 0, 2, 4 and 8 seconds on two camera mounts.
+`tests/pick.rs` picks on the three fixture worlds, whose geometry it first pins to the prototype's
+hashes: a ray down through every tile centre returns that tile, a ray square onto every cliff
+triangle returns the tile above it, and 4000 camera rays per world agree with an independent
+plane-then-inside intersection; rays from the centre or facing away pick nothing. It also holds a pick at n = 12 with a coast on half the edges under
+1 ms. The harness stubs three's `Raycaster`, so there is no pick fixture; parity rests on the
+pinned geometry and on `pick.rs` following `Ray.intersectTriangle` and `Mesh.raycast` step for
+step, with the culling, tie and degenerate cases unit-tested.
 
 ## Non-goals
 GPU resources, materials and shaders (`cl-render`), gameplay.

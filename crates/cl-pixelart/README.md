@@ -16,6 +16,7 @@ prototype sections 2, 3b, 4b (texture), the cloud sky and the glow.
 | `make_field_texture()`, `field_row_v` | `makeFieldTexture`, `fieldRowV` | ported |
 | `build_terrain_atlas`, `Atlas::refresh` / `Atlas::repaint`, `CoastFields` | `buildTerrainAtlas` | ported |
 | `make_cloud_sky`, `Sky`, `CloudDeck`, `CLOUD_DECKS`, `sky_seed` | `makeCloudSky`, its `buildClouds` call site | ported |
+| `CLOUD_DRIFT`, `drift_offset` | the drift half of `stepSky`: turns per second, and the phase snapped to whole texels | ported |
 | `make_glow`, `GLOW_OUT` / `GLOW_BACK` / `GLOW_MAX` | `makeGlow` | ported |
 
 ## Invariants
