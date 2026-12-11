@@ -158,13 +158,6 @@ impl Viewer {
             return;
         };
         match result {
-            Ok(text) if text.len() > MAX_PASTE_BYTES => {
-                panel.message = Some(format!(
-                    "the clipboard holds {} KiB; a recording is at most {} KiB",
-                    text.len() / 1024,
-                    MAX_PASTE_BYTES / 1024
-                ));
-            }
             Ok(text) => self.load_text(text, panel),
             Err(message) => panel.message = Some(message),
         }
@@ -209,9 +202,19 @@ impl Viewer {
     }
 
     /// Puts `text` in the panel's buffer, parses it and views it; on failure the previous
-    /// recording stays and the error goes to the panel. The buffer keeps the text either way, with
-    /// its command count when it parses, for the summary of a text too long to edit.
+    /// recording stays and the error goes to the panel. The buffer keeps the text whether or not it
+    /// loads, with its command count when it parses, for the summary of a text too long to edit;
+    /// only a text over [`MAX_PASTE_BYTES`] is refused before it reaches the buffer, whether PASTE
+    /// read it or it was pasted from the keyboard into the box.
     fn load_text(&mut self, text: String, panel: &mut ReplayPanel) {
+        if text.len() > MAX_PASTE_BYTES {
+            panel.message = Some(format!(
+                "the clipboard holds {} KiB; a recording is at most {} KiB",
+                text.len() / 1024,
+                MAX_PASTE_BYTES / 1024
+            ));
+            return;
+        }
         match Recording::parse(&text) {
             Ok(rec) => {
                 let commands = rec.commands.len();
@@ -444,7 +447,7 @@ mod tests {
         // A clipboard too big to be a recording is refused before it reaches the box.
         let huge = format!("{}{}", p.text(), " ".repeat(MAX_PASTE_BYTES));
         let huge_kib = huge.len() / 1024;
-        *other.clipboard_slot().borrow_mut() = Some(Ok(huge));
+        *other.clipboard_slot().borrow_mut() = Some(Ok(huge.clone()));
         p.set_text("kept".into(), None);
         other.poll_clipboard(&mut p);
         assert_eq!(p.text(), "kept");
@@ -458,6 +461,23 @@ mod tests {
                 )
                 .as_str()
             )
+        );
+        // The same text pasted from the keyboard into the box comes as a LOAD, refused alike.
+        p.message = None;
+        let loaded = other.replay().unwrap().recording().clone();
+        other.act(ReplayAction::Load(huge), &mut p);
+        assert_eq!(p.text(), "kept");
+        assert!(
+            p.message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("the clipboard holds ")),
+            "{:?}",
+            p.message
+        );
+        assert_eq!(
+            other.replay().unwrap().recording(),
+            &loaded,
+            "the old one stays"
         );
     }
 

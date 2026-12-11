@@ -220,9 +220,10 @@ key, a non-Latin layout and the combinations that must not paste.
 The replay glue (`viewer.rs`) is unit tested without a GPU: loading and its errors, every control,
 autoplay on frame times, that each move is handed to the scene once, that autoplay hands the scene
 the rules' own events and every control jumps, the clipboard round trip through the paste slot, and
-the summary each load leaves in the panel. The sample match is tested to replay and to build,
+the summary each load leaves in the panel, and the size refusal on every load (PASTE, LOAD, a keyboard paste). The sample match is tested to replay and to build,
 recruit and move for both sides. `tests/replay_text.rs` pastes the longest recording at the cap
-through the viewer and times the replay panel's frames against a 4 ms budget, and re-measures the
+through the viewer, with PASTE and with the keyboard into the box, and times the replay panel's
+frames against a 4 ms budget, and re-measures the
 editable box at its limit; it runs only in release
 (`cargo test --release -p cl-app --test replay_text -- --nocapture`).
 The animation timeline (`motion.rs`) is unit tested on real rule events without a GPU: a move walks

@@ -20,6 +20,8 @@ const PANEL_WIDTH: f32 = 360.0;
 /// 2.8–3.0 ms, 14 KiB 3.6 ms, 16 KiB 4.4 ms. 12 KiB, about 900 commands of a real match, keeps
 /// that frame within the 4 ms budget with room to spare.
 pub const MAX_EDIT_BYTES: usize = 12 * KIB;
+/// The editable box's widget id, for its focus and cursor.
+const TEXT_ID: &str = "replay-text";
 /// Bytes in a KiB, for the summary's size.
 const KIB: usize = 1024;
 /// Gap between the panel and the screen's bottom-right corner, matching the HUD's corner margin;
@@ -178,11 +180,12 @@ impl ReplayPanel {
                     action = transport(ui, info);
                 }
                 ui.add_space(6.0);
-                if self.summarised() {
+                let pasted = if self.summarised() {
                     self.summary_ui(ui);
+                    None
                 } else {
-                    self.text_box(ui);
-                }
+                    self.text_box(ui)
+                };
                 ui.horizontal(|ui| {
                     let has_text = !self.text.trim().is_empty();
                     if ui
@@ -212,20 +215,25 @@ impl ReplayPanel {
                 if let Some(m) = &self.message {
                     ui.label(egui::RichText::new(m).size(9.0).color(theme::GOLD));
                 }
+                action = pasted.or(action.take());
             });
         action
     }
 
     /// The editable box. A long match scrolls inside it rather than pushing the controls off
-    /// screen.
-    fn text_box(&mut self, ui: &mut egui::Ui) {
+    /// screen. A paste from the keyboard that would take the text past [`MAX_EDIT_BYTES`] never
+    /// reaches the box, which would lay the whole of it out in this frame: it is handed back as a
+    /// [`ReplayAction::Load`] of the text it would make, as PASTE loads the clipboard.
+    fn text_box(&mut self, ui: &mut egui::Ui) -> Option<ReplayAction> {
+        let id = egui::Id::unique(TEXT_ID);
+        let action = self.take_long_paste(ui, id).map(ReplayAction::Load);
         egui::ScrollArea::vertical()
             .id_salt("replay-text-scroll")
             .max_height(TEXT_MAX_HEIGHT)
             .show(ui, |ui| {
                 let edit = ui.add(
                     egui::TextEdit::multiline(&mut self.text)
-                        .id_salt("replay-text")
+                        .id(id)
                         .desired_rows(TEXT_ROWS)
                         .desired_width(f32::INFINITY)
                         .font(egui::TextStyle::Monospace)
@@ -236,6 +244,48 @@ impl ReplayPanel {
                     self.summary = None;
                 }
             });
+        action
+    }
+
+    /// Takes the first paste event bound for the focused box `id` if the text it would make, the
+    /// paste replacing the selection, is over [`MAX_EDIT_BYTES`]; that text. Later pastes of the
+    /// frame go with it, as the text they would land in is replaced.
+    fn take_long_paste(&self, ui: &egui::Ui, id: egui::Id) -> Option<String> {
+        if !ui.memory(|m| m.has_focus(id)) {
+            return None;
+        }
+        let selection = egui::TextEdit::load_state(ui.ctx(), id)
+            .and_then(|state| state.cursor.char_range())
+            .map(|range| (range.primary.index.0, range.secondary.index.0));
+        let (start, end) = selection.map_or((self.text.len(), self.text.len()), |(a, b)| {
+            (self.byte_at(a.min(b)), self.byte_at(a.max(b)))
+        });
+        ui.input_mut(|input| {
+            let long = input.events.iter().find_map(|event| match event {
+                egui::Event::Paste(pasted)
+                    if self.text.len() - (end - start) + pasted.len() > MAX_EDIT_BYTES =>
+                {
+                    Some(format!(
+                        "{}{pasted}{}",
+                        &self.text[..start],
+                        &self.text[end..]
+                    ))
+                }
+                _ => None,
+            })?;
+            input
+                .events
+                .retain(|event| !matches!(event, egui::Event::Paste(_)));
+            Some(long)
+        })
+    }
+
+    /// Byte offset of the character at `index` in the buffer, or its end past the last one.
+    fn byte_at(&self, index: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(index)
+            .map_or(self.text.len(), |(byte, _)| byte)
     }
 
     /// What stands in for a text too long to lay out: its size and counts, read-only.
@@ -606,5 +656,83 @@ mod tests {
         assert!(panel.summarised());
         let (_, output) = frame(&ctx, &mut panel, vec![]);
         at(&painted(&output), &summary_line(MAX_EDIT_BYTES + 1, None));
+    }
+
+    /// The box holding `text`, focused with the characters `start..end` selected.
+    fn focused(text: &str, start: usize, end: usize) -> (egui::Context, ReplayPanel) {
+        let (ctx, mut panel, _) = settled(text, None);
+        let id = egui::Id::unique(TEXT_ID);
+        ctx.memory_mut(|m| m.request_focus(id));
+        let mut state = egui::text_edit::TextEditState::load(&ctx, id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(start),
+                egui::text::CCursor::new(end),
+            )));
+        state.store(&ctx, id);
+        frame(&ctx, &mut panel, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(id)), "the box takes the focus");
+        (ctx, panel)
+    }
+
+    #[test]
+    fn a_keyboard_paste_past_the_limit_loads_instead_of_reaching_the_box() {
+        // One non-ASCII character first, so a character offset is not a byte offset.
+        let text = format!("✓{}", recording_text(1000));
+        let chars = text.chars().count();
+        let (ctx, mut panel) = focused(&text, 1, 6);
+        let pasted = recording_text(40 * MAX_EDIT_BYTES);
+        let (action, output) = frame(
+            &ctx,
+            &mut panel,
+            vec![
+                egui::Event::Paste(pasted.clone()),
+                egui::Event::Paste("y".into()),
+            ],
+        );
+        let spliced = format!("✓{pasted}{}", &text["✓CLR1\n".len()..]);
+        assert_eq!(
+            action,
+            Some(ReplayAction::Load(spliced)),
+            "the selection is replaced"
+        );
+        assert_eq!(panel.text(), text, "the box is left for the app to fill");
+        assert!(
+            !painted(&output).iter().any(|(t, _)| t.len() > text.len()),
+            "nothing longer than the box's text is laid out"
+        );
+        // With no cursor kept, the paste lands at the end.
+        let (ctx, mut panel) = focused(&text, chars, chars);
+        let id = egui::Id::unique(TEXT_ID);
+        ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));
+        let (action, _) = frame(&ctx, &mut panel, vec![egui::Event::Paste(pasted.clone())]);
+        assert_eq!(action, Some(ReplayAction::Load(format!("{text}{pasted}"))));
+    }
+
+    #[test]
+    fn a_keyboard_paste_that_fits_goes_into_the_box() {
+        let text = recording_text(MAX_EDIT_BYTES - 4);
+        let (ctx, mut panel) = focused(&text, 0, 0);
+        let (action, _) = frame(&ctx, &mut panel, vec![egui::Event::Paste("abcd".into())]);
+        assert_eq!(action, None);
+        assert_eq!(panel.text(), format!("abcd{text}"));
+        assert!(!panel.summarised(), "exactly at the limit");
+        // One byte more would cross it, replacing a one-character selection keeps it at the limit.
+        let (ctx, mut panel) = focused(panel.text(), 0, 1);
+        let (action, _) = frame(&ctx, &mut panel, vec![egui::Event::Paste("xy".into())]);
+        assert_eq!(action, Some(ReplayAction::Load(format!("xybcd{text}"))));
+        let (action, _) = frame(&ctx, &mut panel, vec![egui::Event::Paste("z".into())]);
+        assert_eq!(action, None);
+        assert_eq!(panel.text().len(), MAX_EDIT_BYTES);
+        assert!(panel.text().starts_with("zbcd"));
+    }
+
+    #[test]
+    fn a_paste_reaches_the_box_only_when_it_has_the_focus() {
+        let (ctx, mut panel, _) = settled("CLR1\n", None);
+        let pasted = recording_text(2 * MAX_EDIT_BYTES);
+        let (action, _) = frame(&ctx, &mut panel, vec![egui::Event::Paste(pasted)]);
+        assert_eq!((action, panel.text()), (None, "CLR1\n"));
     }
 }

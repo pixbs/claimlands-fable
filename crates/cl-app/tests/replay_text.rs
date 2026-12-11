@@ -11,7 +11,8 @@
 //! the cap (6 000 026 bytes); later frames reuse egui's cached layout but still hash the whole
 //! text, 3.0 ms a frame at 6 MB. Every change, keystroke or reopening lays it out again. Past the
 //! limit the panel now shows a summary: 1.7 ms for the frame the longest text arrives, then about
-//! 30 µs a frame.
+//! 30 µs a frame. Ctrl+V of that text into the box never lays it out either: the panel hands it
+//! on as a LOAD.
 #![allow(clippy::pedantic, clippy::print_stdout)]
 
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ use cl_model::{Faction, TileId};
 use cl_rules::Command;
 use cl_session::{MAX_COMMANDS, RECORDING_TAG, command_line};
 use cl_ui::replay::MAX_EDIT_BYTES;
-use cl_ui::{ReplayInfo, ReplayPanel, TextSummary};
+use cl_ui::{ReplayAction, ReplayInfo, ReplayPanel, TextSummary};
 
 /// The most a frame of the panel may take on a release build: a quarter of a 60 Hz frame, so the
 /// scene and the rest of the HUD keep the rest.
@@ -105,19 +106,24 @@ fn warm() -> (egui::Context, ReplayPanel) {
     (ctx, panel)
 }
 
-/// One frame of the panel on a desktop screen, and how long `ReplayPanel::ui` and egui's end of
-/// the frame took.
-fn frame(ctx: &egui::Context, panel: &mut ReplayPanel) -> Duration {
-    let input = egui::RawInput {
+/// A frame's input on a desktop screen, with these events.
+fn input(events: Vec<egui::Event>) -> egui::RawInput {
+    egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(1280.0, 800.0),
         )),
+        events,
         ..egui::RawInput::default()
-    };
+    }
+}
+
+/// One frame of the panel on a desktop screen, and how long `ReplayPanel::ui` and egui's end of
+/// the frame took.
+fn frame(ctx: &egui::Context, panel: &mut ReplayPanel) -> Duration {
     let info = info();
     let start = Instant::now();
-    let mut output = ctx.run_ui(input, |ctx| {
+    let mut output = ctx.run_ui(input(vec![]), |ctx| {
         assert_eq!(panel.ui(ctx, Some(&info)), None, "nothing is clicked");
     });
     let took = start.elapsed();
@@ -155,6 +161,33 @@ fn r_stat_02_a_recording_at_the_cap_keeps_the_panel_within_the_frame_budget() {
         "{} bytes at the cap, summarised: first frame {:?}, slowest of {FRAMES} {slowest:?}",
         full.len(),
         times[0]
+    );
+    assert!(slowest < FRAME_BUDGET, "a frame took {slowest:?}");
+
+    // Ctrl+V of the same text into the box, focused on a short text: the paste never reaches the
+    // box, so no frame lays it out; the panel hands it to the viewer as a LOAD.
+    let (ctx, mut panel) = warm();
+    let id = egui::Id::unique("replay-text");
+    ctx.memory_mut(|m| m.request_focus(id));
+    frame(&ctx, &mut panel);
+    let start = Instant::now();
+    let mut output = ctx.run_ui(input(vec![egui::Event::Paste(full.clone())]), |ctx| {
+        let action = panel.ui(ctx, Some(&info()));
+        let Some(ReplayAction::Load(text)) = action else {
+            panic!("the paste is not a load: {action:?}");
+        };
+        assert_eq!(text.len(), 1024 + full.len());
+        viewer.act(ReplayAction::Load(text), &mut panel);
+    });
+    let pasted = start.elapsed();
+    output.textures_delta.clear();
+    assert!(panel.summarised());
+    let times: Vec<Duration> = (0..FRAMES).map(|_| frame(&ctx, &mut panel)).collect();
+    let slowest = times.iter().max().copied().unwrap_or_default();
+    println!(
+        "{} bytes pasted from the keyboard: that frame {pasted:?} (the viewer's parse and replay \
+         included), slowest of {FRAMES} after {slowest:?}",
+        full.len()
     );
     assert!(slowest < FRAME_BUDGET, "a frame took {slowest:?}");
 

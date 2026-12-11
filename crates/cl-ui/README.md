@@ -39,7 +39,9 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
   COPY and CLEAR are the controls that act directly, since they only hand egui the buffer's text
   or empty the buffer.
 - The replay panel never lays out more than `replay::MAX_EDIT_BYTES` of text: a longer buffer is
-  shown as its summary, kept whole for COPY and LOAD. The summary is the app's word on the buffer:
+  shown as its summary, kept whole for COPY and LOAD. A keyboard paste that would take the box past
+  the limit never reaches it: the panel returns `ReplayAction::Load` of the text it would make, so
+  it goes the PASTE button's way (the app's size refusal, then the summary). The summary is the app's word on the buffer:
   `set_text` sets both together, and an edit in the box drops it.
 - The menu names a level but never parses one: the app validates it through `cl-level` and
   answers with `Menu::started` or `Menu::reject` (`docs/design/menus.md`).
@@ -89,7 +91,9 @@ for it scrolls it. Visual review happens on the web preview (`?victory`).
 The replay panel's summary strings are unit tested, and driven headless it shows the box at exactly
 `MAX_EDIT_BYTES` and the summary one byte past it (with none of the text laid out), COPY of a
 summarised recording hands egui the exact text, LOAD carries it whole, CLEAR goes back to the box,
-and typing past the limit drops the summary. The frame budget at the recording cap is timed in
+typing past the limit drops the summary, and a keyboard paste into the focused box that would cross
+the limit becomes a LOAD of the spliced text (selection replaced, character offsets on non-ASCII
+text) while one that fits, or one with the box unfocused, does not. The frame budget at the recording cap is timed in
 `crates/cl-app/tests/replay_text.rs` (release only).
 
 ## Non-goals
