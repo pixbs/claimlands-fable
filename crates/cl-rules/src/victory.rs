@@ -335,8 +335,8 @@ mod tests {
         let (board, mut state) = flower(&[Faction::Red, Faction::Yellow], 100, 3);
         give(&mut state, Faction::Red, &[0, 1]);
         give(&mut state, Faction::Yellow, &[4, 5]);
-        // Red takes Yellow's last capital mid-turn (R-CAP-01 is built separately; the state is
-        // set directly): nothing happens until Red ends its turn.
+        // Yellow's last capital is gone by the end of Red's turn (set directly here; the capture
+        // itself is tested separately): Red wins as it ends the turn.
         state.tile_mut(TileId(4)).cover = Cover::None;
         state.treasuries.remove(&TileId(4));
         let events = end_turn(&mut state, &board);
@@ -348,6 +348,36 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::TurnStarted { .. }))
         );
+    }
+
+    #[test]
+    fn r_vic_01_capturing_the_last_rival_capital_wins_at_end_turn() {
+        // Yellow's only territory is its capital on 4. Red's knight takes it (R-CAP-01); with no
+        // tile left for a new capital the territory dissolves (R-CAP-02) and Yellow is out.
+        let (board, mut state) = flower(&[Faction::Red, Faction::Yellow], 100, 3);
+        give(&mut state, Faction::Red, &[0, 1]);
+        give(&mut state, Faction::Yellow, &[4]);
+        state.tile_mut(TileId(1)).unit = Some(crate::state::Unit {
+            kind: cl_model::UnitKind::Knight,
+            owner: Faction::Red,
+            born: 0,
+            acted: false,
+        });
+        apply(
+            &mut state,
+            &board,
+            Command::MoveUnit {
+                from: TileId(1),
+                to: TileId(4),
+            },
+        )
+        .unwrap();
+        // The capture alone decides nothing: the check runs at `EndTurn`.
+        assert_eq!(state.winner, None);
+        assert_eq!(state.living_factions(), vec![Faction::Red]);
+        let events = end_turn(&mut state, &board);
+        assert_eq!(victories(&events), vec![Faction::Red]);
+        assert_eq!(state.winner, Some(Faction::Red));
     }
 
     #[test]
@@ -391,8 +421,8 @@ mod tests {
 
     #[test]
     fn r_vic_01_a_rival_left_alone_wins_even_when_the_ending_faction_lost_its_capital() {
-        // The ending faction has lost its own last capital mid-round (possible once R-CAP-02
-        // dissolves a capital-less territory): the only faction with a capital wins.
+        // The ending faction owns no capital (no play reaches this today; the check is defensive):
+        // the only faction with a capital wins.
         let (board, mut state) = flower(&[Faction::Red, Faction::Yellow], 60, 3);
         give(&mut state, Faction::Red, &[0, 1]);
         give(&mut state, Faction::Yellow, &[5]);

@@ -11,6 +11,7 @@ use cl_model::world::RADIUS;
 use cl_model::{Cover, MeshData, TileId, WorldSnapshot};
 use cl_noise::vec::{V3, add, dot, len, mul, norm, sub};
 
+use crate::capitals::CASTLE_TOP_MAX_WP;
 use crate::terrain::Terrain;
 
 /// The tallest thing a wood grows, in world pixels; the outline clears it.
@@ -43,8 +44,9 @@ pub const TERRITORY_TINT: [f64; 3] = [1.30, 1.00, 0.52];
 /// whatever stands on it. Farmland is 1.5 world px and the tallest tree 15, so a single constant
 /// would either bury the outline in the crowns or leave it hovering over bare grass.
 ///
-/// A capital lifts like a village. The castle mesh is not ported yet; when it is, its top joins
-/// this table. TODO(#72): clear the castle's own top once its mesh exists.
+/// A capital clears its castle's highest possible point, [`CASTLE_TOP_MAX_WP`] in global world
+/// pixels (the castle is built in `frames.px`, not in the tile's texels), plus the usual
+/// headroom. The prototype has no capitals, so no prototype outline changes.
 ///
 /// # Panics
 /// If `tile` is out of range for `snapshot` or `frames`.
@@ -52,7 +54,8 @@ pub fn cover_lift(frames: &Frames, snapshot: &WorldSnapshot, tile: TileId) -> f6
     let texel = frames.tiles[tile.index()].texel;
     match snapshot.tile(tile).cover {
         Cover::Forest => texel * (FOREST_TOP_PX + COVER_CLEAR_PX),
-        Cover::Town | Cover::Capital => texel * (HOUSE_TOP_PX + COVER_CLEAR_PX),
+        Cover::Town => texel * (HOUSE_TOP_PX + COVER_CLEAR_PX),
+        Cover::Capital => frames.px * CASTLE_TOP_MAX_WP + texel * COVER_CLEAR_PX,
         Cover::Field => texel * FIELD_LIFT_PX,
         Cover::None => BARE_LIFT * RADIUS,
     }
@@ -296,7 +299,10 @@ mod tests {
         assert_eq!(at(Cover::Field), texel * FIELD_LIFT_PX);
         assert_eq!(at(Cover::Forest), texel * 16.5);
         assert_eq!(at(Cover::Town), texel * 15.5);
-        assert_eq!(at(Cover::Capital), at(Cover::Town));
+        assert_eq!(
+            at(Cover::Capital),
+            frames.px * CASTLE_TOP_MAX_WP + texel * COVER_CLEAR_PX
+        );
         assert!(at(Cover::Forest) > at(Cover::Town));
         assert!(at(Cover::Town) > at(Cover::Field));
     }

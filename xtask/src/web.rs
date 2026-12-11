@@ -126,6 +126,11 @@ pub fn serve(dir: &Path, port: u16) -> Result<()> {
         "serving {} at http://localhost:{port}/ (reference at /reference/) — Ctrl+C to stop",
         dir.display()
     );
+    respond(&server, &dir)
+}
+
+/// Answers requests for files under `dir` until the server is unblocked.
+pub fn respond(server: &tiny_http::Server, dir: &Path) -> Result<()> {
     for request in server.incoming_requests() {
         let url = request.url().split('?').next().unwrap_or("/");
         let mut rel = url.trim_start_matches('/').to_owned();

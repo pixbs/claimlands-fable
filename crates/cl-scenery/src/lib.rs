@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod border;
+mod capitals;
+mod castle;
 mod fields;
 mod forest;
 mod houses;
@@ -18,6 +20,18 @@ pub use border::{
     BARE_LIFT, BORDER_TEXELS, COVER_CLEAR_PX, FIELD_LIFT_PX, FOREST_TOP_PX, HOUSE_TOP_PX,
     HOVER_COLOR, RING_MIN_LIFT, RING_OVER_BORDER, TERRITORY_COLOR, TERRITORY_TINT, build_border,
     cover_lift, hover_ring, paint_territory, paint_tile, territory_tint,
+};
+pub use capitals::{
+    BANNER_TONES, BANNER_UNOWNED, CASTLE_EPS, CASTLE_OPENING, CASTLE_POLE, CASTLE_RECESS,
+    CASTLE_STONE, CASTLE_TOP_MAX_WP, CapitalRefresh, Capitals, Castle, DOOR_WP, GATE_HEADROOM,
+    MERLON_PITCH, MERLON_WP, PENNANT, POLE_WP, Part, TILE_FIT_TRIES, Tone, WINDOW_DROP,
+    WINDOW_SILL_MIN, banner_tone, build_capitals, capital_plan, capital_refresh, capital_seed,
+    castle_parts,
+};
+pub use castle::{
+    Block, Building, CASTLE_ATTEMPTS, CASTLE_INSET, CASTLE_R, Family, Flag, GATE_GAP, Gate,
+    PATH_END, PATH_W, Plan, Role, Selection, TOWER_WP, Violation, WALL_WP, WING_CHANCE,
+    castle_hash, generate, inside, overlap, validate,
 };
 pub use fields::{
     FARM_SPAN, FIELD_MIN_PX2, FIELD_SALT, FIELD_TRIM, Fields, PARCEL_MAX, PARCEL_MIN, POST_CHANCE,
