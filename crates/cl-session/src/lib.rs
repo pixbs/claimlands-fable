@@ -170,8 +170,12 @@ impl Session {
         Some(undone)
     }
 
-    /// Lets the current AI faction play its whole turn. Returns `None` when a human is up.
+    /// Lets the current AI faction play its whole turn. Returns `None` when a human is up or the
+    /// match is over (R-VIC-01/02), since then no command is accepted.
     pub fn play_ai(&mut self) -> Option<Vec<Event>> {
+        if self.state.winner.is_some() {
+            return None;
+        }
         let faction = self.state.current;
         let idx = self.policies.iter().position(|(f, _)| *f == faction)?;
         let mut events = Vec::new();
@@ -183,7 +187,7 @@ impl Session {
                 Err(_) => {
                     events.extend(
                         self.apply(Command::EndTurn)
-                            .expect("ending a turn is always legal"),
+                            .expect("ending a turn is legal while the match runs"),
                     );
                     break;
                 }
@@ -256,5 +260,18 @@ mod tests {
         let replayed = Session::replay(&back).unwrap();
         assert_eq!(replayed.state(), s.state());
         assert_eq!(replayed.snapshot(), s.snapshot());
+    }
+
+    #[test]
+    fn play_ai_does_nothing_once_the_match_is_over() {
+        let mut s = tiny();
+        s.apply(Command::EndTurn).unwrap();
+        // Yellow (AI) is up; a decided match accepts no command, so the AI does not move.
+        s.state.winner = Some(Faction::Yellow);
+        let before = s.state().clone();
+        let log = s.recording().commands.len();
+        assert_eq!(s.play_ai(), None);
+        assert_eq!(s.state(), &before);
+        assert_eq!(s.recording().commands.len(), log);
     }
 }
