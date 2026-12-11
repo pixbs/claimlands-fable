@@ -3,11 +3,13 @@
 
 mod app;
 pub mod camera;
+mod clipboard;
 pub mod clocks;
 pub mod glow;
 pub mod planet;
 pub mod platform;
 pub mod space;
+mod start;
 mod time;
 
 pub use app::App;

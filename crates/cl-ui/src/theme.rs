@@ -56,3 +56,8 @@ fn style_prototype(style: &mut egui::Style) {
         .iter_mut()
         .for_each(|(_, font)| font.family = egui::FontFamily::Monospace);
 }
+
+/// Body and button text size: the prototype's 11 px.
+pub const TEXT_SIZE: f32 = 11.0;
+/// Label size: the prototype's `.lbl`, 9 px.
+pub const LABEL_SIZE: f32 = 9.0;

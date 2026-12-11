@@ -5,18 +5,23 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use cl_hexsphere::HexSphere;
+use cl_level::{CampaignLevel, Level};
 use cl_model::WorldSnapshot;
 use cl_render::{Gpu, Renderer, SceneUniform};
-use cl_ui::{Hud, HudAction, HudInfo};
+use cl_session::Session;
+use cl_ui::{Hud, HudAction, HudInfo, Menu, MenuAction, Screen};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::camera::{Camera, Trackball, spread};
+use crate::clipboard::{PasteInto, Pasted};
 use crate::clocks::Clocks;
 use crate::planet::Planet;
 use crate::space::Backdrop;
+use crate::start::{level_entries, start_match};
 use crate::time::now_ms;
 
 /// The prototype's clear colour behind the space pass ([`cl_scenery::SKY_RIM`]), as raw 0–1 values.
@@ -55,6 +60,12 @@ pub struct App {
     gpu: Rc<RefCell<Option<Gpu>>>,
     egui: Option<EguiLayer>,
     hud: Hud,
+    menu: Menu,
+    /// The campaign, parsed once: the menu lists it and a pick starts from it.
+    campaign: Vec<CampaignLevel>,
+    /// The match in play, kept while the menu is open so CONTINUE can resume it.
+    session: Option<Session>,
+    /// The world the title screen shows behind the menu until a match starts.
     world: WorldSnapshot,
     sphere: HexSphere,
     attributes: WindowAttributes,
@@ -67,6 +78,8 @@ pub struct App {
     clocks: Clocks,
     input: Input,
     cursor: (f32, f32),
+    modifiers: ModifiersState,
+    pasted: Pasted,
 }
 
 /// Pointers currently down, and what the gesture they are making has done so far.
@@ -120,11 +133,15 @@ impl App {
     pub fn new(attributes: WindowAttributes) -> Self {
         let world = cl_worldgen::generate_world(8, 8 * 7919);
         let sphere = HexSphere::build(8);
+        let campaign = Level::campaign();
         Self {
             window: None,
             gpu: Rc::new(RefCell::new(None)),
             egui: None,
             hud: Hud::default(),
+            menu: Menu::new(level_entries(&campaign), crate::clipboard::AVAILABLE),
+            campaign,
+            session: None,
             world,
             sphere,
             attributes,
@@ -139,21 +156,24 @@ impl App {
             clocks: Clocks::new(now_ms(), crate::platform::prefers_reduced_motion()),
             input: Input::default(),
             cursor: (0.0, 0.0),
+            modifiers: ModifiersState::empty(),
+            pasted: Pasted::default(),
         }
     }
 
-    fn hud_info(&self, gpu: &Gpu) -> HudInfo {
+    /// The readout describes the planet on screen: the match's world once one has started.
+    fn hud_info(planet: &Planet, gpu: &Gpu) -> HudInfo {
         HudInfo {
-            tiles: self.world.tiles.len(),
-            land: self
-                .world
+            tiles: planet.snapshot.tiles.len(),
+            land: planet
+                .snapshot
                 .tiles
                 .iter()
                 .filter(|t| t.terrain.is_land())
                 .count(),
-            pentagons: self.sphere.pentagons().len(),
-            frequency: self.world.frequency,
-            seed: self.world.seed,
+            pentagons: planet.sphere.pentagons().len(),
+            frequency: planet.snapshot.frequency,
+            seed: planet.snapshot.seed,
             pixel_scale: gpu.pixel_scale(),
             target: gpu.target_extent(),
             build: crate::BUILD,
@@ -166,7 +186,7 @@ impl App {
         }
         let ctx = egui::Context::default();
         cl_ui::theme::apply(&ctx);
-        let state = egui_winit::State::new(
+        let mut state = egui_winit::State::new(
             ctx.clone(),
             egui::ViewportId::ROOT,
             window,
@@ -174,6 +194,10 @@ impl App {
             None,
             None,
         );
+        // The window reports its focus once, when it is created, and the GPU start-up that comes
+        // before this layer exists swallows that event. Without it egui takes the window to be
+        // unfocused and draws no keyboard focus, so the menu would look dead to the keyboard.
+        state.egui_input_mut().focused = window.has_focus();
         let renderer = egui_wgpu::Renderer::new(
             &gpu.device,
             gpu.surface_format(),
@@ -216,30 +240,62 @@ impl App {
             self.trackball.drag(dx, dy);
         }
     }
-    /// Builds the renderer and uploads the planet, once the GPU exists.
+    /// Builds the renderer once the GPU exists, and the planet whenever there is none: at start-up
+    /// and after a match starts, which drops the previous one.
     fn ensure_scene(&mut self, gpu: &Gpu) {
-        if self.renderer.is_some() {
+        let renderer = self
+            .renderer
+            .get_or_insert_with(|| Renderer::new(&gpu.device, &gpu.queue, gpu.target_format()));
+        if self.backdrop.is_none() {
+            let (w, h) = gpu.target_extent();
+            self.backdrop = Some(Backdrop::new(renderer, &gpu.device, w, h));
+        }
+        if self.planet.is_some() {
             return;
         }
-        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.target_format());
-        let planet = Planet::new(
-            &mut renderer,
-            &gpu.device,
-            &gpu.queue,
-            self.sphere.clone(),
-            self.world.clone(),
-        );
+        let (sphere, world) = match &self.session {
+            Some(session) => (session.board().clone(), session.snapshot()),
+            None => (self.sphere.clone(), self.world.clone()),
+        };
+        let planet = Planet::new(renderer, &gpu.device, &gpu.queue, sphere, world);
         // The halo is sized against the atmosphere, so it is built once the shell's radius is known.
         self.halo = Some(crate::glow::Halo::new(
-            &mut renderer,
+            renderer,
             &gpu.device,
             &gpu.queue,
             planet.air_radius,
         ));
         self.planet = Some(planet);
-        let (w, h) = gpu.target_extent();
-        self.backdrop = Some(Backdrop::new(&mut renderer, &gpu.device, w, h));
-        self.renderer = Some(renderer);
+    }
+
+    /// Does what the menu asked once the frame is out.
+    fn apply_menu(&mut self, action: MenuAction, gpu: &mut Gpu) {
+        match action {
+            MenuAction::None => {}
+            MenuAction::SetPixelScale(s) => gpu.set_pixel_scale(s),
+            MenuAction::Paste => crate::clipboard::read(PasteInto::CustomLevel, &self.pasted),
+            MenuAction::Start(choice) => match start_match(&self.campaign, &choice) {
+                Ok(session) => {
+                    self.session = Some(session);
+                    // Rebuilt from the session on the next frame.
+                    self.planet = None;
+                    self.menu.started();
+                }
+                Err(message) => self.menu.reject(message),
+            },
+        }
+    }
+
+    /// Hands finished clipboard reads to egui or the menu.
+    fn deliver_pasted(&mut self, input: &mut egui::RawInput) {
+        for (into, result) in self.pasted.borrow_mut().drain(..) {
+            match (into, result) {
+                (PasteInto::Focused, Ok(text)) => input.events.push(egui::Event::Paste(text)),
+                (PasteInto::Focused, Err(e)) => log::warn!("{e}"),
+                (PasteInto::CustomLevel, Ok(text)) => self.menu.paste(&text),
+                (PasteInto::CustomLevel, Err(e)) => self.menu.reject(e),
+            }
+        }
     }
     fn redraw(&mut self) {
         let Some(window) = self.window.clone() else {
@@ -249,9 +305,8 @@ impl App {
         let mut guard = gpu_cell.borrow_mut();
         let Some(gpu) = guard.as_mut() else { return };
         self.ensure_egui(&window, gpu);
-        let info = self.hud_info(gpu);
-
         self.ensure_scene(gpu);
+        let info = Self::hud_info(self.planet.as_ref().expect("built above"), gpu);
 
         // Inertia, idle drift and the animation clocks all advance here, so one redraw is one frame.
         self.trackball.step(false);
@@ -313,12 +368,29 @@ impl App {
         }
         frame.blit();
 
+        let mut raw_input = self
+            .egui
+            .as_mut()
+            .expect("created above")
+            .state
+            .take_egui_input(&window);
+        if crate::clipboard::AVAILABLE {
+            // Text egui-winit pastes comes from its in-game fallback clipboard, not the system's;
+            // the shortcut asked the system clipboard instead (`window_event`).
+            raw_input
+                .events
+                .retain(|e| !matches!(e, egui::Event::Paste(_)));
+        }
+        self.deliver_pasted(&mut raw_input);
         let egui = self.egui.as_mut().expect("created above");
-        let raw_input = egui.state.take_egui_input(&window);
-        let hud = &mut self.hud;
+        let (hud, menu) = (&mut self.hud, &mut self.menu);
         let mut action = HudAction::None;
+        let mut menu_action = MenuAction::None;
         let output = egui.ctx.run_ui(raw_input, |ctx| {
-            action = hud.ui(ctx, &info);
+            if menu.screen() == Screen::Game {
+                action = hud.ui(ctx, &info);
+            }
+            menu_action = menu.ui(ctx, info.pixel_scale);
         });
         egui.state
             .handle_platform_output(&window, output.platform_output);
@@ -373,6 +445,7 @@ impl App {
         if let HudAction::SetPixelScale(s) = action {
             gpu.set_pixel_scale(s);
         }
+        self.apply_menu(menu_action, gpu);
         // The clocks step and a flick decays with time, so the loop runs continuously, as the
         // prototype's requestAnimationFrame does.
         window.request_redraw();
@@ -417,6 +490,25 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match &event {
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event: key, .. }
+                if crate::clipboard::AVAILABLE
+                    && key.state == ElementState::Pressed
+                    && crate::clipboard::is_paste_shortcut(
+                        &key.logical_key,
+                        key.physical_key,
+                        self.modifiers,
+                    )
+                    && self
+                        .egui
+                        .as_ref()
+                        .is_some_and(|e| e.ctx.egui_wants_keyboard_input()) =>
+            {
+                crate::clipboard::read(PasteInto::Focused, &self.pasted);
+            }
+            _ => {}
+        }
         if let (Some(window), Some(egui)) = (self.window.as_ref(), self.egui.as_mut()) {
             let response = egui.state.on_window_event(window, &event);
             if response.repaint {

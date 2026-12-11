@@ -17,6 +17,8 @@ cl-hexsphere = { workspace = true }
 cl-worldgen = { workspace = true }
 cl-pixelart = { workspace = true }
 cl-scenery = { workspace = true }
+cl-level = { workspace = true }
+cl-session = { workspace = true }
 cl-render = { workspace = true }
 cl-ui = { workspace = true }
 winit = { workspace = true }
@@ -30,7 +32,7 @@ log = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
-web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlCanvasElement", "CssStyleDeclaration", "MediaQueryList", "Performance"] }
+web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlCanvasElement", "CssStyleDeclaration", "MediaQueryList", "Performance", "Navigator", "Clipboard"] }
 console_error_panic_hook = { workspace = true }
 console_log = { workspace = true }
 

@@ -1,7 +1,12 @@
 //! egui HUD, menus and debug panel in the prototype's theme.
 #![forbid(unsafe_code)]
 
+pub mod menu;
+pub mod screen;
 pub mod theme;
+
+pub use menu::{LevelChoice, LevelEntry, MainItem, Menu, MenuAction};
+pub use screen::Screen;
 
 /// Facts the HUD displays; the app fills it each frame.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

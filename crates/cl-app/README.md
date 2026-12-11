@@ -21,6 +21,8 @@ no desktop binary. Local runs use the web build.
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
+| Menu wiring | `cl_ui::Menu` drawn every frame; a chosen level is parsed and started through `cl-level`/`cl-session` (`start.rs`) and the planet is rebuilt from the session's board and snapshot | done |
+| Clipboard | Ctrl/Cmd+V and the menu's PASTE read `navigator.clipboard` on the web (`clipboard.rs`); unavailable on Android and iOS | done |
 | Scene sync from `cl-session` events | section 5 | issue M3 |
 
 ## Invariants
@@ -31,6 +33,9 @@ no desktop binary. Local runs use the web build.
   `performance.now()` on the web, where `std::time::Instant` panics.
 - Dragging spins the planet, never the camera, which stays on `+z` looking at the origin. That is
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
+- The app holds at most one `Session`. Starting a level replaces it and drops the planet, which
+  the next frame rebuilds from the session; the title planet is shown only until the first start.
+- Menu actions, like HUD actions, are applied after the frame is submitted.
 - The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the clocks step and
   a flick decays with time.
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
@@ -52,7 +57,10 @@ no desktop binary. Local runs use the web build.
   two distances, which keeps it the same multiple of the atmosphere at every zoom.
 
 ## Testing
-The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
+`start.rs` is unit tested: every campaign level starts a session on its own world, an index past
+the campaign is refused, a valid pasted string starts, and an invalid one yields the `LevelError`
+message without the session's prefix. The paste shortcut is unit tested for Ctrl, Cmd, the Paste
+key, a non-Latin layout and the combinations that must not paste. The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
 the strict gate, the first-frame step, the drift rate, whole-texel offsets, the stall cap, the wrap,
 and reduced motion. The camera and trackball are unit tested: the zoom range and its wheel and
 pinch ratios, the basis
