@@ -90,7 +90,10 @@ match first drops it.
 Native writes go to a temporary file that is flushed and then renamed over the save, so a crash
 mid-write leaves the previous save whole. A 200-round match between four tier-1 opponents on an
 `n = 8` campaign map is 12 000 to 13 400 commands, 166 to 189 KB of text: about 4 % of the web quota.
-Matches longer than `MAX_COMMANDS` (20 000 commands) are written but do not parse back (#140).
+A recording holds at most `MAX_COMMANDS` (200 000) commands (#140); a longer match is still written,
+with a warning that it will not resume. WebKit counts the quota in UTF-16 bytes, about 2.5 M
+characters, so there writes start failing near 180 000 commands: a refused write removes the older
+save and logs once that the match will not resume after a restart, and the match plays on.
 
 The pixel size applies at once and lasts until the page or app is closed, like every HUD setting;
 nothing is stored. Reduced motion is not a menu setting: it follows the system preference (#118).

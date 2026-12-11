@@ -335,8 +335,8 @@ impl Autosave {
         }
         let result = {
             let recording = session.recording();
-            // TODO(#140): a match this long is written but cannot be parsed back, so it will not
-            // resume until the cap is decided.
+            // Past the cap every reader refuses a recording (#140), so such a match is still
+            // written, for the record, but will not resume; the log says so once.
             if recording.commands.len() > MAX_COMMANDS && !self.too_long {
                 self.too_long = true;
                 log::warn!(
