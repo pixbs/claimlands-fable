@@ -328,10 +328,14 @@ impl Hud {
             .anchor(Align2::RIGHT_TOP, vec2(-EDGE, EDGE))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let replay = egui::Button::selectable(self.replay.open, "REPLAY")
-                        .min_size(vec2(TOGGLE, TOGGLE));
-                    if ui.add(replay).on_hover_text("Replay viewer").clicked() {
-                        self.replay.open = !self.replay.open;
+                    // The replay toggle rides with the debug panels: the prototype has no such
+                    // button, so the default screen keeps its exact look.
+                    if self.debug {
+                        let replay = egui::Button::selectable(self.replay.open, "REPLAY")
+                            .min_size(vec2(TOGGLE, TOGGLE));
+                        if ui.add(replay).on_hover_text("Replay viewer").clicked() {
+                            self.replay.open = !self.replay.open;
+                        }
                     }
                     let response = icon_button(ui, TOGGLE, TOGGLE_ICON, &icons::MENU, self.debug)
                         .on_hover_text("Debug panel");
