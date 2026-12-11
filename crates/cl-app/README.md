@@ -55,7 +55,8 @@ no desktop binary. Local runs use the web build.
   milliseconds.
 - "New continents" draws its seeds from a `Mulberry32` stream seeded with the opening world's seed
   rather than from `Math.random()`, so the rerolls of a session replay.
-- The replay advances on the frame clock, truncated to whole microseconds each frame;
+- The replay advances on the paced clock (`Frame::shown_ms`, which stands still while the app is
+  paused), truncated to whole microseconds each frame;
   `Replay::tick` takes differences of that one clock, so the truncation never accumulates and
   autoplay keeps its rate at any frame rate.
 - The scene follows the replay only while the viewer is open, and only when the replay moves. While
