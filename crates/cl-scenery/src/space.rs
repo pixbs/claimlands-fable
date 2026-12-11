@@ -19,7 +19,7 @@ use cl_noise::hash3i;
 use cl_noise::js::{hypot2, pow, round};
 
 /// Centre of the sky, where the vignette is lightest.
-pub const SKY_CORE: &str = "#0f0c2c";
+pub const SKY_CORE: &str = "#0f0c26";
 /// Rim of the sky, and the colour the frame is cleared to behind this pass.
 pub const SKY_RIM: &str = "#030209";
 /// Stars per render pixel.
