@@ -151,7 +151,11 @@ pub fn derive(session: &Session, selected: Option<TileId>, legal: &[Command]) ->
             GameAction::Undo => human && state.winner.is_none() && session.can_undo(),
             _ => cmd.is_some_and(|c| legal.contains(&c)),
         };
-        let cost = cmd.filter(|_| human).and_then(|c| price(state, board, c));
+        // No price on a button nobody can press: while the computer plays, or once the match is
+        // over (`price` leaves that to `legal_commands`).
+        let cost = cmd
+            .filter(|_| human && state.winner.is_none())
+            .and_then(|c| price(state, board, c));
         ActionSlot {
             action,
             enabled,
@@ -251,7 +255,7 @@ mod tests {
                         );
                     }
                     let expected = cmd
-                        .filter(|_| view.human)
+                        .filter(|_| view.human && state.winner.is_none())
                         .and_then(|c| price(state, session.board(), c));
                     assert_eq!(slot.cost, expected, "{action:?} on {selected:?}");
                 }
@@ -408,6 +412,27 @@ mod tests {
         game.select(Some(TileId(42)));
         assert_eq!(game.selected(), None);
         assert_eq!(game.view().tile, None);
+    }
+
+    #[test]
+    fn r_vic_01_once_the_match_is_won_nothing_is_on_and_nothing_is_priced() {
+        // Red alone owns a capital, so its first `EndTurn` wins (R-VIC-01) and passes no turn.
+        let level =
+            Level::parse("CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER")
+                .unwrap();
+        let mut game = Game::start(level).unwrap();
+        game.select(Some(TileId(1)));
+        assert_eq!(game.view().slot(GameAction::BuildField).cost, Some(1));
+        game.act(GameAction::EndTurn).unwrap();
+        let view = game.view();
+        assert_eq!(view.winner, Some(Faction::Red));
+        assert!(
+            view.slots.iter().all(|s| !s.enabled && s.cost.is_none()),
+            "{:?}",
+            view.slots
+        );
+        assert_eq!(game.advance(), None, "nobody plays on");
+        check(&game, Some(TileId(1)));
     }
 
     #[test]

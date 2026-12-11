@@ -317,7 +317,7 @@ const PLAY_W: f32 = 132.0;
 /// longest title fits [`ACTION_W`].
 const BUTTON_TITLE_PX: f32 = 10.0;
 /// How much of its colour a disabled button keeps.
-const DISABLED_ALPHA: f32 = 0.45;
+pub(crate) const DISABLED_ALPHA: f32 = 0.45;
 
 /// Area of the status panel.
 pub(crate) fn status_id() -> Id {
