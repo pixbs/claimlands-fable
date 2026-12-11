@@ -12,7 +12,7 @@ use cl_ui::{ReplayAction, ReplayInfo, ReplayPanel};
 /// Microseconds in a millisecond, for handing the frame clock to [`Replay::tick`].
 const MICROS_PER_MS: f64 = 1000.0;
 
-/// Largest clipboard text PASTE takes, in bytes: about twice a recording of
+/// Largest clipboard text PASTE takes, in bytes: about three times a recording of
 /// [`cl_session::MAX_COMMANDS`] long moves on the largest planet, room for what a clipboard adds.
 /// Anything bigger is not a recording, and putting it in the text box would stall every frame
 /// that lays the box out.
