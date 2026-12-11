@@ -1,0 +1,482 @@
+//! One match in the app: the session, the selected tile, and the game HUD's view of them.
+//!
+//! The HUD's buttons are derived here and only here, from the rules: a button is on exactly when
+//! the command it stands for is in [`legal_commands`] (undo: [`Session::can_undo`]), and the price
+//! it shows is [`price`]. A press comes back as a [`GameAction`], which [`command`] maps to the
+//! same command, so what a button promised is what it does.
+
+use cl_level::Level;
+use cl_model::{Faction, TileId, hex_rgb};
+use cl_rules::{Command, Event, legal_commands, price, territory_of};
+use cl_scenery::FACTION_TINTS;
+use cl_session::{PlayerKind, Session, SessionError};
+use cl_ui::{ActionSlot, GameAction, GameView, SelectedTile, TreasuryLine, UnitLine};
+
+/// The command a game button stands for with `selected` as the selected tile. `None` for undo,
+/// which is the session's rather than the rules', and for a purchase with no tile selected.
+pub fn command(action: GameAction, selected: Option<TileId>) -> Option<Command> {
+    match action {
+        GameAction::BuildField => selected.map(|at| Command::BuildField { at }),
+        GameAction::BuildTown => selected.map(|at| Command::BuildTown { at }),
+        GameAction::Recruit => selected.map(|at| Command::RecruitPawn { at }),
+        GameAction::Upgrade => selected.map(|at| Command::Upgrade { at }),
+        GameAction::EndTurn => Some(Command::EndTurn),
+        GameAction::Undo => None,
+    }
+}
+
+/// What a game button did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Played {
+    /// The rules accepted the command and reported these changes.
+    Command(Command, Vec<Event>),
+    /// The session took back this command.
+    Undo(Command),
+}
+
+/// A running match and what the HUD shows of it.
+pub struct Game {
+    session: Session,
+    selected: Option<TileId>,
+    /// `legal_commands` of the current state, empty while the computer plays: worked out once per
+    /// change of the match, not once per selection.
+    legal: Vec<Command>,
+    view: GameView,
+}
+
+impl Game {
+    /// A match on `level`, nothing selected.
+    pub fn start(level: Level) -> Result<Self, SessionError> {
+        let session = Session::start(level)?;
+        let legal = legal_for(&session);
+        let view = derive(&session, None, &legal);
+        Ok(Self {
+            session,
+            selected: None,
+            legal,
+            view,
+        })
+    }
+
+    /// The session, for the planet and the camera.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// The selected tile.
+    pub fn selected(&self) -> Option<TileId> {
+        self.selected
+    }
+
+    /// Selects `tile`, or nothing; an id beyond the board selects nothing.
+    pub fn select(&mut self, tile: Option<TileId>) {
+        let tiles = self.session.state().tiles.len();
+        self.selected = tile.filter(|t| t.index() < tiles);
+        self.view = derive(&self.session, self.selected, &self.legal);
+    }
+
+    /// What the game HUD shows.
+    pub fn view(&self) -> &GameView {
+        &self.view
+    }
+
+    /// Carries out a button press. Does nothing for a button that is off, so a press that raced
+    /// a change of the match cannot issue a command the button no longer stands for.
+    pub fn act(&mut self, action: GameAction) -> Option<Played> {
+        if !self.view.slot(action).enabled {
+            return None;
+        }
+        let played = match action {
+            GameAction::Undo => self.session.undo().map(Played::Undo),
+            _ => {
+                let cmd = command(action, self.selected)?;
+                self.session
+                    .apply(cmd)
+                    .ok()
+                    .map(|events| Played::Command(cmd, events))
+            }
+        };
+        self.refresh();
+        played
+    }
+
+    /// Lets the computer play one whole turn when it is on turn and the match goes on. Returns
+    /// that turn's events; `None` when a human is up or the match is over.
+    pub fn advance(&mut self) -> Option<Vec<Event>> {
+        if self.session.state().winner.is_some() {
+            return None;
+        }
+        let events = self.session.play_ai()?;
+        self.refresh();
+        Some(events)
+    }
+
+    fn refresh(&mut self) {
+        self.legal = legal_for(&self.session);
+        self.view = derive(&self.session, self.selected, &self.legal);
+    }
+}
+
+/// The opening match until the menu exists: the first campaign level and its title.
+pub fn opening() -> (String, Level) {
+    let first = Level::campaign()
+        .into_iter()
+        .next()
+        .expect("the campaign has levels");
+    (first.title, first.level)
+}
+
+/// Whether the faction on turn is played at this screen.
+fn human_on_turn(session: &Session) -> bool {
+    session.current_player() == PlayerKind::Human
+}
+
+/// The commands the human on turn may give; none while the computer plays.
+fn legal_for(session: &Session) -> Vec<Command> {
+    if human_on_turn(session) {
+        legal_commands(session.state(), session.board())
+    } else {
+        Vec::new()
+    }
+}
+
+/// The game HUD's view of `session` with `selected` selected, `legal` being [`legal_for`] it.
+pub fn derive(session: &Session, selected: Option<TileId>, legal: &[Command]) -> GameView {
+    let state = session.state();
+    let board = session.board();
+    let human = human_on_turn(session);
+    let slots = GameAction::ALL.map(|action| {
+        let cmd = command(action, selected);
+        let enabled = match action {
+            // Undo is the session's: a command of this turn to take back, while the match goes
+            // on and the human is on turn.
+            GameAction::Undo => human && state.winner.is_none() && session.can_undo(),
+            _ => cmd.is_some_and(|c| legal.contains(&c)),
+        };
+        let cost = cmd.filter(|_| human).and_then(|c| price(state, board, c));
+        ActionSlot {
+            action,
+            enabled,
+            cost,
+        }
+    });
+    let treasury = selected
+        .and_then(|t| territory_of(state, board, t))
+        .and_then(|territory| {
+            let capital = territory.capital?;
+            let t = state.treasuries.get(&capital).copied().unwrap_or_default();
+            Some(TreasuryLine {
+                owner: territory.owner,
+                gold: t.gold,
+                wheat: t.wheat,
+            })
+        });
+    let tile = selected.map(|id| {
+        let t = state.tile(id);
+        // R-UI-01: a unit is ready while it is the subject of a legal move or upgrade.
+        let ready = legal.iter().any(|c| match *c {
+            Command::MoveUnit { from, .. } => from == id,
+            Command::Upgrade { at } => at == id,
+            _ => false,
+        });
+        SelectedTile {
+            id,
+            land: t.terrain.is_land(),
+            cover: t.cover,
+            owner: t.owner,
+            unit: t.unit.map(|u| UnitLine {
+                kind: u.kind,
+                owner: u.owner,
+                ready,
+            }),
+        }
+    });
+    GameView {
+        faction: state.current,
+        turn: state.turn,
+        human,
+        winner: state.winner,
+        tints: Faction::ALL.map(|f| hex_rgb(FACTION_TINTS[f.index()])),
+        treasury,
+        tile,
+        slots,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::pedantic)]
+mod tests {
+    use cl_model::{Cover, UnitKind};
+    use cl_noise::Mulberry32;
+    use cl_rules::{GameState, apply};
+
+    use super::*;
+
+    /// Red (human): capital 0 with tiles 1–3; Yellow (computer, tier 0): capital 5 with 4 and 6.
+    /// Frequency 2, so 42 tiles.
+    fn tiny() -> Game {
+        let level = Level::parse(
+            "CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER,5CY,4EY,6EY",
+        )
+        .unwrap();
+        Game::start(level).unwrap()
+    }
+
+    fn accepted(state: &GameState, game: &Game, cmd: Command) -> bool {
+        apply(&mut state.clone(), game.session().board(), cmd).is_ok()
+    }
+
+    /// The contract on one position and one selection: a button is on exactly when its command
+    /// is legal (undo: when the session can undo), every enabled command is accepted by `apply`,
+    /// and the price is the rules' price.
+    fn check(game: &Game, selected: Option<TileId>) {
+        let session = game.session();
+        let state = session.state();
+        let legal = legal_for(session);
+        let view = derive(session, selected, &legal);
+        for slot in view.slots {
+            match slot.action {
+                GameAction::Undo => {
+                    assert_eq!(
+                        slot.enabled,
+                        view.human && state.winner.is_none() && session.can_undo()
+                    );
+                }
+                action => {
+                    let cmd = command(action, selected);
+                    let legal_now = cmd.is_some_and(|c| legal.contains(&c));
+                    assert_eq!(slot.enabled, legal_now, "{action:?} on {selected:?}");
+                    if slot.enabled {
+                        assert!(
+                            accepted(state, game, cmd.unwrap()),
+                            "{action:?} on {selected:?} is on but refused"
+                        );
+                    }
+                    let expected = cmd
+                        .filter(|_| view.human)
+                        .and_then(|c| price(state, session.board(), c));
+                    assert_eq!(slot.cost, expected, "{action:?} on {selected:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn command_maps_each_button_to_its_command_on_the_selected_tile() {
+        let at = TileId(3);
+        let s = Some(at);
+        assert_eq!(
+            command(GameAction::BuildField, s),
+            Some(Command::BuildField { at })
+        );
+        assert_eq!(
+            command(GameAction::BuildTown, s),
+            Some(Command::BuildTown { at })
+        );
+        assert_eq!(
+            command(GameAction::Recruit, s),
+            Some(Command::RecruitPawn { at })
+        );
+        assert_eq!(
+            command(GameAction::Upgrade, s),
+            Some(Command::Upgrade { at })
+        );
+        assert_eq!(command(GameAction::EndTurn, s), Some(Command::EndTurn));
+        assert_eq!(command(GameAction::EndTurn, None), Some(Command::EndTurn));
+        assert_eq!(
+            command(GameAction::Undo, s),
+            None,
+            "the session's, not a command"
+        );
+        for a in GameAction::PURCHASES {
+            assert_eq!(command(a, None), None, "{a:?} needs a tile");
+        }
+    }
+
+    #[test]
+    fn r_bld_02_a_field_button_builds_and_shows_the_rules_price() {
+        let mut game = tiny();
+        // Nothing selected: only end turn.
+        let on: Vec<_> = game
+            .view()
+            .slots
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.action)
+            .collect();
+        assert_eq!(on, [GameAction::EndTurn]);
+        game.select(Some(TileId(1)));
+        let field = game.view().slot(GameAction::BuildField);
+        assert!(field.enabled);
+        assert_eq!(field.cost, Some(1), "R-BLD-02: 1 gold, no field yet");
+        let before = game.session().state().treasuries[&TileId(0)].gold;
+        let played = game.act(GameAction::BuildField).unwrap();
+        assert!(matches!(
+            played,
+            Played::Command(Command::BuildField { at: TileId(1) }, _)
+        ));
+        let state = game.session().state();
+        assert_eq!(state.tile(TileId(1)).cover, Cover::Field);
+        assert_eq!(state.treasuries[&TileId(0)].gold, before - 1);
+        // The tile is no longer empty; the next field elsewhere costs one more.
+        assert!(!game.view().slot(GameAction::BuildField).enabled);
+        assert_eq!(game.view().slot(GameAction::BuildField).cost, None);
+        game.select(Some(TileId(2)));
+        assert_eq!(game.view().slot(GameAction::BuildField).cost, Some(2));
+    }
+
+    #[test]
+    fn r_turn_03_undo_is_on_after_a_command_and_takes_it_back() {
+        let mut game = tiny();
+        assert!(!game.view().slot(GameAction::Undo).enabled);
+        assert_eq!(game.act(GameAction::Undo), None, "nothing to undo");
+        let before = game.session().state().clone();
+        game.select(Some(TileId(2)));
+        game.act(GameAction::Recruit).unwrap();
+        assert!(game.view().slot(GameAction::Undo).enabled);
+        assert_eq!(
+            game.act(GameAction::Undo),
+            Some(Played::Undo(Command::RecruitPawn { at: TileId(2) }))
+        );
+        assert_eq!(game.session().state(), &before);
+        assert!(!game.view().slot(GameAction::Undo).enabled);
+    }
+
+    #[test]
+    fn r_turn_02_end_turn_hands_over_and_the_computer_plays_its_turn() {
+        let mut game = tiny();
+        game.select(Some(TileId(1)));
+        let played = game.act(GameAction::EndTurn).unwrap();
+        assert!(matches!(played, Played::Command(Command::EndTurn, _)));
+        let view = game.view();
+        assert_eq!(view.faction, Faction::Yellow);
+        assert!(!view.human);
+        assert!(
+            view.slots.iter().all(|s| !s.enabled && s.cost.is_none()),
+            "nothing to press while the computer plays: {:?}",
+            view.slots
+        );
+        assert_eq!(game.act(GameAction::EndTurn), None, "off, so ignored");
+        assert!(game.advance().is_some());
+        assert_eq!(game.view().faction, Faction::Red);
+        assert_eq!(game.view().turn, 1);
+        assert!(game.view().human);
+        assert_eq!(game.advance(), None, "the human is up");
+        assert!(!game.view().slot(GameAction::Undo).enabled, "a new turn");
+    }
+
+    #[test]
+    fn a_disabled_button_does_nothing() {
+        let mut game = tiny();
+        // Yellow's tile: nothing Red can buy there.
+        game.select(Some(TileId(4)));
+        let before = game.session().state().clone();
+        for a in GameAction::PURCHASES {
+            assert!(!game.view().slot(a).enabled, "{a:?}");
+            assert_eq!(game.act(a), None);
+        }
+        assert_eq!(game.session().state(), &before);
+    }
+
+    #[test]
+    fn the_view_reads_the_selected_territory_and_tile() {
+        let mut game = tiny();
+        assert_eq!(game.view().treasury, None);
+        assert_eq!(game.view().tile, None);
+        game.select(Some(TileId(5)));
+        let start = game.session().state().treasuries[&TileId(5)];
+        assert_eq!(
+            game.view().treasury,
+            Some(TreasuryLine {
+                owner: Faction::Yellow,
+                gold: start.gold,
+                wheat: start.wheat,
+            }),
+            "any territory's treasury, the enemy's too"
+        );
+        let tile = game.view().tile.unwrap();
+        assert_eq!(tile.cover, Cover::Capital);
+        assert_eq!(tile.owner, Some(Faction::Yellow));
+        // A recruited pawn is ready: it has a legal move (R-UI-01).
+        game.select(Some(TileId(2)));
+        game.act(GameAction::Recruit).unwrap();
+        let unit = game.view().tile.unwrap().unit.unwrap();
+        assert_eq!((unit.kind, unit.owner), (UnitKind::Pawn, Faction::Red));
+        assert!(unit.ready);
+        // Sea, and nothing beyond the board.
+        game.select(Some(TileId(20)));
+        assert!(!game.view().tile.unwrap().land);
+        assert_eq!(game.view().treasury, None);
+        game.select(Some(TileId(42)));
+        assert_eq!(game.selected(), None);
+        assert_eq!(game.view().tile, None);
+    }
+
+    #[test]
+    fn the_tints_are_the_banner_colours() {
+        let game = tiny();
+        assert_eq!(game.view().tints[0], [0xb4, 0x4e, 0x36]);
+        assert_eq!(game.view().tints[3], [0x4c, 0x92, 0xb2]);
+    }
+
+    #[test]
+    fn the_opening_is_the_first_campaign_level() {
+        let (title, level) = opening();
+        assert_eq!(title, "Quiet Shore");
+        assert!(
+            Game::start(level).unwrap().view().human,
+            "Red, the human, opens"
+        );
+    }
+
+    /// Along matches played by random legal commands on the first campaign level and the tiny
+    /// one, every button on every tile is on exactly when its command is legal, and every
+    /// enabled command is accepted by `apply`.
+    #[test]
+    fn every_enabled_button_is_accepted_by_apply_along_played_matches() {
+        for (seed, mut game) in [(1.0, tiny()), (2.0, Game::start(opening().1).unwrap())] {
+            let mut rng = Mulberry32::new(seed);
+            let tiles = game.session().state().tiles.len();
+            for _ in 0..40 {
+                if game.advance().is_some() {
+                    continue;
+                }
+                if game.session().state().winner.is_some() {
+                    break;
+                }
+                check(&game, None);
+                for t in 0..tiles {
+                    check(&game, Some(TileId(t as u32)));
+                }
+                // Play on: a random legal command through a button when one stands for it,
+                // otherwise straight into the session (moves are not the HUD's).
+                let legal = legal_for(game.session());
+                let pick = legal[(rng.next_f64() * legal.len() as f64) as usize];
+                let button = GameAction::ALL.into_iter().find(|&a| {
+                    a != GameAction::Undo && command(a, pick_tile(pick)).is_some_and(|c| c == pick)
+                });
+                match button {
+                    Some(a) => {
+                        game.select(pick_tile(pick));
+                        assert!(game.act(a).is_some(), "{a:?} for {pick:?}");
+                    }
+                    None => {
+                        game.session.apply(pick).unwrap();
+                        game.refresh();
+                    }
+                }
+            }
+        }
+    }
+
+    fn pick_tile(cmd: Command) -> Option<TileId> {
+        match cmd {
+            Command::BuildField { at }
+            | Command::BuildTown { at }
+            | Command::RecruitPawn { at }
+            | Command::Upgrade { at } => Some(at),
+            Command::MoveUnit { from, .. } => Some(from),
+            Command::EndTurn => None,
+        }
+    }
+}

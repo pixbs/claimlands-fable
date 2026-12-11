@@ -13,11 +13,14 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 | `Hud::ui(ctx, &HudInfo) -> Vec<HudAction>` | The `≡` toggle, the painting rail, and behind the toggle the readout and the controls (hex-planet.html 122–173, 2975–3053) | ported |
 | `HudInfo`, `Readout` (+ `FieldCount`, `WoodCount`, `TownCount`), `TileLine` | What the app fills each frame: `updateStats`' counts, the tile under the pointer, size, seed, settings | ported |
 | `Settings`, `ClickMode`, `PIXEL_SCALES` | The panel's toggles and click mode with the prototype's defaults; `Settings::apply` takes the setting actions | ported |
-| `HudAction` | Size, pixel size, air, clouds, edges, drift, click mode, new continents, clear territory, clear cover | ported |
+| `HudAction` | Size, pixel size, air, clouds, edges, drift, click mode, new continents, clear territory, clear cover; `StartMatch` and `Game(GameAction)` for the game HUD | ported |
 | `tile_line`, `tiles_label`, `cover_label`, `slider_value`, `slider_x` | The strings and slider mapping, pure and tested | ported |
 | `covers(ctx, pos)` | Whether a point is on a HUD panel or button as last laid out, so the app can route a press before egui's next pass | ported |
 | `icons` | The prototype's 12 × 12 pixel icons as rectangles | ported |
-| Game HUD (treasury, turn, build/recruit buttons, end turn, undo), menus, victory | game screens | issues M3, M6 |
+| `MatchInfo`, `GameView`, `ActionSlot`, `TreasuryLine`, `SelectedTile`, `UnitLine` | The game HUD's input: nothing, the play button (`Ready`), or the match (`Playing`): faction and turn, who plays, the winner, the selected territory's gold and wheat, the selected tile, and one slot per `GameAction` with its enabled state and price as the app derived them from the rules | new |
+| `GameAction` | Field, town, recruit, upgrade, undo, end turn, in the bar's order | new |
+| `button_text`, `headline`, `status`, `treasury_text`, `tile_text`, `bar_rows`, `button_width`, `MIN_TOUCH`, `ACTION_H` | The game HUD's strings and layout, pure and tested | new |
+| Menus, victory | game screens | issues #40, #37 |
 
 ## Invariants
 - Pure presentation: no game logic, no rendering resources; the app supplies data and applies actions.
@@ -25,15 +28,26 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
   The one piece of state the HUD keeps is whether the debug panels are open, and they start closed.
 - A segment reports a pick only when it differs from the current value, so a click on the pressed
   button does no work.
-- The painting rail is always on screen and the `Click` segment shows the same `ClickMode`: both
-  read `HudInfo::settings`, so they never disagree.
+- The painting rail is on screen whenever no match runs, and the `Click` segment shows the same
+  `ClickMode`: both read `HudInfo::settings`, so they never disagree. In a match the rail is hidden
+  and the debug panel's size, click mode and resets are off.
+- The game HUD knows no rule: which buttons are on and what they cost come in `GameView`, derived
+  by the app from `cl_rules::legal_commands` and `cl_rules::price`. A button that is off takes no
+  click; one that is on reports `HudAction::Game`.
+- Every game control is at least `MIN_TOUCH` (40) points on each side, inside
+  `Context::content_rect` (the safe area), and clear of the debug toggle and of the open debug
+  panels; on a screen too short for both, the game panel that would overlap is left out until the
+  debug panel closes.
 
 ## Testing
 The strings (stats rows, tile line, slider label), the slider mapping, the defaults and
 `Settings::apply` are unit tested, and the HUD is driven headless through `egui::Context` with
 synthetic pointer events: the panels start hidden, the toggle opens and closes them, the rail emits
 its modes, an open panel draws without acting on its own, and `covers` reports the panels and
-buttons and nothing else. Visual review happens on the web
+buttons and nothing else. The game HUD's strings, row layout and placement are unit tested; driven
+headless, the play button and every enabled game button emit their action, disabled ones nothing,
+the rail and world tools are off in a match, and on desktop, phone and sideways-phone screens the
+game panels stay on screen and off the debug panels. Visual review happens on the web
 preview.
 
 ## Non-goals

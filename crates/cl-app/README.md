@@ -13,6 +13,7 @@ no desktop binary. Local runs use the web build.
 | `Planet` | The ported builders assembled once and drawn every frame, the cloud decks and the territory outline included; `Planet::update` re-uploads only what a change rebuilt | ported |
 | `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover, the capital castles and the territory outline. `World::update` runs only the planned builders and reports which parts it replaced | ported |
 | `Dirty`, `Build` | Tiles whose level, cover or owner changed, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
+| `game::Game`, `game::command`, `game::derive`, `game::opening` | One match: the `cl_session::Session`, the selected tile and the game HUD's `GameView`, whose buttons are on exactly when their command is in `cl_rules::legal_commands` (undo: `Session::can_undo`) and whose prices are `cl_rules::price`. `command` maps a `GameAction` to that same command; `Game::act` refuses a button that is off; `Game::advance` lets the computer play one turn. The HUD's play button starts the first campaign level until the menu (#40) offers a choice | new |
 | `edits` | The debug panel's edits as snapshot changes (`tap` per `ClickMode`, `clear_territory`, `clear_cover`); the app applies them through `Dirty::between` and `Planet::update` | ported |
 | `Shared`, `Layers` | The strips and the sky every world shares, built once; the `Air` / `Clouds` / `Edges` switches | ported |
 | World cache and prewarm | `rebuild(n)`, `warmWorlds`, `regenTerrain`: every size kept once built, the rest built one a frame in the background | ported |
@@ -43,6 +44,11 @@ no desktop binary. Local runs use the web build.
   position against the HUD's last layout (`cl_ui::covers`), not taken from egui-winit, whose answer
   uses egui's pointer from the last pass: a touch on a button has no hover before it and would
   otherwise also tap the tile under the button.
+- In a match a tap selects a tile and never paints it, the hover ring rests on the selected tile
+  when the pointer is elsewhere, and the debug panel's world tools are off (and ignored if they
+  arrive): the planet of the match's size is the match's world, brought up to date after every
+  command, undo and computer turn through `Dirty::between`. The computer plays one whole turn a
+  frame.
 - The background prewarm builds one size a frame only while no pointer is held, as the
   prototype's `requestIdleCallback` does; a build at the largest sizes takes a few hundred
   milliseconds.

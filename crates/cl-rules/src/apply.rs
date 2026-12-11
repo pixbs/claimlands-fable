@@ -132,6 +132,17 @@ impl Request {
         Request::Town,
     ];
 
+    /// The request a purchase command makes, and its tile; `None` for moves and `EndTurn`.
+    pub(crate) fn of(command: Command) -> Option<(Request, TileId)> {
+        match command {
+            Command::Upgrade { at } => Some((Request::Upgrade, at)),
+            Command::RecruitPawn { at } => Some((Request::Pawn, at)),
+            Command::BuildField { at } => Some((Request::Field, at)),
+            Command::BuildTown { at } => Some((Request::Town, at)),
+            Command::MoveUnit { .. } | Command::EndTurn => None,
+        }
+    }
+
     /// The command that makes this request on `at`.
     pub(crate) fn command(self, at: TileId) -> Command {
         match self {
@@ -161,7 +172,8 @@ pub(crate) struct Purchase {
     goods: Goods,
     /// Capital of the paying territory.
     pub(crate) capital: TileId,
-    cost: i64,
+    /// Gold taken from the capital's treasury.
+    pub(crate) cost: i64,
 }
 
 /// Checks a purchase on `at` for the current faction without touching the state; `apply`

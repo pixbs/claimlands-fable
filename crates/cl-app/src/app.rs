@@ -9,7 +9,7 @@ use cl_model::TileId;
 use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
 use cl_noise::Mulberry32;
 use cl_render::{Gpu, Renderer, SceneUniform};
-use cl_ui::{Hud, HudAction, HudInfo, Settings};
+use cl_ui::{Hud, HudAction, HudInfo, MatchInfo, Settings};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
@@ -18,6 +18,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 use crate::camera::{Camera, TAP_SLOP, Trackball, ndc, spread};
 use crate::clocks::Clocks;
 use crate::dirty::Dirty;
+use crate::game::Game;
 use crate::planet::{Layers, Planet, Shared};
 use crate::space::Backdrop;
 use crate::time::now_ms;
@@ -117,6 +118,11 @@ pub struct App {
     /// The tile under the mouse, and the last tile tapped.
     hovered: Option<TileId>,
     picked: Option<TileId>,
+    /// The match being played, once the HUD's play button started one. While it runs, a tap
+    /// selects a tile instead of painting it and the planet on show is the match's world.
+    game: Option<Game>,
+    /// The level the play button starts, and its title, until the menu offers a choice.
+    opening: (String, cl_level::Level),
 }
 
 /// A tap waiting for the next frame.
@@ -213,6 +219,8 @@ impl App {
             cursor_in: false,
             hovered: None,
             picked: None,
+            game: None,
+            opening: crate::game::opening(),
         }
     }
 
@@ -229,6 +237,10 @@ impl App {
             target: gpu.target_extent(),
             build: crate::BUILD,
             settings: self.settings,
+            game: match &self.game {
+                Some(game) => MatchInfo::Playing(Box::new(game.view().clone())),
+                None => MatchInfo::Ready(self.opening.0.clone()),
+            },
         }
     }
 
@@ -400,7 +412,10 @@ impl App {
         let mode = self.settings.mode;
         for Tap { at, .. } in self.take_taps(after_hud) {
             let tile = self.pick(gpu, at);
-            if let Some(t) = tile {
+            if let Some(game) = &mut self.game {
+                // In a match a tap selects: the HUD's buttons act on the selected tile.
+                game.select(tile);
+            } else if let Some(t) = tile {
                 self.edit(gpu, |s| crate::edits::tap(s, t, mode));
             }
             // The tile line shows the tapped tile until the mouse moves again, as `endPointer`'s
@@ -446,6 +461,54 @@ impl App {
         }
     }
 
+    /// Starts a match on the opening level and puts its world on show, replacing the cached
+    /// world of its size as "New continents" does.
+    fn start_match(&mut self, gpu: &Gpu) {
+        if self.game.is_some() {
+            return;
+        }
+        let game = match Game::start(self.opening.1.clone()) {
+            Ok(game) => game,
+            Err(e) => {
+                log::error!("the opening level does not start: {e}");
+                return;
+            }
+        };
+        let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref()) else {
+            return;
+        };
+        let session = game.session();
+        let snapshot = session.snapshot();
+        let n = snapshot.frequency;
+        let planet = Planet::new(
+            renderer,
+            &gpu.device,
+            &gpu.queue,
+            Rc::clone(shared),
+            World::build(session.board().clone(), snapshot),
+        );
+        self.planets.insert(n, planet);
+        self.show(gpu, n);
+        self.game = Some(game);
+    }
+
+    /// Brings the match's planet up to the session after a command, an undo or a computer turn,
+    /// rebuilding only the tiles [`Dirty::between`] finds changed.
+    fn sync_game(&mut self, gpu: &Gpu) {
+        let Some(game) = &self.game else { return };
+        let snapshot = game.session().snapshot();
+        let (Some(renderer), Some(planet)) = (
+            self.renderer.as_mut(),
+            self.planets.get_mut(&snapshot.frequency),
+        ) else {
+            return;
+        };
+        let dirty = Dirty::between(&planet.world().snapshot, &snapshot);
+        if !dirty.is_clean() {
+            planet.update(renderer, &gpu.device, &gpu.queue, snapshot, &dirty);
+        }
+    }
+
     /// Picks the hovered tile again after the mouse moved. Over a panel, or outside the window,
     /// nothing is hovered — the prototype's `pointerleave` — and the readout falls back to the
     /// picked tile.
@@ -484,6 +547,19 @@ impl App {
                 continue;
             }
             match action {
+                HudAction::StartMatch => self.start_match(gpu),
+                HudAction::Game(a) => {
+                    if self.game.as_mut().and_then(|g| g.act(a)).is_some() {
+                        self.sync_game(gpu);
+                    }
+                }
+                // The world tools are the sandbox's; the HUD turns them off during a match, and a
+                // stray one must not swap the match's world for another.
+                HudAction::SetFrequency(_)
+                | HudAction::NewContinents
+                | HudAction::ClearTerritory
+                | HudAction::ClearCover
+                    if self.game.is_some() => {}
                 HudAction::SetFrequency(n) => self.show(gpu, n),
                 HudAction::NewContinents => self.reroll(gpu),
                 HudAction::ClearTerritory => self.edit(gpu, crate::edits::clear_territory),
@@ -509,6 +585,10 @@ impl App {
         self.ensure_egui(&window, gpu);
         self.ensure_scene(gpu);
         self.apply_taps(gpu, false);
+        // The computer plays one whole turn a frame, so a round of opponents never holds a frame.
+        if self.game.as_mut().and_then(Game::advance).is_some() {
+            self.sync_game(gpu);
+        }
         let over_ui = self.over_hud(self.cursor);
         self.update_hover(gpu, over_ui);
         let info = self.hud_info(gpu);
@@ -536,8 +616,10 @@ impl App {
         if let (Some(planet), Some(renderer)) =
             (self.planets.get_mut(&self.active), self.renderer.as_mut())
         {
-            // The ring follows the mouse only, never the picked tile, as the prototype's does.
-            planet.set_hover(renderer, &gpu.device, self.hovered);
+            // The ring follows the mouse only, never the picked tile, as the prototype's does. In a
+            // match it rests on the selected tile, which the HUD's buttons act on.
+            let selected = self.game.as_ref().and_then(Game::selected);
+            planet.set_hover(renderer, &gpu.device, self.hovered.or(selected));
             planet.set_surf_frame(&gpu.queue, self.surf_frame);
             planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());

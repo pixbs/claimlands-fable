@@ -47,6 +47,7 @@ constant of the prototype) and in the crate that ports them; tests compare the t
 | Tap | under 6 px of movement picks the tile under the pointer (cliffs resolve to the tile above) |
 | Idle drift (optional) | 0.0009 rad per frame |
 | Reduced motion | drift, flicker and surf stop; see-through still follows zoom |
+| Game HUD | every control at least 40 × 40 px (`cl_ui::MIN_TOUCH`); buttons 44 px high; the status panel centred at the top, the action bar centred at the bottom, both inside the safe area (`egui::Context::content_rect`) and clear of the open debug panels, which they give way to on screens too short for both |
 
 The stepped clocks (surf, flicker) fire on the first frame *strictly more* than their period after
 the previous step, and the next period counts from that frame — the prototype's

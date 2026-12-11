@@ -6,6 +6,7 @@ pub mod camera;
 pub mod clocks;
 pub mod dirty;
 pub mod edits;
+pub mod game;
 pub mod glow;
 pub mod planet;
 pub mod platform;
