@@ -14,10 +14,10 @@ mod zones;
 
 pub use capitals::{
     BANNER_TONES, BANNER_UNOWNED, CASTLE_EPS, CASTLE_OPENING, CASTLE_POLE, CASTLE_RECESS,
-    CASTLE_STONE, CapitalRefresh, Capitals, Castle, DOOR_WP, GATE_HEADROOM, MERLON_PITCH,
-    MERLON_WP, PENNANT, POLE_WP, Part, STAR_CLEARANCE_WP, STAR_RADIUS_WP, TILE_FIT_TRIES, Tone,
-    WINDOW_DROP, WINDOW_SILL_MIN, banner_tone, build_capitals, capital_plan, capital_refresh,
-    capital_seed, castle_parts,
+    CASTLE_STONE, CASTLE_TOP_MAX_WP, CapitalRefresh, Capitals, Castle, DOOR_WP, GATE_HEADROOM,
+    MERLON_PITCH, MERLON_WP, PENNANT, POLE_WP, Part, STAR_CLEARANCE_WP, STAR_RADIUS_WP,
+    TILE_FIT_TRIES, Tone, WINDOW_DROP, WINDOW_SILL_MIN, banner_tone, build_capitals, capital_plan,
+    capital_refresh, capital_seed, castle_parts,
 };
 pub use castle::{
     Block, Building, CASTLE_ATTEMPTS, CASTLE_INSET, CASTLE_R, Family, Flag, GATE_GAP, Gate,

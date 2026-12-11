@@ -68,6 +68,11 @@ pub const STAR_CLEARANCE_WP: f64 = 2.0;
 /// the bottom of its circle.
 pub const STAR_RADIUS_WP: f64 = 3.0;
 
+/// Highest point any castle reaches, the pole top, in world pixels above its facet: the tallest
+/// keep is 8 WP in every family, the pole stands 1 WP above it and is at most 5 WP long. A star or
+/// unit that cannot see the plan (#34) may anchor to this bound.
+pub const CASTLE_TOP_MAX_WP: f64 = 14.0;
+
 /// Seed strings a capital tile tries, in order, for a plan that fits its own outline.
 pub const TILE_FIT_TRIES: u32 = 64;
 
@@ -949,6 +954,29 @@ mod tests {
             // On the tile's axis.
             assert!(len(sub(star, mul(c.up, dot(star, c.up)))) < 1e-9);
         }
+    }
+
+    #[test]
+    fn no_castle_rises_above_the_published_bound() {
+        let mut highest = 0.0f64;
+        for sel in [
+            Selection::Only(Family::A),
+            Selection::Only(Family::B),
+            Selection::Only(Family::C),
+            Selection::Mixed,
+        ] {
+            for seed in 0..2000 {
+                let plan = generate(&seed.to_string(), sel).unwrap();
+                highest = highest.max(plan.flag.top());
+                for p in castle_parts(&plan) {
+                    if let Part::Box { at, size, .. } = p {
+                        assert!(at[1] + size[1] / 2.0 <= plan.flag.top(), "{seed}: {at:?}");
+                    }
+                }
+            }
+        }
+        // The bound is reached, so it is tight as well as safe.
+        assert_eq!(highest, CASTLE_TOP_MAX_WP);
     }
 
     #[test]

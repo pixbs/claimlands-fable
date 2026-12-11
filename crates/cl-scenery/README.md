@@ -20,7 +20,7 @@ territory outline and the space pass, plus the capital castle of the approved su
 | `poly`: `clip_half`, `clip_to_hull`, `trim_convex`, `dedupe`, `mitre_offset`, `parcel_split`, `poly_area`, `poly_thickness`, `hull_at` | the 2D convex polygon kit | ported |
 | `build_houses(&sphere, &frames, &snapshot, px, seed)` -> `Option<Houses>` (every house and wing in one mesh, plus zone, tile, house and wing counts) | `buildHouses` | ported |
 | `build_capitals(&sphere, &frames, &snapshot, px)` -> `Option<Capitals>` (one mesh, and per castle its tile, plan, seed variant, banner vertex range, base, up and star anchor); `Capitals::retint(&snapshot)`, `Capitals::star_anchors(&snapshot)`, `capital_refresh(&before, &after)` -> `CapitalRefresh` | `capital.js` (design pack) | ported |
-| `generate(seed, Selection)` -> `Option<Plan>`, `validate`, `inside`, `overlap`, `castle_hash`; `castle_parts(&plan)` -> `Vec<Part>`; `capital_plan`, `capital_seed`, `banner_tone` | `capital-layout.js`, the part list of `capital.js` | ported |
+| `generate(seed, Selection)` -> `Option<Plan>`, `validate`, `inside`, `overlap`, `castle_hash`; `castle_parts(&plan)` -> `Vec<Part>`; `capital_plan`, `capital_seed`, `banner_tone`, `CASTLE_TOP_MAX_WP` (14 WP, the highest pole top) | `capital-layout.js`, the part list of `capital.js` | ported |
 | `build_border`, `hover_ring` | `rebuildBorder`, `setRing` | issue M1 |
 | `build_space(w, h)` -> `Space` (vignette, star quads, `Star` list), `step_stars(&mut colors, &list, t)` | `buildSpace`, `stepStars` | ported |
 | `pick(ray, …)` | raycast to tile via `faceTile` / `wallTile` | issue M1 |
