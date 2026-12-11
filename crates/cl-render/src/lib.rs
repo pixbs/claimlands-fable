@@ -63,7 +63,10 @@ pub struct Gpu {
     pub device: wgpu::Device,
     /// Its queue.
     pub queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    /// The swapchain, absent between [`Gpu::release_surface`] and [`Gpu::attach_surface`].
+    surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     scale_factor: f64,
     pixel_scale: u32,
@@ -232,7 +235,9 @@ impl Gpu {
         Ok(Gpu {
             device,
             queue,
-            surface,
+            instance,
+            adapter,
+            surface: Some(surface),
             config,
             scale_factor,
             pixel_scale: pixel_scale.max(1),
@@ -255,8 +260,68 @@ impl Gpu {
         self.config.width = width;
         self.config.height = height;
         self.scale_factor = scale_factor;
-        self.surface.configure(&self.device, &self.config);
+        if let Some(surface) = &self.surface {
+            surface.configure(&self.device, &self.config);
+        }
         self.rebuild_target();
+    }
+
+    /// Drops the swapchain while keeping the device and everything uploaded to it. Android
+    /// destroys the native window when the app is backgrounded, and a surface must not outlive
+    /// it; [`Gpu::frame`] returns `None` until [`Gpu::attach_surface`].
+    pub fn release_surface(&mut self) {
+        self.surface = None;
+    }
+
+    /// Whether a swapchain is attached.
+    pub fn has_surface(&self) -> bool {
+        self.surface.is_some()
+    }
+
+    /// Makes a new swapchain on `target` — the window handed back after a release — at
+    /// `width` × `height` physical pixels and `scale_factor`, keeping the device, the format and
+    /// every pipeline. Fails if the adapter cannot present to it in the format the pipelines were
+    /// built for; the previous surface, if any, is dropped either way.
+    pub fn attach_surface(
+        &mut self,
+        target: impl Into<SurfaceTarget<'static>>,
+        width: u32,
+        height: u32,
+        scale_factor: f64,
+    ) -> Result<(), RenderError> {
+        self.surface = None;
+        let surface = self
+            .instance
+            .create_surface(target)
+            .map_err(|e| RenderError::Surface(e.to_string()))?;
+        if !self.adapter.is_surface_supported(&surface) {
+            return Err(RenderError::Surface(
+                "the adapter cannot present to the new surface".into(),
+            ));
+        }
+        // The egui renderer and the blit's sRGB conversion were both chosen for the first
+        // surface's format, so a surface that cannot keep it is refused rather than reformatted.
+        let caps = surface.get_capabilities(&self.adapter);
+        if !caps.formats.contains(&self.config.format) {
+            return Err(RenderError::Surface(format!(
+                "the new surface does not offer {:?}",
+                self.config.format
+            )));
+        }
+        if !caps.present_modes.contains(&self.config.present_mode) {
+            // Fifo is the one mode every surface must support.
+            self.config.present_mode = wgpu::PresentMode::Fifo;
+        }
+        // A window that reports no size yet keeps the last one, as `resize` does.
+        if width > 0 && height > 0 {
+            self.config.width = width;
+            self.config.height = height;
+            self.scale_factor = scale_factor;
+        }
+        surface.configure(&self.device, &self.config);
+        self.surface = Some(surface);
+        self.rebuild_target();
+        Ok(())
     }
 
     /// Changes how many screen pixels one render texel covers.
@@ -309,15 +374,16 @@ impl Gpu {
         );
     }
 
-    /// Acquires the next swapchain image. `None` means the frame is skipped (timeout, occluded,
-    /// or the surface had to be reconfigured and will be ready next time).
+    /// Acquires the next swapchain image. `None` means the frame is skipped (no surface attached,
+    /// timeout, occluded, or the surface had to be reconfigured and will be ready next time).
     pub fn frame(&self) -> Option<Frame<'_>> {
         use wgpu::CurrentSurfaceTexture as Cur;
-        let surface_texture = match self.surface.get_current_texture() {
+        let surface = self.surface.as_ref()?;
+        let surface_texture = match surface.get_current_texture() {
             Cur::Success(t) | Cur::Suboptimal(t) => t,
             Cur::Outdated | Cur::Lost => {
-                self.surface.configure(&self.device, &self.config);
-                match self.surface.get_current_texture() {
+                surface.configure(&self.device, &self.config);
+                match surface.get_current_texture() {
                     Cur::Success(t) | Cur::Suboptimal(t) => t,
                     other => {
                         log::warn!("surface unavailable after reconfigure: {other:?}");
