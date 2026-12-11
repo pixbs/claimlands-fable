@@ -14,6 +14,7 @@ at a chosen speed, and written to or read from text for the clipboard.
 | `Session::start(level)` | New match from a `Level`; capitals from the level get the starting treasury |
 | `Session::apply(cmd)` | Applies for the current faction, logs on success, snapshots the turn on `EndTurn` |
 | `Session::undo()` | Removes the last command of the current turn by replaying from the turn start |
+| `Session::can_undo()` | Whether the current turn has a command to undo, so a HUD can enable its button |
 | `Session::play_ai()` | Lets an AI faction take its whole turn and returns the events; `None` on a human's turn or once the match is over |
 | `MAX_AI_COMMANDS_PER_TURN` | Commands an AI turn may issue before the session ends the turn for it |
 | `Session::snapshot()` | `WorldSnapshot` for the view |

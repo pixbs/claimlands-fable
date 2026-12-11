@@ -11,8 +11,10 @@ no desktop binary. Local runs use the web build.
 |---|---|---|
 | `App` (`winit::application::ApplicationHandler`) | Window, GPU init (async on the web), resize, redraw, input, egui events | ported |
 | `Planet` | The ported builders assembled once and drawn every frame, the cloud decks and the territory outline included; `Planet::update` re-uploads only what a change rebuilt | ported |
-| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover, the capital castles and the territory outline. `World::update` runs only the planned builders and reports which parts it replaced | ported |
-| `Dirty`, `Build` | Tiles whose level, cover or owner changed, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
+| Units and availability stars: `World::units`, `World::stars` (`cl_scenery::StarPlaces`), `Planet::set_stars`, `StarPose`, `Camera::orientation`, `Trackball::rotation_to_planet` | The unit figures in the decided look (`UnitLook::default()`: pawn A, the four faction tints), and one star over each unit that can act and each capital that can build (R-UI-01, R-UI-02), turned for the camera every frame | ported |
+| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover, the capital castles, the territory outline, the units and the star placement. `World::update` runs only the planned builders and reports which parts it replaced | ported |
+| `Dirty`, `Build` | Tiles whose level, cover or owner changed, and whether the units or the availability flags did, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
+| `game::Game`, `game::command`, `game::derive` | One match: the `cl_session::Session`, the selected tile and the game HUD's `GameView`, whose buttons are on exactly when their command is in `cl_rules::legal_commands` (undo: `Session::can_undo`) and whose prices are `cl_rules::price`. `command` maps a `GameAction` to that same command; `Game::act` refuses a button that is off; `Game::advance` lets the computer play one turn. `App::start_level` hands each started session to `Game::new` | new |
 | `edits` | The debug panel's edits as snapshot changes (`tap` per `ClickMode`, `clear_territory`, `clear_cover`); the app applies them through `Dirty::between` and `Planet::update` | ported |
 | `Shared`, `Layers` | The strips and the sky every world shares, built once; the `Air` / `Clouds` / `Edges` switches | ported |
 | World cache and prewarm | `rebuild(n)`, `warmWorlds`, `regenTerrain`: every size kept once built, the rest built one a frame in the background | ported |
@@ -22,7 +24,7 @@ no desktop binary. Local runs use the web build.
 | `android_main` | `GameActivity` entry via `android-activity` | compiled by `mobile.yml` |
 | `claimlands_main` | iOS entry called from the Xcode project's `main.m` | compiled by `mobile.yml` |
 | Tap picking and the hover ring | prototype section 6 through `cl_scenery::pick`; `setRing` as `Planet::set_hover`, a teal line strip around the hovered tile | ported |
-| `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion | ported |
+| `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion; and the availability stars' `StarClock` (`Tick::spin`) | ported |
 | `Pacer`, `Transition`, `Frame` | the pause while backgrounded or hidden: suspend, resume and occlusion; the clocks advance only on drawn frames, and `Frame::shown_ms` is the frame time with the pauses taken out, for the camera follow | done |
 | Reduced motion per platform (`platform::ReducedMotion`) | `prefers-reduced-motion` on the web, *Remove animations* on Android, *Reduce Motion* on iOS | done |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
@@ -35,6 +37,8 @@ no desktop binary. Local runs use the web build.
 | `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
 | Clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
 | `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
+| Menu wiring | `cl_ui::Menu` drawn every frame, the HUD and the replay window only on `Screen::Game`; `App::start_level`, the one way a match starts, parses and starts a `LevelChoice` through `cl-level`/`cl-session` (`start.rs`), and the session's world replaces the cached world of its size; a replay on screen is closed first. While a menu is open the replay viewer counts as closed | done |
+| Paste shortcut | On the web Ctrl/Cmd+V reads the system clipboard through `platform::read_clipboard` and reaches egui as a paste (`clipboard.rs`); the menu's PASTE uses the same read | done |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -44,6 +48,10 @@ no desktop binary. Local runs use the web build.
   `performance.now()` on the web, where `std::time::Instant` panics.
 - Dragging spins the planet, never the camera, which stays on `+z` looking at the origin. That is
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
+- The app holds at most one `Session`. Starting a level replaces it, and the level's world
+  replaces the cached world of its size and goes on screen. Menu actions, like HUD actions, are
+  applied after the frame is submitted. While a menu is open the planet behind it still spins and
+  zooms, but a tap on it edits nothing.
 - Edits, taps and HUD actions are applied inside a redraw, where the GPU is at hand, so a frame
   never shows a world half rebuilt. The slider's size change therefore lands at most once a frame,
   as the prototype's `requestAnimationFrame` throttle has it. A tap that follows a click on the HUD
@@ -52,6 +60,17 @@ no desktop binary. Local runs use the web build.
   position against the HUD's last layout (`cl_ui::covers`), not taken from egui-winit, whose answer
   uses egui's pointer from the last pass: a touch on a button has no hover before it and would
   otherwise also tap the tile under the button.
+- In a match a tap selects a tile and never paints it, the hover ring rests on the selected tile
+  when the pointer is elsewhere, and the debug panel's world tools are off (and ignored if they
+  arrive): the planet of the match's size is the match's world, brought up to date after every
+  command, undo and computer turn through `Dirty::between`. The computer plays one whole turn a
+  frame. While a menu is open, or the replay viewer (or its world still on screen), the match
+  stands still: the computer does not play, a tap selects nothing, the ring leaves the selected
+  tile and the game HUD is hidden; CONTINUE, or closing the viewer, puts the match back.
+- A finished match keeps its victory screen up whenever it is on screen: the screen opens on the
+  frame after the deciding command, the human's or the computer's, and comes back when the replay
+  its `REPLAY` opened is closed or the match is continued from the menu. `NEW MATCH` leaves the
+  match for the main menu, without CONTINUE.
 - The background prewarm builds one size a frame only while no pointer is held, as the
   prototype's `requestIdleCallback` does; a build at the largest sizes takes a few hundred
   milliseconds.
@@ -72,7 +91,8 @@ no desktop binary. Local runs use the web build.
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
   `now_ms`, once per frame, so their output is a function of the frame times alone. Stepped clocks
   fire on the first frame strictly past their period and count the next period from that frame,
-  as the prototype's do. Reduced motion holds drift, flicker and surf still.
+  as the prototype's do. Reduced motion holds drift, flicker, surf and the
+  availability stars' turn still; the stars keep the angle they had.
 - The reduce-motion switch is the system's: `prefers-reduced-motion: reduce` on the web, read every
   frame from a `MediaQueryList` the browser keeps current; on Android an animator duration scale of
   0 (*Remove animations*), read through JNI; on iOS `UIAccessibilityIsReduceMotionEnabled()`. Android
@@ -111,8 +131,28 @@ no desktop binary. Local runs use the web build.
   snapshot before and after: a capital appearing, vanishing or changing level rebuilds them, an
   owner change only recolours the banners in place.
 
-  Unit, turn, treasury and victory events dirty nothing here. The atmosphere and the cloud decks
-  sit at fixed heights and are never rebuilt.
+  Units and the availability stars, which the prototype does not have either, run last:
+
+  | Change | Rebuilt |
+  |---|---|
+  | level, cover or owner; `UnitCreated`, `UnitUpgraded`, `UnitMoved`, `UnitDied` | `build_units`, then `StarPlaces::place` |
+  | `TurnStarted`, `TreasuryChanged` (who can act, which capital can afford something) | `StarPlaces::place` |
+
+  The stars are placed after the castles, whose pole tops the capital stars clear, and again
+  whenever the castles are rebuilt. Like the castles, they also follow the snapshot itself: a
+  treasury change can flip `can_build` or `can_act` on tiles no event names, so any tile whose
+  unit, cover or availability flag differs places them again whatever the plan says. `Dirty::between` tells a unit that came, went, moved, changed
+  rank or changed hands (units and stars) from a change of `can_act` or `can_build` alone (stars).
+  Hungry towns and victory dirty nothing here. The atmosphere and the cloud decks sit at fixed
+  heights and are never rebuilt.
+- The units and the stars are drawn like the castles: flat vertex colour through the
+  back-face-culled Lambert material, in the same pass, depth test and model matrix, right after the
+  cover, so the planet's limb, the clouds and the see-through hole cover them exactly as they cover
+  a castle. The star mesh is posed every frame for the camera's orientation in the planet's frame
+  (`Trackball::rotation_to_planet` of `Camera::orientation`) and the star clock: posed into one
+  CPU mesh that keeps its allocations and rewritten into the uploaded buffer in place
+  (`Renderer::rewrite_mesh`), and skipped when neither the mount nor the clock moved. Only a new
+  placement uploads a new buffer.
 - The camera follow (`follow.rs`) is a pure function of the events, the board and the orientation
   it starts from, planned in `f64` with `cl_noise::js` and `libm`. It turns the planet like a drag
   does and owns the orientation only while it plays: the human's own moves never feed it, a press
@@ -129,6 +169,10 @@ no desktop binary. Local runs use the web build.
   two distances, which keeps it the same multiple of the atmosphere at every zoom.
 
 ## Testing
+`start.rs` is unit tested: every campaign level starts a session on its own world, an index past
+the campaign is refused, a valid pasted string starts, and an invalid one yields the `LevelError`
+message without the session's prefix. The paste shortcut is unit tested for Ctrl, Cmd, the Paste
+key, a non-Latin layout and the combinations that must not paste.
 The replay glue (`viewer.rs`) is unit tested without a GPU: loading and its errors, every control,
 autoplay on frame times, that each move is handed to the scene once, and the clipboard round trip
 through the paste slot. The sample match is tested to replay and to build for both sides.
@@ -145,11 +189,16 @@ back moves the sky by at most the cap and steps once, and reduced motion switche
 mid-game; the platform reads of the switch are reviewed on device. The camera and trackball are
 unit tested: the zoom range and its wheel and pinch ratios, the basis `spinBy` reads out of the camera, that the planet stays inside the depth
 range across the whole zoom range, and that a flick decays to a stop without the orientation
-drifting off unit length. `Dirty` is unit tested per `Event` variant and per batch. `World` is
+drifting off unit length, and that a rotation brought into the planet's frame turns back with the
+planet. The star clock is tested to turn with frame time, wrap each period, ignore a clock that
+stood still, and hold under reduced motion. `Dirty` is unit tested per `Event` variant and per
+batch, and `Dirty::between` on unit and availability changes. `World` is
 tested against `World::build` of the same snapshot: each cover kind, sinking and raising a tile,
 rule events from a `cl-session` match, an undo through `Dirty::between`, a claim retinting only its
 own tile and a terrain rebuild keeping every claim's tint, a capital built, captured (banner only)
-and razed, a village whose neighbours are sunk and
+and razed, units and stars of four factions (every unit drawn, the stars exactly on the tiles that
+`can_act` or `can_build`), a move, an upgrade, a recruit and a turn handed on, 600 steps of a
+seeded random match through the rules with only events to go on, a village whose neighbours are sunk and
 raised around it, and a property test over random batches of level, cover and owner edits, half of
 them near one coast so that a village's bare earth, a moved coastline and a re-cut zone overlap. The debug edits are
 tested through `Dirty::between` and `World::update` against `World::build` (claim, cover, sinking

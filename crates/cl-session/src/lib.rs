@@ -222,6 +222,11 @@ impl Session {
         Some(undone)
     }
 
+    /// Whether [`Session::undo`] has a command of the current turn to take back (R-TURN-03).
+    pub fn can_undo(&self) -> bool {
+        !self.since_turn_start.is_empty()
+    }
+
     /// Lets the current AI faction play its whole turn and returns the events. Returns `None`,
     /// changing nothing, when no AI faction is up: a human's turn, or the match is over.
     ///
@@ -288,10 +293,24 @@ mod tests {
     fn undo_restores_the_previous_state() {
         let mut s = tiny();
         let before = s.state().clone();
+        assert!(!s.can_undo());
         s.apply(Command::BuildField { at: TileId(1) }).unwrap();
+        assert!(s.can_undo());
         assert_ne!(s.state(), &before);
         assert_eq!(s.undo(), Some(Command::BuildField { at: TileId(1) }));
         assert_eq!(s.state(), &before);
+        assert!(!s.can_undo());
+        assert_eq!(s.undo(), None);
+    }
+
+    #[test]
+    fn r_turn_03_nothing_to_undo_once_the_turn_has_ended() {
+        let mut s = tiny();
+        s.apply(Command::BuildField { at: TileId(1) }).unwrap();
+        s.apply(Command::EndTurn).unwrap();
+        assert!(!s.can_undo(), "EndTurn closes the turn");
+        s.play_ai().unwrap();
+        assert!(!s.can_undo(), "the AI's turn is not the human's to undo");
         assert_eq!(s.undo(), None);
     }
 
