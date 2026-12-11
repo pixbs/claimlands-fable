@@ -37,7 +37,7 @@ no desktop binary. Local runs use the web build.
   `now_ms`, once per frame, so their output is a function of the frame times alone. Stepped clocks
   fire on the first frame strictly past their period and count the next period from that frame,
   as the prototype's do. Reduced motion is read once at start-up (`prefers-reduced-motion` on the
-  web; Android and iOS always animate) and holds drift, flicker and surf still.
+  web; Android and iOS always animate until #45) and holds drift, flicker and surf still.
 - The cloud decks share one uploaded shell; their scale rides the model matrix, which the shader
   already takes to be a rotation and a uniform scale. They draw last, being the outermost shells,
   and the depth buffer is what separates them — the order only settles ties between decks.
@@ -54,7 +54,8 @@ no desktop binary. Local runs use the web build.
 ## Testing
 The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
 the strict gate, the first-frame step, the drift rate, whole-texel offsets, the stall cap, the wrap,
-and reduced motion. The camera and trackball are unit tested: the zoom range and its wheel and pinch ratios, the basis
+and reduced motion. The camera and trackball are unit tested: the zoom range and its wheel and
+pinch ratios, the basis
 `spinBy` reads out of the camera, that the planet stays inside the depth range across the whole zoom
 range, and that a flick decays to a stop without the orientation drifting off unit length. The rest
 is reviewed on the preview against `/reference/`. Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI; behaviour is

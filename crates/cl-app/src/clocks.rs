@@ -305,6 +305,68 @@ mod tests {
     }
 
     #[test]
+    fn a_held_sky_still_takes_the_time_so_it_resumes_without_a_jump() {
+        let mut d = Drift::new(0.0);
+        for i in 1..=600 {
+            assert_eq!(d.advance(f64::from(i) * 1000.0 / 60.0, false), 0.0);
+        }
+        assert_eq!(d.phase(), 0.0);
+        // Ten seconds held, then one frame moving: one frame's worth of turn, not ten seconds'.
+        d.advance(10_000.0 + 1000.0 / 60.0, true);
+        assert!(
+            (d.phase() - CLOUD_DRIFT / 60.0).abs() < 1e-12,
+            "{}",
+            d.phase()
+        );
+    }
+
+    #[test]
+    fn after_a_hidden_tab_everything_steps_at_once_and_the_sky_moves_a_tenth_of_a_second() {
+        // `requestAnimationFrame` stops while the tab is hidden, so the next frame comes minutes
+        // later: the stepped clocks fire on it, and the drift is capped.
+        let mut c = Clocks::new(0.0, false);
+        let mut now = 0.0;
+        for _ in 0..120 {
+            now += 1000.0 / 60.0;
+            c.advance(now);
+        }
+        let before = c.sky.phase();
+        let surf = c.surf.frame();
+        now += 5.0 * 60_000.0;
+        let t = c.advance(now);
+        assert_eq!(t.surf, Some((surf + 1) % FOAM_FRAMES));
+        assert_eq!(t.stars, Some(now));
+        assert!((c.sky.phase() - before - CLOUD_DRIFT * SKY_DT_MAX).abs() < 1e-12);
+        // And the next frame is an ordinary one again.
+        let t = c.advance(now + 1000.0 / 60.0);
+        assert_eq!((t.surf, t.stars), (None, None));
+    }
+
+    #[test]
+    fn hours_of_frames_keep_the_cadence_and_the_phase_in_range() {
+        // Four hours at 60 Hz: the absolute times grow large, but the gates compare differences
+        // and the phase wraps, so nothing drifts.
+        let mut c = Clocks::new(0.0, false);
+        let dt = 1000.0 / 60.0;
+        let (mut surf, mut stars) = (0u32, 0u32);
+        let frames = 4 * 3600 * 60;
+        for i in 1..=frames {
+            let t = c.advance(f64::from(i) * dt);
+            surf += u32::from(t.surf.is_some());
+            stars += u32::from(t.stars.is_some());
+            assert!((0.0..=1.0).contains(&t.sky));
+        }
+        assert_eq!(surf, frames / 9);
+        assert_eq!(stars, frames / 7);
+        let want = (CLOUD_DRIFT * 4.0 * 3600.0) % 1.0;
+        assert!(
+            (c.sky.phase() - want).abs() < 1e-9,
+            "{} vs {want}",
+            c.sky.phase()
+        );
+    }
+
+    #[test]
     fn reduced_motion_holds_drift_flicker_and_surf() {
         let mut c = Clocks::new(0.0, true);
         assert!(c.reduced());

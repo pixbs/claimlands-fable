@@ -313,10 +313,16 @@ impl Planet {
     /// [`crate::clocks::Drift`]). Every deck shares the offset, so the stack drifts as one, as the
     /// prototype's decks share one phase and one texture offset. The sky's `repeat` is one, so the
     /// offset is the whole of the transform.
+    ///
+    /// The offset moves a whole texel about one and a half times a second, so the redraw can call
+    /// this every frame: it writes the decks only when the offset changed.
     pub fn set_sky_offset(&mut self, queue: &wgpu::Queue, offset: f64) {
+        let uv = [1.0, 1.0, offset as f32, 0.0];
         for deck in &mut self.clouds.decks {
-            deck.uniform.uv_transform = [1.0, 1.0, offset as f32, 0.0];
-            deck.material.set(queue, &deck.uniform);
+            if deck.uniform.uv_transform != uv {
+                deck.uniform.uv_transform = uv;
+                deck.material.set(queue, &deck.uniform);
+            }
         }
     }
 

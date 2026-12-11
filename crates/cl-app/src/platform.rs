@@ -25,7 +25,7 @@ pub(crate) fn prefers_reduced_motion() -> bool {
 }
 
 /// Off outside the web: Android and iOS keep their reduce-motion switches behind platform APIs this
-/// shell does not call, so they animate (`docs/design/visuals.md`, "Reduced motion").
+/// shell does not call yet (#45), so they animate.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prefers_reduced_motion() -> bool {
     false

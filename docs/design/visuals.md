@@ -53,10 +53,9 @@ the previous step, and the next period counts from that frame — the prototype'
 ninth frame and a flicker step every seventh. The drift adds `0.0016 × min(0.1 s, dt)` turns a frame
 and shows `round(phase × 928) / 928` as the sky's texture offset (`cl_app::clocks`).
 
-Reduced motion (decided): read once at start-up. The web reads
-`prefers-reduced-motion: reduce`, as the prototype does. Android and iOS read no system setting
-yet and always animate; following their reduce-motion switches needs platform calls and belongs
-with the M6 polish.
+Reduced motion is read once at start-up. The web reads `prefers-reduced-motion: reduce`, as the
+prototype does. Android and iOS read no system setting yet and always animate; following their
+reduce-motion switches, and pausing while backgrounded, is issue #45.
 
 ## Fidelity checks
 
