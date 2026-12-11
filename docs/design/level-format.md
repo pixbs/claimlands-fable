@@ -15,7 +15,8 @@ field    = "name=" name | "n=" int | "seed=" int | "players=" int | "human=" fac
          | "ai=" ai | "land=" int | "forest=" int | "victory=" victory | "tiles=" tiles ;
 name     = 1*( ALPHA | DIGIT | "_" | "." | "-" ) ;
 factions = 1*( "R" | "Y" | "G" | "B" ) ;
-ai       = faction ":" [ "h" int ] [ "," "i" int ] ;
+ai       = faction ":" [ aiprop { "," aiprop } ] ;
+aiprop   = "h" int | "i" int ;
 victory  = "majority:" int "," int ;
 tiles    = entry { "," entry } ;
 entry    = ( int | int "-" int ) letters ;
@@ -25,6 +26,15 @@ letters  = [ "L" | "S" ] [ "E" | "F" | "O" | "T" | "C" ] [ "R" | "Y" | "G" | "B"
 Letters may appear in any order; each class at most once. Serialisation writes them in the order
 terrain, cover, owner, unit. Likewise `h` and `i` in `ai` may come in either order, each at most once.
 `int` is ASCII digits only: no sign, no spaces.
+
+Status: decided (#121). The grammar has no empty pieces, and the parser never skips one: an empty
+field (`;;`, or a `;` ending the line), an empty `tiles` entry or `ai` property (`,,`, or a `,`
+starting or ending the list) is an error naming its position, and an empty value is an error naming
+its key. Whitespace around the whole line, such as the newline of a file or stdin, is ignored; inside
+the line it is an error. There is no escaping, so a `Level` built in code whose `name` holds a `;`
+and a whole field after it (`a;ai=Y:h1`) fails `Level::validate` and serialises to the text of a
+different level; `parse(to_string()) == Ok(level)` still holds exactly when `validate` accepts the
+level.
 
 ## Fields
 
@@ -55,13 +65,15 @@ level shared today loads the same map in every future version. Ranges `a-b` are 
 
 ## Errors
 
-Unknown keys, duplicate keys (except `ai`), out-of-range values, malformed entries, ids beyond
-`10n² + 2`, factions not in play, a faction both human and AI, and a resulting world that fails
-`WorldSnapshot::validate` (for example a capital without an owner) are all errors. Each names the
-offending field (`LevelError::field`: a key, `version` for the leading tag, or the malformed field
-text) and, for tiles, the entry or the tile id. Nothing is silently ignored, and no input makes the
-parser panic (fuzzed by a proptest). `Level::validate` checks
-the same rules on a `Level` built in code, so every `Level` it accepts round-trips through the string.
+Empty fields, entries and `ai` properties, unknown keys, duplicate keys (except `ai`), out-of-range
+values, malformed entries, ids beyond `10n² + 2`, factions not in play, a faction both human and AI,
+and a resulting world that fails `WorldSnapshot::validate` (for example a capital without an owner)
+are all errors. Each names the offending field (`LevelError::field`: a key, `version` for the leading
+tag, or the malformed field text, which is empty for an empty field) and, for tiles, the entry or the
+tile id; an empty field, entry or property is named by its position, counted from 1 (fields after
+`CL1`, entries within `tiles`). Nothing is silently ignored, and no input makes the parser panic
+(fuzzed by a proptest). `Level::validate` checks the same rules on a `Level` built in code, so every
+`Level` it accepts round-trips through the string, and none it rejects does (proptest).
 
 ## Recording text
 
@@ -131,7 +143,8 @@ chain: `cargo xtask level new --n 4 | cargo xtask level set - --tile 7LCR | carg
 
 Order of application: `--unset`, then the scalar fields, then `--ai`, then `--tile`; the result is
 parsed from scratch. A value containing `;` or an empty value is rejected before parsing, so an
-option cannot write a field other than its own. Errors exit with status 1 and name the field:
+option cannot write a field other than its own. Errors exit with status 1 and name the field, or,
+for an empty field, which has no name, its position (`level rejected` / `field 2 after CL1 is empty`):
 
 ```
 $ cargo xtask level set "CL1;n=8" --tile 12LL
