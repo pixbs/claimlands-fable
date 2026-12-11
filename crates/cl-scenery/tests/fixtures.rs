@@ -764,34 +764,41 @@ fn space_constants_match_prototype() {
     }
 }
 
-/// The world the territory fixtures were taken in. They are filed as `n4-s31676`, but the harness
-/// extracts them after `makeWorld(4, 1234)`, and the prototype caches one world per frequency, so
-/// its `rebuild(4)` returns the `n4-s1234` world. The `owned` list and every `coverLift` entry
-/// agree with that world's levels and cover and not with `n4-s31676`'s.
-#[test]
-fn territory_fixtures_were_taken_in_the_n4_s1234_world() {
-    let f = fixture("n4-s31676-border.json");
-    let (sphere, snapshot) = world("n4-s1234");
-    let owned: Vec<u64> = sphere
+/// The owned land the border fixture was taken with, in `tag`'s world: land tiles below id 60.
+fn owned_land(tag: &str) -> Vec<u64> {
+    let (sphere, snapshot) = world(tag);
+    sphere
         .tiles
         .iter()
         .filter(|t| snapshot.tile(t.id).terrain.is_land() && t.id.0 < 60)
         .map(|t| u64::from(t.id.0))
-        .collect();
+        .collect()
+}
+
+/// The territory fixtures are taken in the world their name says. The prototype keeps one world per
+/// frequency, so a harness that builds `n4-s1234` last and then calls `rebuild(4)` takes them in
+/// that world instead; the two worlds' land differs below id 60, so this catches it.
+#[test]
+fn territory_fixtures_are_taken_in_their_own_world() {
+    let f = fixture("n4-s31676-border.json");
     let want: Vec<u64> = f["owned"]
         .as_array()
         .unwrap()
         .iter()
         .map(|v| v.as_u64().unwrap())
         .collect();
-    assert_eq!(owned, want, "owned = land tiles below id 60");
+    assert_eq!(
+        owned_land("n4-s31676"),
+        want,
+        "owned = land tiles below id 60"
+    );
+    assert_ne!(owned_land("n4-s1234"), want, "the worlds tell apart");
 }
 
 #[test]
 fn territory_border_matches_prototype() {
-    let tag = "n4-s1234"; // see `territory_fixtures_were_taken_in_the_n4_s1234_world`
-    let file = "n4-s31676";
-    let f = fixture(&format!("{file}-border.json"));
+    let tag = "n4-s31676";
+    let f = fixture(&format!("{tag}-border.json"));
     let (sphere, mut snapshot) = world(tag);
     let frames = compute_tile_frames(&sphere, &snapshot.levels());
 
@@ -854,9 +861,8 @@ fn territory_constants_match_prototype() {
 
 #[test]
 fn hover_ring_matches_prototype() {
-    let tag = "n4-s1234"; // see `territory_fixtures_were_taken_in_the_n4_s1234_world`
-    let file = "n4-s31676";
-    let f = fixture(&format!("{file}-ring.json"));
+    let tag = "n4-s31676";
+    let f = fixture(&format!("{tag}-ring.json"));
     let (sphere, snapshot) = world(tag);
     let frames = compute_tile_frames(&sphere, &snapshot.levels());
     let rings = f.as_object().unwrap();
