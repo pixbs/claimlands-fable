@@ -47,6 +47,16 @@ constant of the prototype) and in the crate that ports them; tests compare the t
 | Idle drift (optional) | 0.0009 rad per frame |
 | Reduced motion | drift, flicker and surf stop; see-through still follows zoom |
 
+The stepped clocks (surf, flicker) fire on the first frame *strictly more* than their period after
+the previous step, and the next period counts from that frame — the prototype's
+`now - at > PERIOD` gate, not a free-running `floor(t / period)`. At 60 Hz that is a surf step every
+ninth frame and a flicker step every seventh. The drift adds `0.0016 × min(0.1 s, dt)` turns a frame
+and shows `round(phase × 928) / 928` as the sky's texture offset (`cl_app::clocks`).
+
+Reduced motion is read once at start-up. The web reads `prefers-reduced-motion: reduce`, as the
+prototype does. Android and iOS read no system setting yet and always animate; following their
+reduce-motion switches, and pausing while backgrounded, is issue #45.
+
 ## Debug panel
 
 Hidden behind the `≡` button (top right), as in the prototype; the painting rail (Fields, Forest,
@@ -73,7 +83,7 @@ Decided where the prototype gives no answer:
 | Capitals | the debug edits leave a capital tile untouched; the prototype has no capitals, and releasing one would leave a seat without an owner | decided |
 | Claim owner | the claimant is `Faction::Red`, the prototype's owner `0` | decided |
 | Readout extras | `Seed` and `Target` rows follow the prototype's nine, to reproduce a screenshot | decided |
-| Outline and hover ring | a claim shows as the warm ground tint until the border ribbons and ring land (#16) | decided |
+| Hover ring | the tile line follows the hover; the ring itself is not drawn yet (`cl_scenery::hover_ring` exists, wiring it is #16) | decided |
 
 ## Fidelity checks
 

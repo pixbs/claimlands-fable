@@ -2,6 +2,7 @@
 //! commands locally and in CI. `AGENTS.md` lists when to run which.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod level;
 mod lint;
 mod tools;
 mod web;
@@ -82,6 +83,11 @@ enum Cmd {
         #[arg(long)]
         slug: Option<String>,
     },
+    /// Write, edit, check and inspect level strings (`docs/design/level-format.md`).
+    Level {
+        #[command(subcommand)]
+        cmd: Box<level::LevelCmd>,
+    },
     /// Scaffold a crate under `crates/` from the template.
     NewCrate {
         /// Crate name, with the `cl-` prefix.
@@ -127,6 +133,7 @@ fn main() -> Result<()> {
         Cmd::Next => work::next(&sh),
         Cmd::Take { number } => work::take(&sh, number),
         Cmd::Worktree { number, slug } => work::worktree(&sh, number, slug),
+        Cmd::Level { cmd } => level::run(*cmd),
         Cmd::NewCrate { name } => tools::new_crate(&sh, &name),
         Cmd::NewAdr { title } => tools::new_adr(&sh, &title),
     }

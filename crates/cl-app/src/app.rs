@@ -16,10 +16,12 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::camera::{Camera, TAP_SLOP, Trackball, ndc, spread};
+use crate::clocks::Clocks;
+use crate::dirty::Dirty;
 use crate::planet::{Layers, Planet, Shared};
 use crate::space::Backdrop;
 use crate::time::now_ms;
-use crate::world::{World, default_seed};
+use crate::world::World;
 
 /// The prototype's clear colour behind the space pass ([`cl_scenery::SKY_RIM`]), as raw 0–1 values.
 const CLEAR: [f64; 3] = [3.0 / 255.0, 2.0 / 255.0, 9.0 / 255.0];
@@ -29,6 +31,11 @@ const MOUSE: u64 = u64::MAX;
 const START_FREQUENCY: u8 = 8;
 /// "New continents" draws seeds below this, as the prototype's `Math.floor(Math.random() * 1e9)`.
 const REROLL_RANGE: f64 = 1e9;
+
+/// The seed a size opens on when nothing rerolled it: the prototype's `n * 7919`.
+fn default_seed(n: u8) -> u32 {
+    u32::from(n) * 7919
+}
 
 /// The next seed "New continents" grows a world from. The prototype draws it from
 /// `Math.random()`; here it comes from a [`Mulberry32`] stream, so a session's rerolls replay.
@@ -78,7 +85,7 @@ pub struct App {
     settings: Settings,
     attributes: WindowAttributes,
     renderer: Option<Renderer>,
-    shared: Option<Shared>,
+    shared: Option<Rc<Shared>>,
     /// Every world built so far, by frequency, kept so the size slider never stalls on a size it
     /// has shown before. A `BTreeMap` so nothing depends on hash order.
     planets: BTreeMap<u8, Planet>,
@@ -92,6 +99,7 @@ pub struct App {
     backdrop: Option<Backdrop>,
     camera: Camera,
     trackball: Trackball,
+    clocks: Clocks,
     input: Input,
     cursor: (f32, f32),
     /// Taps since the last frame, applied in the frame that follows.
@@ -190,6 +198,9 @@ impl App {
             backdrop: None,
             camera: Camera::default(),
             trackball: Trackball::default(),
+            // Timed from here, as the prototype times its sky from the script's start rather than
+            // from its first frame.
+            clocks: Clocks::new(now_ms(), crate::platform::prefers_reduced_motion()),
             input: Input::default(),
             cursor: (0.0, 0.0),
             taps: Vec::new(),
@@ -203,7 +214,7 @@ impl App {
 
     fn hud_info(&self, gpu: &Gpu) -> HudInfo {
         let planet = self.planets.get(&self.active);
-        let world = planet.map(|p| &p.world);
+        let world = planet.map(Planet::world);
         HudInfo {
             readout: world.map(World::readout).unwrap_or_default(),
             tile: world
@@ -292,12 +303,12 @@ impl App {
         let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.target_format());
         // The sky is sized and seeded from the first world that asks, which is this one, and then
         // shared by every size and every reroll.
-        self.shared = Some(Shared::new(
+        self.shared = Some(Rc::new(Shared::new(
             &renderer,
             &gpu.device,
             &gpu.queue,
             default_seed(self.active),
-        ));
+        )));
         let (w, h) = gpu.target_extent();
         self.backdrop = Some(Backdrop::new(&mut renderer, &gpu.device, w, h));
         self.renderer = Some(renderer);
@@ -313,7 +324,7 @@ impl App {
             renderer,
             &gpu.device,
             &gpu.queue,
-            shared,
+            Rc::clone(shared),
             World::generate(n, seed),
         );
         self.planets.insert(n, planet);
@@ -332,7 +343,7 @@ impl App {
         let Some(planet) = self.planets.get(&n) else {
             return;
         };
-        let air = planet.world.air.radius;
+        let air = planet.air_radius;
         let renderer = self
             .renderer
             .as_mut()
@@ -374,7 +385,7 @@ impl App {
     fn pick(&self, gpu: &Gpu, at: (f32, f32)) -> Option<TileId> {
         let planet = self.planets.get(&self.active)?;
         let (origin, dir) = self.planet_ray(gpu, at);
-        planet.world.pick(origin, dir)
+        planet.world().pick(origin, dir)
     }
 
     /// The prototype's `endPointer` for a tap: the click mode's edit on the tile under it, which
@@ -386,7 +397,7 @@ impl App {
         for Tap { at, .. } in self.take_taps(after_hud) {
             let tile = self.pick(gpu, at);
             if let Some(t) = tile {
-                self.edit(gpu, |w| w.tap(t, mode));
+                self.edit(gpu, |s| crate::edits::tap(s, t, mode));
             }
             // The tile line shows the tapped tile until the mouse moves again, as `endPointer`'s
             // `writeTileLine(t)` has it.
@@ -415,17 +426,19 @@ impl App {
         }
     }
 
-    /// Runs `edit` on the world on show and uploads what it changed.
-    fn edit(&mut self, gpu: &Gpu, edit: impl FnOnce(&mut World) -> crate::world::Rebuild) {
-        let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref()) else {
+    /// Runs `edit` on the snapshot of the world on show, then rebuilds and uploads what the
+    /// tiles it changed reach.
+    fn edit(&mut self, gpu: &Gpu, edit: impl FnOnce(&mut cl_model::WorldSnapshot)) {
+        let (Some(renderer), Some(planet)) =
+            (self.renderer.as_mut(), self.planets.get_mut(&self.active))
+        else {
             return;
         };
-        let Some(planet) = self.planets.get_mut(&self.active) else {
-            return;
-        };
-        let rebuild = edit(&mut planet.world);
-        if !rebuild.is_empty() {
-            planet.apply(renderer, &gpu.device, &gpu.queue, shared, rebuild);
+        let mut next = planet.world().snapshot.clone();
+        edit(&mut next);
+        let dirty = Dirty::between(&planet.world().snapshot, &next);
+        if !dirty.is_clean() {
+            planet.update(renderer, &gpu.device, &gpu.queue, next, &dirty);
         }
     }
 
@@ -469,8 +482,8 @@ impl App {
             match action {
                 HudAction::SetFrequency(n) => self.show(gpu, n),
                 HudAction::NewContinents => self.reroll(gpu),
-                HudAction::ClearTerritory => self.edit(gpu, World::clear_territory),
-                HudAction::ClearCover => self.edit(gpu, World::clear_cover),
+                HudAction::ClearTerritory => self.edit(gpu, crate::edits::clear_territory),
+                HudAction::ClearCover => self.edit(gpu, crate::edits::clear_cover),
                 // Settings, already applied by `Settings::apply` above.
                 HudAction::SetPixelScale(_)
                 | HudAction::SetAir(_)
@@ -501,6 +514,7 @@ impl App {
         if !self.input.dragging {
             self.trackball.step(self.settings.drift);
         }
+        let tick = self.clocks.advance(now_ms());
         let (tw, th) = gpu.target_extent();
         let aspect = tw as f32 / th as f32;
         if let Some(renderer) = &self.renderer {
@@ -513,7 +527,10 @@ impl App {
             );
         }
         if let Some(planet) = self.planets.get_mut(&self.active) {
-            planet.animate(&gpu.queue, now_ms());
+            if let Some(frame) = tick.surf {
+                planet.set_surf_frame(&gpu.queue, frame);
+            }
+            planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());
             planet.set_camera_distance(&gpu.queue, self.camera.distance());
         }
@@ -523,6 +540,9 @@ impl App {
         }
         if let (Some(renderer), Some(backdrop)) = (&self.renderer, &mut self.backdrop) {
             backdrop.resize(renderer, &gpu.device, tw, th);
+            if let Some(t) = tick.stars {
+                backdrop.flicker(renderer, &gpu.queue, t);
+            }
         }
         let layers = Layers {
             air: self.settings.air,

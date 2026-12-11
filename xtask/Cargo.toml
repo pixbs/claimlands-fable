@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+cl-level = { workspace = true }
+cl-model = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 xshell = { workspace = true }

@@ -11,6 +11,26 @@ fn attributes() -> WindowAttributes {
 #[allow(unused_imports)]
 use crate::App;
 
+/// Whether the player has asked the system for less motion. Read once at start-up, as the
+/// prototype reads `matchMedia('(prefers-reduced-motion: reduce)')` once.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn prefers_reduced_motion() -> bool {
+    web_sys::window()
+        .and_then(|w| {
+            w.match_media("(prefers-reduced-motion: reduce)")
+                .ok()
+                .flatten()
+        })
+        .is_some_and(|m| m.matches())
+}
+
+/// Off outside the web: Android and iOS keep their reduce-motion switches behind platform APIs this
+/// shell does not call yet (#45), so they animate.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn prefers_reduced_motion() -> bool {
+    false
+}
+
 /// Web: install hooks, append a full-window canvas to the document and spawn the event loop.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]

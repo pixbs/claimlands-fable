@@ -158,7 +158,7 @@ fn button(ui: &mut Ui, text: &str) -> bool {
 /// laying it out, so the width from the previous frame decides; the first frame lays everything on
 /// one row and the second settles.
 fn flow<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let id = ui.id().with(("flow", key));
+    let id = ui.scope_id().with(("flow", key));
     let width = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
     if ui.available_size_before_wrap().x < width {
         ui.end_row();
@@ -182,7 +182,7 @@ fn ctrl<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// The hint, pushed to the end of whichever row it lands on (`margin-left: auto`).
 fn hint(ui: &mut Ui) {
-    let id = ui.id().with("hint");
+    let id = ui.scope_id().with("hint");
     let width = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
     if ui.available_size_before_wrap().x < width {
         ui.end_row();
@@ -308,7 +308,7 @@ impl Hud {
     }
 
     fn toggle_ui(&mut self, ctx: &egui::Context) {
-        egui::Area::new(Id::new("debug-toggle"))
+        egui::Area::new(Id::unique("debug-toggle"))
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_TOP, vec2(-EDGE, EDGE))
             .show(ctx, |ui| {
@@ -323,7 +323,7 @@ impl Hud {
 
 /// The painting rail: always on screen, beside both panels rather than under them.
 fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
-    egui::Area::new(Id::new("tools"))
+    egui::Area::new(Id::unique("tools"))
         .order(Order::Foreground)
         .anchor(Align2::LEFT_CENTER, vec2(EDGE, 0.0))
         .show(ctx, |ui| {
@@ -347,7 +347,7 @@ fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
 
 /// The readout: title, stats grid and tile line.
 fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
-    egui::Area::new(Id::new("readout"))
+    egui::Area::new(Id::unique("readout"))
         .anchor(Align2::LEFT_TOP, vec2(EDGE, EDGE))
         .show(ctx, |ui| {
             let frame = panel()
@@ -429,7 +429,7 @@ fn readout_ui(ctx: &egui::Context, info: &HudInfo) {
 fn controls_ui(ctx: &egui::Context, info: &HudInfo, actions: &mut Vec<HudAction>) {
     let screen = ctx.content_rect();
     let s = info.settings;
-    egui::Area::new(Id::new("controls"))
+    egui::Area::new(Id::unique("controls"))
         .anchor(Align2::LEFT_BOTTOM, vec2(EDGE, -EDGE))
         .show(ctx, |ui| {
             panel()

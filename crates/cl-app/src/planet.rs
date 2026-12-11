@@ -1,27 +1,29 @@
-//! The planet on the GPU: a [`World`]'s meshes and textures uploaded once, uploaded again in
-//! part after an edit, and drawn every frame.
+//! The planet on the GPU: the ported builders assembled once, drawn every frame, and brought up to
+//! date by [`Planet::update`] when the world changes.
 //!
-//! The halo is its own pass member ([`crate::glow::Halo`]), and the backdrop behind all of it is
-//! [`crate::space::Backdrop`], drawn in the pass before this one.
+//! What is here is what has been ported. The halo is its own issue and joins this list as it lands;
+//! it is one more mesh and one more material, not a change to how the scene is put together. The
+//! backdrop behind all of it is [`crate::space::Backdrop`], drawn in the pass before this one.
 
-use cl_model::{Texture, hex_rgb};
+use std::rc::Rc;
+
+use cl_model::{Texture, WorldSnapshot, hex_rgb};
 use cl_pixelart::{
     DITHER_FLOOR, FOAM_FRAMES, make_cliff_texture, make_cloud_sky, make_field_texture,
     make_foam_texture, palette, sky_seed,
 };
 use cl_render::{
-    DrawUniform, FLAG_CLOUD_HOLE, FLAG_TEXTURED, FLAG_VERTEX_COLOR, GpuTexture, IDENTITY, Material,
+    DrawUniform, FLAG_CLOUD_HOLE, FLAG_TEXTURED, FLAG_VERTEX_COLOR, GpuTexture, Material,
     MaterialDesc, Mesh, Renderer,
 };
-use cl_scenery::{hole_at, hole_rest};
+use cl_scenery::{TERRITORY_COLOR, build_atmosphere, build_clouds, hole_at, hole_rest};
 
-use crate::world::{Rebuild, World};
+use crate::dirty::Dirty;
+use crate::world::World;
 
 /// Colour of the debug edge ribbons (`MeshBasicMaterial({color: 0x1b2c22})`).
 pub const EDGE_COLOR: &str = "#1b2c22";
 
-/// The surf steps one frame every this many milliseconds.
-pub const FOAM_MS: f64 = 140.0;
 /// `alphaTest` of the surf: its sheet is either a foam texel or nothing.
 pub const FOAM_ALPHA_TEST: f32 = 0.5;
 
@@ -50,6 +52,19 @@ impl Part {
 
     fn flush(&self, queue: &wgpu::Queue) {
         self.material.set(queue, &self.uniform);
+    }
+
+    /// A new mesh and map under the same uniform, so the replacement keeps the orientation and the
+    /// surf frame the old part was last given.
+    fn replace(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        data: &cl_model::MeshData,
+        desc: MaterialDesc,
+        map: Option<&GpuTexture>,
+    ) {
+        *self = Self::upload(renderer, device, data, desc, self.uniform, map);
     }
 }
 
@@ -81,7 +96,8 @@ fn scaled(model: [f32; 16], s: f32) -> [f32; 16] {
 
 /// Textures every world shares: the cliff, surf and field strips, and the sky. The prototype
 /// builds each of these once — the sky from the first world that asks, which is the one the app
-/// opens on — so a reroll or a size change reuses them rather than building them again.
+/// opens on (`cloudSky`) — so a reroll or a size change reuses them rather than building them
+/// again, and eleven cached sizes do not hold eleven skies.
 pub struct Shared {
     cliff: GpuTexture,
     foam: GpuTexture,
@@ -116,7 +132,7 @@ impl Shared {
 /// Which optional layers are drawn: the debug panel's `Air`, `Clouds` and `Edges`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layers {
-    /// The atmosphere shell.
+    /// The atmosphere shell (the app hides the halo with it).
     pub air: bool,
     /// The cloud decks.
     pub clouds: bool,
@@ -124,111 +140,29 @@ pub struct Layers {
     pub edges: bool,
 }
 
-/// A world and the GPU resources it is drawn from.
+/// The world, its meshes, and the GPU resources they are drawn from.
 pub struct Planet {
-    /// The world on the CPU: state, meshes, atlas.
-    pub world: World,
-    /// Model matrix every part is drawn with, kept so that parts rebuilt after an edit start out
-    /// where the planet is turned to.
-    model: [f32; 16],
+    /// The snapshot and everything built from it. Private: a change that bypassed
+    /// [`Planet::update`] would leave the GPU copy behind.
+    world: World,
+    /// Radius of the atmosphere shell. The halo is sized and parked against it.
+    pub air_radius: f64,
+    /// The maps a rebuilt part is bound to again; the atlas is the only one that ever changes, and
+    /// the rest are shared with every other world.
+    atlas_map: GpuTexture,
+    shared: Rc<Shared>,
     ground: Part,
     walls: Part,
     foam: Part,
+    /// The debug edge ribbons, drawn only when the panel's `Edges` is on.
     edges: Part,
     air: Part,
+    /// The territory outline, drawn unlit over whatever it lies on.
+    border: Part,
     clouds: CloudStack,
     /// Field tops and sides, the fence posts, the crowns, then the villages — the prototype's
     /// cover order. Empty where the world grew no cover at all.
     cover: Vec<Part>,
-    foam_frame: u32,
-    foam_at: f64,
-}
-
-/// The ground fans, textured by `atlas` and tinted by their vertex colours.
-fn ground_part(
-    renderer: &mut Renderer,
-    device: &wgpu::Device,
-    atlas: &GpuTexture,
-    world: &World,
-) -> Part {
-    Part::upload(
-        renderer,
-        device,
-        &world.terrain.mesh,
-        MaterialDesc::lambert(),
-        textured(),
-        Some(atlas),
-    )
-}
-
-/// What the ground and the walls are drawn with: their map, times their vertex colours.
-fn textured() -> DrawUniform {
-    DrawUniform {
-        flags: FLAG_TEXTURED | FLAG_VERTEX_COLOR,
-        ..DrawUniform::default()
-    }
-}
-
-/// Flat vertex colour and nothing else: the posts, the crowns and the villages.
-fn vertex_colored() -> DrawUniform {
-    DrawUniform {
-        flags: FLAG_VERTEX_COLOR,
-        ..DrawUniform::default()
-    }
-}
-
-/// Every cover mesh of `world`, in the prototype's order.
-fn cover_parts(
-    renderer: &mut Renderer,
-    device: &wgpu::Device,
-    shared: &Shared,
-    world: &World,
-) -> Vec<Part> {
-    let mut cover = Vec::new();
-    // Farmland: the tops and sides sample the field strip, the posts are flat vertex colour.
-    if let Some(f) = &world.fields {
-        cover.push(Part::upload(
-            renderer,
-            device,
-            &f.surface,
-            MaterialDesc::lambert(),
-            textured(),
-            Some(&shared.field),
-        ));
-        if !f.posts.is_empty() {
-            cover.push(Part::upload(
-                renderer,
-                device,
-                &f.posts,
-                MaterialDesc::lambert(),
-                vertex_colored(),
-                None,
-            ));
-        }
-    }
-    // The wood: crowns and their floor discs carry their own flat colours, no texture.
-    if let Some(w) = &world.forest {
-        cover.push(Part::upload(
-            renderer,
-            device,
-            &w.surface,
-            MaterialDesc::lambert(),
-            vertex_colored(),
-            None,
-        ));
-    }
-    // Villages: walls, roofs, openings and chimneys, flat vertex colour like the wood.
-    if let Some(h) = &world.houses {
-        cover.push(Part::upload(
-            renderer,
-            device,
-            &h.surface,
-            MaterialDesc::lambert(),
-            vertex_colored(),
-            None,
-        ));
-    }
-    cover
 }
 
 /// A palette colour as the shader wants it: raw, with no colour-space conversion, exactly as
@@ -243,6 +177,26 @@ fn color(hex: &str) -> [f32; 4] {
     ]
 }
 
+/// [`color`] for a colour given as `0xRRGGBB`, as the scenery's constants are.
+fn color_rgb(rgb: u32) -> [f32; 4] {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    [
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        1.0,
+    ]
+}
+
+/// The outline's material: flat [`TERRITORY_COLOR`], with `model` the orientation it starts with.
+fn border_uniform(model: [f32; 16]) -> DrawUniform {
+    DrawUniform {
+        color: color_rgb(TERRITORY_COLOR),
+        model,
+        ..DrawUniform::default()
+    }
+}
+
 /// `uv_transform` of the surf at frame `f`: the sheet stacks every frame, so `repeat.y` is one
 /// frame's share of it and the offset walks up the stack.
 fn foam_uv(frame: u32) -> [f32; 4] {
@@ -251,22 +205,40 @@ fn foam_uv(frame: u32) -> [f32; 4] {
 }
 
 impl Planet {
-    /// Uploads every layer of `world`.
+    /// Uploads every ported layer of `world`, binding the strips and the sky from `shared`.
     pub fn new(
         renderer: &mut Renderer,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        shared: &Shared,
+        shared: Rc<Shared>,
         world: World,
     ) -> Self {
+        let frames = &world.frames;
+        // The shells sit at fixed heights above the land shell, so no change of the world moves
+        // them: they are built here once and never again.
+        let shell = build_atmosphere(&world.sphere, frames.px);
+        let sky = build_clouds(&world.sphere, frames, frames.px);
+
         let atlas_map = renderer.upload_texture(device, queue, &world.atlas.texture);
-        let ground = ground_part(renderer, device, &atlas_map, &world);
+
+        let textured = DrawUniform {
+            flags: FLAG_TEXTURED | FLAG_VERTEX_COLOR,
+            ..DrawUniform::default()
+        };
+        let ground = Part::upload(
+            renderer,
+            device,
+            &world.terrain.mesh,
+            MaterialDesc::lambert(),
+            textured,
+            Some(&atlas_map),
+        );
         let walls = Part::upload(
             renderer,
             device,
             &world.terrain.walls,
             MaterialDesc::lambert(),
-            textured(),
+            textured,
             Some(&shared.cliff),
         );
         let foam = Part::upload(
@@ -296,7 +268,7 @@ impl Planet {
         let air = Part::upload(
             renderer,
             device,
-            &world.air.mesh,
+            &shell.mesh,
             MaterialDesc::unlit(),
             DrawUniform {
                 color: color(palette::AIR_COLOR),
@@ -305,12 +277,20 @@ impl Planet {
             None,
         );
 
+        let border = Part::upload(
+            renderer,
+            device,
+            &world.border,
+            MaterialDesc::border(),
+            border_uniform(DrawUniform::default().model),
+            None,
+        );
+
         // The sky: one shell on the GPU, one deck per map. `alphaTest` at the dither floor keeps
         // the pixel edges hard and the depth correct in a single pass, and the hole rides the
         // uniform, shut until something opens it.
-        let cloud_mesh = renderer.upload_mesh(device, &world.clouds.shell.mesh);
-        let decks = world
-            .clouds
+        let cloud_mesh = renderer.upload_mesh(device, &sky.shell.mesh);
+        let decks = sky
             .decks
             .iter()
             .zip(&shared.sky)
@@ -333,75 +313,136 @@ impl Planet {
             mesh: cloud_mesh,
             decks,
         };
-        let cover = cover_parts(renderer, device, shared, &world);
+
+        let cover = cover_parts(
+            renderer,
+            device,
+            &world,
+            &shared.field,
+            DrawUniform::default().model,
+        );
 
         Self {
             world,
-            model: IDENTITY,
+            air_radius: shell.radius,
+            atlas_map,
+            shared,
             ground,
             walls,
             foam,
             edges,
             air,
+            border,
             clouds,
             cover,
-            foam_frame: 0,
-            foam_at: 0.0,
         }
     }
 
-    /// Uploads again what an edit of [`Planet::world`] changed. The new parts take the planet's
-    /// current orientation, so nothing jumps for a frame.
-    pub fn apply(
+    /// The snapshot and everything built from it, as last uploaded.
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    /// Moves to `snapshot`, rebuilding and uploading only what `dirty` reaches; see
+    /// [`World::update`]. The atmosphere and the clouds never change with the world.
+    ///
+    /// # Panics
+    /// If `snapshot` is of another world, as [`World::update`] does.
+    pub fn update(
         &mut self,
         renderer: &mut Renderer,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        shared: &Shared,
-        rebuild: Rebuild,
+        snapshot: WorldSnapshot,
+        dirty: &Dirty,
     ) {
-        let world = &self.world;
-        if rebuild.terrain {
-            // The surface is rebuilt whole: every wall, surf band and ribbon may have moved.
-            self.walls.mesh = renderer.upload_mesh(device, &world.terrain.walls);
-            self.foam.mesh = renderer.upload_mesh(device, &world.terrain.foam);
-            self.edges.mesh = renderer.upload_mesh(device, &world.terrain.edges);
+        let rebuilt = self.world.update(snapshot, dirty);
+        if rebuilt.atlas {
+            self.atlas_map = renderer.upload_texture(device, queue, &self.world.atlas.texture);
         }
-        if rebuild.atlas {
-            // A new map means a new bind group, so the ground takes a new material with it.
-            let atlas_map = renderer.upload_texture(device, queue, &world.atlas.texture);
-            self.ground = ground_part(renderer, device, &atlas_map, world);
-        } else if rebuild.tint || rebuild.terrain {
-            self.ground.mesh = renderer.upload_mesh(device, &world.terrain.mesh);
+        // The ground's material binds the atlas, so a repainted atlas rebinds it even when the
+        // mesh itself stayed; a retint changes only its vertex colours, which live in the mesh.
+        if rebuilt.atlas || rebuilt.terrain || rebuilt.tint {
+            let mesh = &self.world.terrain.mesh;
+            self.ground.replace(
+                renderer,
+                device,
+                mesh,
+                MaterialDesc::lambert(),
+                Some(&self.atlas_map),
+            );
         }
-        if rebuild.cover {
-            self.cover = cover_parts(renderer, device, shared, world);
+        if rebuilt.terrain {
+            let terrain = &self.world.terrain;
+            self.walls.replace(
+                renderer,
+                device,
+                &terrain.walls,
+                MaterialDesc::lambert(),
+                Some(&self.shared.cliff),
+            );
+            self.foam.replace(
+                renderer,
+                device,
+                &terrain.foam,
+                MaterialDesc::lambert_double_sided(),
+                Some(&self.shared.foam),
+            );
+            self.edges.replace(
+                renderer,
+                device,
+                &terrain.edges,
+                MaterialDesc::unlit_double_sided(),
+                None,
+            );
         }
-        self.set_model(queue, self.model);
+        if rebuilt.cover {
+            let model = self.ground.uniform.model;
+            self.cover = cover_parts(renderer, device, &self.world, &self.shared.field, model);
+        }
+        if rebuilt.border {
+            self.border.replace(
+                renderer,
+                device,
+                &self.world.border,
+                MaterialDesc::border(),
+                None,
+            );
+        }
     }
 
-    /// Advances the surf. `now` is milliseconds from any fixed origin; returns `true` when the
-    /// frame changed.
-    pub fn animate(&mut self, queue: &wgpu::Queue, now: f64) -> bool {
-        if now - self.foam_at <= FOAM_MS {
-            return false;
-        }
-        self.foam_at = now;
-        self.foam_frame = (self.foam_frame + 1) % FOAM_FRAMES;
-        self.foam.uniform.uv_transform = foam_uv(self.foam_frame);
+    /// Shows frame `frame` of the surf sheet. [`crate::clocks::Surf`] says which and when.
+    pub fn set_surf_frame(&mut self, queue: &wgpu::Queue, frame: u32) {
+        self.foam.uniform.uv_transform = foam_uv(frame);
         self.foam.flush(queue);
-        true
+    }
+
+    /// Turns the sky to the texture offset `offset` (turns, whole texels; see
+    /// [`crate::clocks::Drift`]). Every deck shares the offset, so the stack drifts as one, as the
+    /// prototype's decks share one phase and one texture offset. The sky's `repeat` is one, so the
+    /// offset is the whole of the transform.
+    ///
+    /// The offset moves a whole texel about one and a half times a second, so the redraw can call
+    /// this every frame: it writes the decks only when the offset changed.
+    pub fn set_sky_offset(&mut self, queue: &wgpu::Queue, offset: f64) {
+        let uv = [1.0, 1.0, offset as f32, 0.0];
+        for deck in &mut self.clouds.decks {
+            if deck.uniform.uv_transform != uv {
+                deck.uniform.uv_transform = uv;
+                deck.material.set(queue, &deck.uniform);
+            }
+        }
     }
 
     /// Points every layer at the planet's current orientation.
     pub fn set_model(&mut self, queue: &wgpu::Queue, model: [f32; 16]) {
-        self.model = model;
         let fixed = [
             &mut self.ground,
             &mut self.walls,
             &mut self.foam,
             &mut self.edges,
             &mut self.air,
+            &mut self.border,
         ];
         for part in fixed.into_iter().chain(self.cover.iter_mut()) {
             part.uniform.model = model;
@@ -428,8 +469,9 @@ impl Planet {
         }
     }
 
-    /// Draws the planet: opaque solids first, then the surf, then the cloud decks low to high, as
-    /// the prototype's `renderOrder` asks. The decks are the outermost shells and each writes
+    /// Draws the planet: opaque solids first, then the territory outline and the surf (the
+    /// prototype's `renderOrder` 1), then the cloud decks low to high, as the prototype's
+    /// `renderOrder` asks. The decks are the outermost shells and each writes
     /// depth, so what separates them is the depth buffer; the order only settles ties between
     /// decks.
     ///
@@ -442,7 +484,7 @@ impl Planet {
             .chain(edges)
             .chain(self.cover.iter())
             .chain(air)
-            .chain([&self.foam])
+            .chain([&self.border, &self.foam])
         {
             renderer.draw(pass, &part.material, &part.mesh);
         }
@@ -452,4 +494,77 @@ impl Planet {
             }
         }
     }
+}
+
+/// The cover layers' parts, in the prototype's cover order: field tops and sides, the fence posts,
+/// the crowns, then the villages. Empty where the world grew no cover at all. `model` is the
+/// orientation the parts start with, so a rebuild mid-drag does not flash the unspun planet.
+fn cover_parts(
+    renderer: &mut Renderer,
+    device: &wgpu::Device,
+    world: &World,
+    field_map: &GpuTexture,
+    model: [f32; 16],
+) -> Vec<Part> {
+    let mut cover = Vec::new();
+    // Farmland: the tops and sides sample the field strip, the posts are flat vertex colour.
+    if let Some(f) = &world.fields {
+        cover.push(Part::upload(
+            renderer,
+            device,
+            &f.surface,
+            MaterialDesc::lambert(),
+            DrawUniform {
+                flags: FLAG_TEXTURED | FLAG_VERTEX_COLOR,
+                model,
+                ..DrawUniform::default()
+            },
+            Some(field_map),
+        ));
+        if !f.posts.is_empty() {
+            cover.push(Part::upload(
+                renderer,
+                device,
+                &f.posts,
+                MaterialDesc::lambert(),
+                DrawUniform {
+                    flags: FLAG_VERTEX_COLOR,
+                    model,
+                    ..DrawUniform::default()
+                },
+                None,
+            ));
+        }
+    }
+    // The wood: crowns and their floor discs carry their own flat colours, no texture.
+    if let Some(w) = &world.forest {
+        cover.push(Part::upload(
+            renderer,
+            device,
+            &w.surface,
+            MaterialDesc::lambert(),
+            DrawUniform {
+                flags: FLAG_VERTEX_COLOR,
+                model,
+                ..DrawUniform::default()
+            },
+            None,
+        ));
+    }
+    // Villages: walls, roofs, openings and chimneys, flat vertex colour like the wood.
+    if let Some(h) = &world.houses {
+        cover.push(Part::upload(
+            renderer,
+            device,
+            &h.surface,
+            MaterialDesc::lambert(),
+            DrawUniform {
+                flags: FLAG_VERTEX_COLOR,
+                model,
+                ..DrawUniform::default()
+            },
+            None,
+        ));
+    }
+    cover
 }
