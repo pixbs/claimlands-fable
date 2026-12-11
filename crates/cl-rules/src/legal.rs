@@ -368,7 +368,7 @@ mod tests {
         for cmd in every_command(&state) {
             assert_eq!(
                 apply(&mut state.clone(), &board, cmd),
-                Err(crate::RuleError::GameOver),
+                Err(RuleError::GameOver),
                 "{cmd:?}"
             );
         }

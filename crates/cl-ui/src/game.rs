@@ -818,7 +818,7 @@ mod tests {
 
     #[test]
     fn every_game_control_is_touch_sized() {
-        assert!(ACTION_H >= MIN_TOUCH);
+        const { assert!(ACTION_H >= MIN_TOUCH) };
         for a in GameAction::ALL {
             assert!(button_width(a) >= MIN_TOUCH, "{a:?}");
         }
