@@ -448,6 +448,7 @@ dependencies = [
  "egui-winit",
  "glam",
  "jni",
+ "libm",
  "log",
  "pollster",
  "proptest",

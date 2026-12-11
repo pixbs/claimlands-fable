@@ -46,13 +46,21 @@ constant of the prototype) and in the crate that ports them; tests compare the t
 | Zoom | wheel ×1.09 per notch, pinch ratio, clamped to 1.35–6 |
 | Tap | under 6 px of movement picks the tile under the pointer (cliffs resolve to the tile above) |
 | Idle drift (optional) | 0.0009 rad per frame |
-| Reduced motion | drift, flicker and surf stop; see-through still follows zoom |
+| Reduced motion | drift, flicker and surf stop; see-through still follows zoom; the camera follow jumps instead of gliding |
+| Camera follow (R-TURN-04) | the planet turns along the shortest arc that brings the acted tile to the sub-camera point; glide 250 ms + 650 ms × angle / π, smoothstep; 450 ms rest per stop; at most 8 s per turn, every glide and rest scaled by one factor when more is queued |
 
 The stepped clocks (surf, flicker) fire on the first frame *strictly more* than their period after
 the previous step, and the next period counts from that frame — the prototype's
 `now - at > PERIOD` gate, not a free-running `floor(t / period)`. At 60 Hz that is a surf step every
 ninth frame and a flicker step every seventh. The drift adds `0.0016 × min(0.1 s, dt)` turns a frame
 and shows `round(phase × 928) / 928` as the sky's texture offset (`cl_app::clocks`).
+
+The prototype has no turns, so the camera follow is decided here. It turns the planet, never the
+camera, as a drag does (`spinBy` premultiplies the orientation, `hex-planet.html` 2904–2911), so the
+lights stay fixed and the HUD needs no new projection. A tile straight behind the planet has no
+shortest arc and comes round about the camera's up. A stop on the tile already under the camera
+only rests. Moves reported while a follow plays queue behind it; the turn's budget is shared by
+every command of that turn and reset by `TurnStarted`.
 
 Reduced motion follows the system's switch. The web reads `prefers-reduced-motion: reduce`, as the
 prototype does, but every frame rather than once, so a change applies at once. Android reads
@@ -69,7 +77,8 @@ time, so it does not jump.
 The game draws nothing while it is backgrounded or hidden: Android suspended, iOS inactive or in
 the background, a hidden tab or a canvas out of view on the web. The redraw loop stops, and with it
 all GPU work. On return the clocks carry on from the stall the prototype's hidden tab already
-produces: the drift moves by at most 0.1 s and the surf and stars step once. Android gets a new GPU
+produces: the drift moves by at most 0.1 s and the surf and stars step once. The camera follow runs
+on a clock with the pauses taken out, so a glide resumes where it stood. Android gets a new GPU
 surface on resume; the device and everything uploaded to it are kept.
 
 ## Debug panel
