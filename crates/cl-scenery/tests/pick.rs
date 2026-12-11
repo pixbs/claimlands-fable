@@ -307,3 +307,29 @@ fn a_pick_at_n12_takes_under_a_millisecond() {
         terrain.walls.triangle_count()
     );
 }
+
+/// A ray cast from the planet's centre meets the ground and the cliffs from behind, and one cast
+/// away from the planet meets nothing: neither picks a tile, as with three's front-side culling.
+#[test]
+fn rays_from_inside_or_facing_away_pick_nothing() {
+    for tag in WORLDS {
+        let (sphere, _, frames, terrain) = world(tag);
+        for t in &sphere.tiles {
+            let mid = frames.tiles[t.id.index()].mid;
+            let outward = Ray::new([0.0; 3], mid);
+            assert_eq!(
+                pick(&outward, &terrain),
+                None,
+                "{tag} tile {} from inside",
+                t.id
+            );
+            let away = Ray::new(mul(mid, CAMERA_DISTANCE), mid);
+            assert_eq!(
+                pick(&away, &terrain),
+                None,
+                "{tag} tile {} facing away",
+                t.id
+            );
+        }
+    }
+}

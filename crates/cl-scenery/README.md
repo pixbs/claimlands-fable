@@ -76,7 +76,7 @@ hand-made shapes, where the expected answer can be read off by hand.
 `tests/pick.rs` picks on the three fixture worlds, whose geometry it first pins to the prototype's
 hashes: a ray down through every tile centre returns that tile, a ray square onto every cliff
 triangle returns the tile above it, and 4000 camera rays per world agree with an independent
-plane-then-inside intersection. It also holds a pick at n = 12 with a coast on half the edges under
+plane-then-inside intersection; rays from the centre or facing away pick nothing. It also holds a pick at n = 12 with a coast on half the edges under
 1 ms. The harness stubs three's `Raycaster`, so there is no pick fixture; parity rests on the
 pinned geometry and on `pick.rs` following `Ray.intersectTriangle` and `Mesh.raycast` step for
 step, with the culling, tie and degenerate cases unit-tested.
