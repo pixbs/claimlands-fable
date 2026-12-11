@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use cl_hexsphere::HexSphere;
 use cl_model::WorldSnapshot;
+use cl_rules::{Event, GameState};
 use cl_session::{Recording, Replay, Speed, command_line};
 use cl_ui::{ReplayAction, ReplayInfo, ReplayPanel};
 
@@ -34,6 +35,13 @@ pub struct Viewer {
     /// after a load or [`Self::reshow`]. Positions of one recording are states of one match, so
     /// an unchanged position needs no new snapshot.
     shown: Option<usize>,
+    /// The rules state at [`Self::shown`], kept so the commands autoplay applies after it can be
+    /// applied again for their events.
+    shown_state: Option<GameState>,
+    /// A control moved the replay since the scene last took a change: the next change is a jump.
+    jumped: bool,
+    /// The events of the last change [`Self::take_change`] handed out, when autoplay played it.
+    played: Option<Vec<Event>>,
 }
 
 /// `0.5/s`: an autoplay rate as the HUD labels it.
@@ -84,19 +92,38 @@ impl Viewer {
     /// follows the replay and is otherwise left alone: the size slider and the click modes can
     /// still change what is on screen between two moves of the replay. `None` when nothing moved
     /// or nothing is loaded.
+    ///
+    /// [`Self::take_played`] then says whether autoplay played the change, and with which events.
     pub fn take_change(&mut self) -> Option<(HexSphere, WorldSnapshot)> {
+        let jumped = std::mem::take(&mut self.jumped);
         let r = self.replay.as_ref()?;
-        if self.shown == Some(r.position()) {
+        let position = r.position();
+        if self.shown == Some(position) {
             return None;
         }
-        self.shown = Some(r.position());
+        self.played = match (self.shown, self.shown_state.take()) {
+            (Some(from), Some(state)) if !jumped && from < position => {
+                replayed(state, r, from, position)
+            }
+            _ => None,
+        };
+        self.shown = Some(position);
+        self.shown_state = Some(r.state().clone());
         Some((r.session().board().clone(), r.snapshot()))
+    }
+
+    /// The events behind the change [`Self::take_change`] last handed out, when autoplay played
+    /// it: the scene animates those and jumps for every other change (a load, a seek, a step, a
+    /// change of world). `None` after it was taken once.
+    pub fn take_played(&mut self) -> Option<Vec<Event>> {
+        self.played.take()
     }
 
     /// Hands the current position to the scene again on the next [`Self::take_change`], after the
     /// scene went back to the live world.
     pub fn reshow(&mut self) {
         self.shown = None;
+        self.shown_state = None;
     }
 
     /// Stops autoplay, as when the viewer is closed.
@@ -128,6 +155,11 @@ impl Viewer {
     /// Carries out a control. [`ReplayAction::Paste`] is the caller's: only the platform can read
     /// the clipboard, into [`Self::clipboard_slot`].
     pub fn act(&mut self, action: ReplayAction, panel: &mut ReplayPanel) {
+        // Every control but the rate can move the replay (play starts over from the end), and
+        // what a control moves is a jump; the scene animates only what autoplay plays.
+        if !matches!(action, ReplayAction::SetSpeed(_) | ReplayAction::Paste) {
+            self.jumped = true;
+        }
         match action {
             ReplayAction::Load(text) => {
                 panel.text = text;
@@ -181,10 +213,23 @@ impl Viewer {
                 self.replay = Some(r);
                 // A fresh load is shown even when its start looks like the last world shown.
                 self.shown = None;
+                self.shown_state = None;
             }
             Err(e) => panel.message = Some(e.to_string()),
         }
     }
+}
+
+/// The events of the recorded commands `from..to` of `replay`, applied again to `state`, the
+/// rules state at `from`; `None` if one of them no longer applies, which a recording that loaded
+/// never does.
+fn replayed(mut state: GameState, replay: &Replay, from: usize, to: usize) -> Option<Vec<Event>> {
+    let board = replay.session().board();
+    let mut events = Vec::new();
+    for &(_, command) in &replay.recording().commands[from..to] {
+        events.extend(cl_rules::apply(&mut state, board, command).ok()?);
+    }
+    Some(events)
 }
 
 #[cfg(test)]
@@ -271,6 +316,55 @@ mod tests {
         v.act(ReplayAction::Load(text()), &mut p);
         assert_eq!(v.info().unwrap().speed, 0);
         assert!(v.take_change().is_some());
+    }
+
+    #[test]
+    fn r_stat_02_autoplay_hands_the_scene_its_events_and_every_control_jumps() {
+        let (mut v, mut p) = loaded();
+        assert!(v.take_change().is_some());
+        assert_eq!(v.take_played(), None, "a load jumps");
+        v.act(ReplayAction::TogglePlay, &mut p);
+        v.tick(0.0);
+        assert!(
+            v.take_change().is_none(),
+            "the first tick only reads the clock"
+        );
+        // Two commands a second: the field at 500 ms, as the rules report it.
+        v.tick(500.0);
+        assert!(v.take_change().is_some());
+        let r = v.replay().unwrap();
+        let mut state = Replay::load(r.recording().clone()).unwrap().state().clone();
+        let (_, field) = r.recording().commands[0];
+        let expected = cl_rules::apply(&mut state, r.session().board(), field).unwrap();
+        assert!(!expected.is_empty());
+        assert_eq!(v.take_played(), Some(expected));
+        assert_eq!(v.take_played(), None, "taken once");
+        // A slow frame plays two at once: both commands' events, in order.
+        v.tick(1500.0);
+        assert!(v.take_change().is_some());
+        let both = v.take_played().unwrap();
+        assert_eq!(
+            both.iter()
+                .filter(|e| matches!(e, Event::TurnStarted { .. }))
+                .count(),
+            2
+        );
+        // The controls jump: a step, a seek, a restart from the end.
+        v.act(ReplayAction::StepBack, &mut p);
+        assert!(v.take_change().is_some());
+        assert_eq!(v.take_played(), None);
+        v.act(ReplayAction::StepForward, &mut p);
+        assert!(v.take_change().is_some());
+        assert_eq!(v.take_played(), None);
+        v.act(ReplayAction::TogglePlay, &mut p);
+        assert!(v.take_change().is_some(), "play from the end starts over");
+        assert_eq!(v.take_played(), None);
+        // Shown again after the live world came back: a jump too.
+        v.tick(0.0);
+        v.tick(500.0);
+        v.reshow();
+        assert!(v.take_change().is_some());
+        assert_eq!(v.take_played(), None);
     }
 
     #[test]

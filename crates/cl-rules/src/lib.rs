@@ -18,7 +18,7 @@ mod victory;
 pub use apply::apply;
 pub use command::{Command, DeathCause, Event, RuleError};
 pub use legal::{Availability, availability, legal_commands};
-pub use movement::reachable;
+pub use movement::{move_path, reachable};
 pub use state::{
     GameState, Settings, Stats, Territory, Tile, Treasury, Unit, VictoryRule, territories,
     territory_of,

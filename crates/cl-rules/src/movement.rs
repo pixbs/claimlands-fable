@@ -4,7 +4,7 @@
 //!
 //! One search serves both the UI and `apply`: [`reachable`] lists exactly the destinations for
 //! which `apply` accepts `Command::MoveUnit`, so highlighting, legal-command enumeration and the
-//! rules can never disagree.
+//! rules can never disagree. [`move_path`] reads the same search for the way a move takes.
 
 use std::collections::VecDeque;
 
@@ -129,45 +129,96 @@ fn mover(state: &GameState, from: TileId) -> Result<Unit, RuleError> {
 /// block (only the destination must be free), and nothing here checks what the destination
 /// holds: that is [`entry`].
 fn steps_from(state: &GameState, board: &dyn Board, from: TileId, unit: Unit) -> Vec<Option<u32>> {
-    let n = state.tiles.len();
     debug_assert_eq!(
-        n,
+        state.tiles.len(),
         board.tile_count(),
         "state and board disagree on tile count"
     );
-    let own = |id: TileId| state.tile(id).owner == Some(unit.owner);
-    // Breadth-first through the territory: tiles leave the queue in non-decreasing step order,
-    // so the first step count written for a tile is its minimum.
-    let mut inside: Vec<Option<u32>> = vec![None; n];
-    let mut claim: Vec<Option<u32>> = vec![None; n];
-    inside[from.index()] = Some(0);
-    let mut queue = VecDeque::from([from]);
-    while let Some(id) = queue.pop_front() {
-        let walked = inside[id.index()].expect("queued tiles have a step count");
-        for &next in board.neighbors(id) {
-            let k = next.index();
-            if own(next) {
-                if inside[k].is_none() && walked < MOVE_RANGE_OWN {
-                    inside[k] = Some(walked + 1);
-                    queue.push_back(next);
+    let walk = Walk::from(board, from, |id| state.tile(id).owner == Some(unit.owner));
+    walk.reach
+        .into_iter()
+        .map(|r| r.map(|(steps, _)| steps))
+        .collect()
+}
+
+/// The tiles a move from `from` to `to` crosses, both ends included, in order: the walk whose
+/// length [`reachable`] reports, so a view can draw the move tile by tile along the way the rules
+/// took. `own` says which tiles belong to the mover's faction as the move starts.
+///
+/// Among walks of equal length the first one the search finds is taken: neighbours in board
+/// order, breadth first, so the same board and owners always give the same path. `None` when
+/// `to` is `from`, off the board or out of R-UNIT-04 range. Nothing here checks what `to` holds
+/// (that is the rules' `entry`), so a path also exists for a move `apply` would refuse there.
+pub fn move_path(
+    board: &dyn Board,
+    from: TileId,
+    to: TileId,
+    own: impl Fn(TileId) -> bool,
+) -> Option<Vec<TileId>> {
+    if from.index() >= board.tile_count() || to.index() >= board.tile_count() {
+        return None;
+    }
+    let walk = Walk::from(board, from, own);
+    let (steps, _) = walk.reach[to.index()]?;
+    let mut path = vec![to];
+    let mut here = to;
+    while here != from {
+        let (_, via) = walk.reach[here.index()]?;
+        path.push(via);
+        here = via;
+    }
+    path.reverse();
+    debug_assert_eq!(path.len() as u32, steps + 1, "one tile per step");
+    Some(path)
+}
+
+/// One breadth-first search of R-UNIT-04 from a tile: per tile, the fewest steps that reach it
+/// and the tile that step came from. Both [`reachable`] and [`move_path`] read it, so the range
+/// and the way drawn can never disagree.
+struct Walk {
+    /// `(steps, previous tile)` per tile id; `None` out of range and for the start itself.
+    reach: Vec<Option<(u32, TileId)>>,
+}
+
+impl Walk {
+    /// The walk from `from`, at most `MOVE_RANGE_OWN` steps through `own` tiles and then one
+    /// step onto any other tile.
+    fn from(board: &dyn Board, from: TileId, own: impl Fn(TileId) -> bool) -> Self {
+        let n = board.tile_count();
+        // Breadth-first through the territory: tiles leave the queue in non-decreasing step
+        // order, so the first step count written for a tile is its minimum.
+        let mut inside: Vec<Option<(u32, TileId)>> = vec![None; n];
+        let mut claim: Vec<Option<(u32, TileId)>> = vec![None; n];
+        inside[from.index()] = Some((0, from));
+        let mut queue = VecDeque::from([from]);
+        while let Some(id) = queue.pop_front() {
+            let (walked, _) = inside[id.index()].expect("queued tiles have a step count");
+            for &next in board.neighbors(id) {
+                let k = next.index();
+                if own(next) {
+                    if inside[k].is_none() && walked < MOVE_RANGE_OWN {
+                        inside[k] = Some((walked + 1, id));
+                        queue.push_back(next);
+                    }
+                } else if claim[k].is_none() {
+                    claim[k] = Some((walked + MOVE_RANGE_CLAIM, id));
                 }
-            } else if claim[k].is_none() {
-                claim[k] = Some(walked + MOVE_RANGE_CLAIM);
             }
         }
+        let reach = (0..n)
+            .map(|k| {
+                let id = TileId(k as u32);
+                if id == from {
+                    None
+                } else if own(id) {
+                    inside[k]
+                } else {
+                    claim[k]
+                }
+            })
+            .collect();
+        Self { reach }
     }
-    (0..n)
-        .map(|k| {
-            let id = TileId(k as u32);
-            if id == from {
-                None
-            } else if own(id) {
-                inside[k]
-            } else {
-                claim[k]
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -307,6 +358,27 @@ mod tests {
             );
             assert_eq!(s, state, "refused 16 → {to} leaves the state untouched");
         }
+    }
+
+    #[test]
+    fn r_unit_04_move_path_walks_the_territory_then_steps_out() {
+        let (board, state) = snake();
+        let own = |t: TileId| state.tile(t).owner == Some(Faction::Red);
+        let path = |to: u32| {
+            move_path(&board, TileId(16), TileId(to), own)
+                .map(|p| p.iter().map(|t| t.0).collect::<Vec<_>>())
+        };
+        // Round the arc, never across the foreign middle.
+        assert_eq!(path(11), Some(vec![16, 17, 18, 15, 11]));
+        assert_eq!(path(10), Some(vec![16, 17, 18, 15, 10]));
+        assert_eq!(path(12), Some(vec![16, 12]));
+        assert_eq!(path(14), Some(vec![16, 17, 14]));
+        // Out of range, the start itself, off the board.
+        assert_eq!(path(9), None);
+        assert_eq!(path(6), None);
+        assert_eq!(path(16), None);
+        assert_eq!(move_path(&board, TileId(16), TileId(19), own), None);
+        assert_eq!(move_path(&board, TileId(19), TileId(16), own), None);
     }
 
     #[test]
@@ -1115,6 +1187,21 @@ mod tests {
                                 .filter(|&(to, _)| may_end_on(&state, u, to))
                                 .collect();
                         prop_assert_eq!(&reach, &oracle, "from {}", from);
+                    }
+                }
+                if let Some(u) = mover {
+                    let own = |t: TileId| state.tile(t).owner == Some(u.owner);
+                    for &(to, steps) in &reach {
+                        let path = move_path(&board, from, to, own).expect("a listed move has a path");
+                        prop_assert_eq!(path.len() as u32, steps + 1, "{} → {}: {:?}", from, to, path);
+                        prop_assert_eq!(path.first(), Some(&from));
+                        prop_assert_eq!(path.last(), Some(&to));
+                        for w in path.windows(2) {
+                            prop_assert!(board.neighbors(w[0]).contains(&w[1]), "{:?} is not a walk", path);
+                        }
+                        for &t in &path[1..path.len() - 1] {
+                            prop_assert!(own(t), "{} → {} crosses foreign {}: {:?}", from, to, t, path);
+                        }
                     }
                 }
                 for to in state.ids() {

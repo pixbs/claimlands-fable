@@ -74,6 +74,25 @@ fn startup_size(at_creation: (u32, u32), now: (u32, u32)) -> (u32, u32) {
     }
 }
 
+/// Moves `planet` to `snapshot`, animating `events` on the way unless `reduced` motion asks for
+/// every change at once.
+fn animate(
+    renderer: &mut Renderer,
+    gpu: &Gpu,
+    planet: &mut Planet,
+    snapshot: cl_model::WorldSnapshot,
+    events: &[Event],
+    windows: &[Option<crate::follow::Window>],
+    reduced: bool,
+) {
+    if reduced {
+        let dirty = Dirty::between(&planet.world().snapshot, &snapshot);
+        planet.update(renderer, &gpu.device, &gpu.queue, snapshot, &dirty);
+    } else {
+        planet.animate(renderer, &gpu.device, &gpu.queue, snapshot, events, windows);
+    }
+}
+
 /// egui state bound to one window and one surface format.
 struct EguiLayer {
     ctx: egui::Context,
@@ -107,6 +126,11 @@ pub struct App {
     pacer: Pacer,
     motion: ReducedMotion,
     follow: Follow,
+    /// The time of the frame drawn last, on the clock that stands still while the app is paused:
+    /// what the camera and the animations are timed against between two frames.
+    shown_ms: f64,
+    /// Changes handed to [`App::play`] since the last frame, brought on screen in the next one.
+    plays: Vec<Play>,
     /// The surf's frame, kept here rather than per world: every cached size shows the same surf,
     /// so a size brought back on screen does not show the frame it was left at.
     surf_frame: u32,
@@ -133,6 +157,13 @@ pub struct App {
     /// The worlds a replay on screen replaced, put back when the viewer closes; `None` while no
     /// replay is on screen.
     live: Option<Live>,
+}
+
+/// A change of the world waiting for the next frame: [`App::play`]'s arguments.
+struct Play {
+    snapshot: cl_model::WorldSnapshot,
+    events: Vec<Event>,
+    by_human: bool,
 }
 
 /// What the scene showed before a replay took it over.
@@ -239,6 +270,8 @@ impl App {
             pacer: Pacer::new(now_ms(), motion.get()),
             follow: Follow::new(motion.get()),
             motion,
+            shown_ms: 0.0,
+            plays: Vec::new(),
             surf_frame: 0,
             input: Input::default(),
             cursor: (0.0, 0.0),
@@ -307,7 +340,85 @@ impl App {
             &planet.world().sphere,
             by_human,
             self.trackball.orientation,
+            self.shown_ms,
         );
+    }
+
+    /// Shows a played command or turn: the world on screen moves to `snapshot`, the state after
+    /// `events`, and the units those events touched walk, drop, hop and sink on the way there
+    /// ([`crate::motion`]) while everything else is there at once. The camera follows as
+    /// [`App::watch`] does, and each animation plays while the camera shows its tile, so an
+    /// opponent's turn stays within the follow's budget (R-TURN-04). A command played while
+    /// earlier animations still run finishes them first; under reduced motion every change shows
+    /// at once.
+    ///
+    /// This is [`App::watch`] together with bringing the scene up to date: a session loop calls
+    /// it after each command, undo aside (an undo has no events and jumps). The change is applied
+    /// in the next frame, where the GPU is at hand, or once the replay viewer has given the scene
+    /// back. A `snapshot` of another world than the one cached for its size replaces that world
+    /// without animating.
+    pub fn play(&mut self, snapshot: cl_model::WorldSnapshot, events: Vec<Event>, by_human: bool) {
+        self.plays.push(Play {
+            snapshot,
+            events,
+            by_human,
+        });
+    }
+
+    /// Brings on screen what [`App::play`] queued. While a replay holds the scene the changes
+    /// wait: closing the viewer puts back the live world they apply to.
+    fn apply_plays(&mut self, gpu: &Gpu) {
+        if self.live.is_some() {
+            return;
+        }
+        for Play {
+            snapshot,
+            events,
+            by_human,
+        } in std::mem::take(&mut self.plays)
+        {
+            let n = snapshot.frequency;
+            let same_world = self
+                .planets
+                .get(&n)
+                .is_some_and(|p| p.world().snapshot.seed == snapshot.seed);
+            if !same_world {
+                let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref())
+                else {
+                    return;
+                };
+                let world = World::build(cl_hexsphere::HexSphere::build(n), snapshot);
+                let planet =
+                    Planet::new(renderer, &gpu.device, &gpu.queue, Rc::clone(shared), world);
+                self.planets.insert(n, planet);
+                self.show(gpu, n);
+                self.follow.interrupt();
+                continue;
+            }
+            if n != self.active {
+                self.show(gpu, n);
+            }
+            let (Some(renderer), Some(planet)) = (self.renderer.as_mut(), self.planets.get_mut(&n))
+            else {
+                return;
+            };
+            let windows = self.follow.watch(
+                &events,
+                &planet.world().sphere,
+                by_human,
+                self.trackball.orientation,
+                self.shown_ms,
+            );
+            animate(
+                renderer,
+                gpu,
+                planet,
+                snapshot,
+                &events,
+                &windows,
+                self.motion.get(),
+            );
+        }
     }
 
     /// Whether the camera is still following moves handed to [`App::watch`]. The session loop can
@@ -440,6 +551,13 @@ impl App {
     /// exists, and forgets the hovered and picked tiles, which belonged to the old tiling.
     fn show(&mut self, gpu: &Gpu, n: u8) {
         let n = n.clamp(MIN_FREQUENCY, MAX_FREQUENCY);
+        // The world going off screen shows the end of its animation: brought back, it is still.
+        if n != self.active
+            && let (Some(renderer), Some(old)) =
+                (self.renderer.as_mut(), self.planets.get_mut(&self.active))
+        {
+            old.finish_motion(renderer, &gpu.device);
+        }
         if !self.planets.contains_key(&n) {
             self.build(gpu, n, default_seed(n));
         }
@@ -578,6 +696,8 @@ impl App {
             .get(&n)
             .is_some_and(|p| p.world().snapshot.seed == snapshot.seed);
         if !same_world {
+            // A world built afresh has nothing to animate from.
+            self.viewer.take_played();
             let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref())
             else {
                 return;
@@ -600,9 +720,27 @@ impl App {
         else {
             return;
         };
-        let dirty = Dirty::between(&planet.world().snapshot, &snapshot);
-        if !dirty.is_clean() {
-            planet.update(renderer, &gpu.device, &gpu.queue, snapshot, &dirty);
+        // Autoplay animates what it plays, as a match would show it; any other move of the
+        // replay jumps. The camera stays where the viewer put it.
+        match self.viewer.take_played() {
+            Some(events) => {
+                let windows = vec![None; events.len()];
+                animate(
+                    renderer,
+                    gpu,
+                    planet,
+                    snapshot,
+                    &events,
+                    &windows,
+                    self.motion.get(),
+                );
+            }
+            None => {
+                let dirty = Dirty::between(&planet.world().snapshot, &snapshot);
+                if !dirty.is_clean() || planet.animating() {
+                    planet.update(renderer, &gpu.device, &gpu.queue, snapshot, &dirty);
+                }
+            }
         }
     }
 
@@ -733,6 +871,7 @@ impl App {
             return;
         };
         let tick = paced.tick;
+        self.shown_ms = paced.shown_ms;
         self.follow.set_reduced(reduced);
         self.ensure_egui(&window, gpu);
         self.ensure_scene(gpu);
@@ -753,6 +892,7 @@ impl App {
         }
         let replay_info = self.viewer.info();
         self.apply_taps(gpu, false);
+        self.apply_plays(gpu);
         let over_ui = self.over_hud(self.cursor);
         self.update_hover(gpu, over_ui);
         let info = self.hud_info(gpu);
@@ -794,6 +934,8 @@ impl App {
             planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());
             planet.set_camera_distance(&gpu.queue, self.camera.distance());
+            // Units on their way are posed before the stars, which ride with them.
+            planet.set_motion(renderer, &gpu.device, &gpu.queue, paced.shown_ms, reduced);
             // The stars face the camera from the planet's frame and turn on the star clock.
             let mount = self
                 .trackball
@@ -802,6 +944,7 @@ impl App {
                 .map(f64::from);
             planet.set_stars(
                 renderer,
+                &gpu.device,
                 &gpu.queue,
                 StarPose {
                     mount,
@@ -1204,7 +1347,7 @@ mod tests {
         let mut app = App::new(WindowAttributes::default());
         let sphere = cl_hexsphere::HexSphere::build(4);
         app.follow
-            .watch(&[moved(40)], &sphere, false, app.trackball.orientation);
+            .watch(&[moved(40)], &sphere, false, app.trackball.orientation, 0.0);
         assert!(app.following());
         let before = app.trackball.orientation;
         // A tap: pressed and released between two frames.
