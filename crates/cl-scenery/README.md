@@ -23,7 +23,7 @@ does not have.
 | `build_capitals(&sphere, &frames, &snapshot, px)` -> `Option<Capitals>` (one mesh, and per castle its tile, plan, seed variant, banner vertex range, base and up); `Capitals::retint(&snapshot)`, `Capitals::top(tile)` (pole top, for the star), `capital_refresh(&before, &after)` -> `CapitalRefresh` | `capital.js` (design pack) | ported |
 | `generate(seed, Selection)` -> `Option<Plan>`, `validate`, `inside`, `overlap`, `castle_hash`; `castle_parts(&plan)` -> `Vec<Part>`; `capital_plan`, `capital_seed`, `banner_tone`, `CASTLE_TOP_MAX_WP` (14 WP, the highest pole top) | `capital-layout.js`, the part list of `capital.js` | ported |
 | `build_units(&snapshot, &frames, &look)` -> `MeshData`: every unit figure, `face_tile` per triangle; `UnitLook` (pawn look A/B, faction tints), `cover_top`, `unit_floor`, `unit_height`, `subject_top` | `reference/designs/pawn-a.js`, `pawn-b.js`, `warrior.js`, `knight.js` | ported |
-| `build_stars(&snapshot, &frames, &look, capitals, mount, seconds)` -> `MeshData`: one star per R-UI-01/R-UI-02 tile, turned for one frame; `StarClock`, `star_spin`, `star_lift` | `reference/designs/star.js` | ported |
+| `build_stars(&snapshot, &frames, &look, capitals, mount, seconds)` -> `MeshData`: one star per R-UI-01/R-UI-02 tile, turned for one frame; the same split in two for a per-frame turn: `StarPlaces::place(&snapshot, &frames, &look, capitals)` once per change, then `StarPlaces::pose(mount, seconds, &mut mesh)` every frame into a reused mesh (same vertex count for every pose, `vertex_count`, `tiles`); `StarClock`, `star_spin`, `star_lift` | `reference/designs/star.js` | ported |
 | `build_border(&sphere, &frames, &snapshot)` (outline ribbons, positions only), `cover_lift(&frames, &snapshot, tile)`, `hover_ring(&sphere, &frames, &snapshot, tile)` -> one `[f32; 3]` per corner for a line loop, `paint_tile(&mut terrain, &snapshot, tile)` (one tile whose owner changed) / `paint_territory(&mut terrain, &snapshot)` (every tile, after a terrain rebuild) / `territory_tint(owned)`, `TERRITORY_COLOR`, `HOVER_COLOR` | `rebuildBorder`, `coverLift`, `setRing`, `paintTile` | ported |
 | `build_space(w, h)` -> `Space` (vignette, star quads, `Star` list), `step_stars(&mut colors, &list, t)` | `buildSpace`, `stepStars` | ported |
 | `pick(&Ray, &terrain)` -> `Option<TileId>`, `Ray::new(origin, direction)` (planet space) | `pickTile`: `Raycaster.intersectObjects([mesh, walls])`, then `faceTile` / `wallTile` | ported |
@@ -128,7 +128,8 @@ Units and stars are tested on counts and placement: each figure's approved heigh
 count, Pawn A's cap meeting the skin at 6 without overlap, the shield's inward 20-degree turn, a
 unit's floor and top over every cover, the cover bounds against forests, villages and farmland
 grown for 24 seeds at three frequencies, the capital star's anchor, R-UI-01/R-UI-02 visibility, and
-the star's orientation at 0, 2, 4 and 8 seconds on two camera mounts.
+the star's orientation at 0, 2, 4 and 8 seconds on two camera mounts, and a pose into a used mesh
+equal to a fresh `build_stars` without reallocating.
 `tests/pick.rs` picks on the three fixture worlds, whose geometry it first pins to the prototype's
 hashes: a ray down through every tile centre returns that tile, a ray square onto every cliff
 triangle returns the tile above it, and 4000 camera rays per world agree with an independent

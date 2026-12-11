@@ -144,3 +144,9 @@ game. `cl-scenery/src/units.rs` and `stars.rs` hold the constants.
 | Unit and capital on one tile | one star, above the unit, shown for either flag | the unit stands over the castle; two stars would stack into each other |
 | Star mount | `build_stars` takes the camera's orientation in the planet's frame as a quaternion and rebuilds the star mesh per frame | the planet turns under a fixed camera, so the mount must be expressed in the frame the mesh is drawn in |
 | Reduced motion | `StarClock::advance` does not move under reduced motion; the star keeps its last angle | matches the pack's viewer, which pauses the spin rather than hiding the star |
+
+The app draws both (#130) like the castles: flat vertex colour through the back-face-culled Lambert
+material in the world pass, so depth, lighting and the pixel-scaled target are the castles' own.
+The unit mesh is rebuilt and the stars placed again only when a rule event or an edit reaches them
+(`cl-app` `Dirty`); the star mesh is then posed every frame for the camera and `StarClock`
+(`StarPlaces::pose`), rewriting its buffer in place.

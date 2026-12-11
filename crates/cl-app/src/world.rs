@@ -5,9 +5,9 @@ use cl_hexsphere::{Frames, HexSphere, compute_tile_frames, tiles_around};
 use cl_model::{MeshData, TileId, WorldSnapshot};
 use cl_pixelart::{Atlas, build_terrain_atlas};
 use cl_scenery::{
-    CapitalRefresh, Capitals, Fields, Forest, Houses, Ray, Terrain, build_border, build_capitals,
-    build_fields, build_forest, build_houses, build_terrain, capital_refresh, hover_ring,
-    paint_territory, paint_tile, pick,
+    CapitalRefresh, Capitals, Fields, Forest, Houses, Ray, StarPlaces, Terrain, UnitLook,
+    build_border, build_capitals, build_fields, build_forest, build_houses, build_terrain,
+    build_units, capital_refresh, hover_ring, paint_territory, paint_tile, pick,
 };
 use cl_ui::{FieldCount, Readout, TileLine, TownCount, WoodCount};
 
@@ -36,6 +36,11 @@ pub struct World {
     pub capitals: Option<Capitals>,
     /// The territory outline; empty when nothing is claimed.
     pub border: MeshData,
+    /// Every unit figure in its owner's colour; empty when no unit stands anywhere.
+    pub units: MeshData,
+    /// Where the availability stars stand (R-UI-01, R-UI-02). The mesh is posed for the camera
+    /// every frame ([`crate::Planet::set_stars`]); only the placement follows the snapshot.
+    pub stars: StarPlaces,
     /// Tiles a pawn crosses to circle the planet: the readout's `Around`. A property of the tiling,
     /// so no update changes it.
     pub around: u32,
@@ -56,6 +61,15 @@ pub struct Rebuilt {
     pub border: bool,
     /// The castles: rebuilt, or only their banners recoloured.
     pub capitals: bool,
+    /// The unit figures.
+    pub units: bool,
+    /// The star placement, so the star mesh changes size.
+    pub stars: bool,
+}
+
+/// The decided unit look (docs/design/visuals.md, #34): pawn A and the four faction tints.
+fn look() -> UnitLook {
+    UnitLook::default()
 }
 
 /// The world seed as the builders take it.
@@ -79,6 +93,8 @@ impl World {
         let (fields, forest, houses) = cover(&sphere, &frames, &snapshot);
         let border = build_border(&sphere, &frames, &snapshot);
         let capitals = build_capitals(&sphere, &frames, &snapshot, frames.px);
+        let units = build_units(&snapshot, &frames, &look());
+        let stars = StarPlaces::place(&snapshot, &frames, &look(), capitals.as_ref());
         let around = tiles_around(&sphere);
         Self {
             sphere,
@@ -91,6 +107,8 @@ impl World {
             houses,
             capitals,
             border,
+            units,
+            stars,
             around,
         }
     }
@@ -176,6 +194,7 @@ impl World {
         );
         let before = std::mem::replace(&mut self.snapshot, snapshot);
         let mut rebuilt = Rebuilt::default();
+        let mut place_stars = false;
         for build in dirty.plan(&self.snapshot) {
             match build {
                 Build::Frames => {
@@ -211,6 +230,13 @@ impl World {
                     self.border = build_border(&self.sphere, &self.frames, &self.snapshot);
                     rebuilt.border = true;
                 }
+                Build::Units => {
+                    self.units = build_units(&self.snapshot, &self.frames, &look());
+                    rebuilt.units = true;
+                }
+                // Placed below, once the castles whose pole tops the capital stars clear are
+                // up to date.
+                Build::Stars => place_stars = true,
             }
         }
         // Castles follow the snapshot itself, not the dirty plan: a castle depends only on its
@@ -227,7 +253,18 @@ impl World {
                 self.capitals =
                     build_capitals(&self.sphere, &self.frames, &self.snapshot, self.frames.px);
                 rebuilt.capitals = true;
+                // A rebuilt castle can stand taller or lower, and its star with it.
+                place_stars = true;
             }
+        }
+        if place_stars {
+            self.stars = StarPlaces::place(
+                &self.snapshot,
+                &self.frames,
+                &look(),
+                self.capitals.as_ref(),
+            );
+            rebuilt.stars = true;
         }
         rebuilt
     }
@@ -253,7 +290,8 @@ fn cover(
 mod tests {
     use cl_level::Level;
     use cl_model::{Cover, Faction, TileId};
-    use cl_rules::Command;
+    use cl_noise::Mulberry32;
+    use cl_rules::{Command, Event, GameState, reachable};
     use cl_session::Session;
     use cl_worldgen::generate_world;
     use proptest::prelude::*;
@@ -298,6 +336,12 @@ mod tests {
         }
         if incremental.capitals != full.capitals {
             wrong.push("capitals");
+        }
+        if incremental.units != full.units {
+            wrong.push("units");
+        }
+        if incremental.stars != full.stars {
+            wrong.push("stars");
         }
         assert!(
             wrong.is_empty(),
@@ -415,6 +459,8 @@ mod tests {
             Rebuilt {
                 tint: true,
                 border: true,
+                units: true,
+                stars: true,
                 ..Rebuilt::default()
             },
             "owner of {t}"
@@ -519,6 +565,8 @@ mod tests {
                 atlas: true,
                 cover: true,
                 border: true,
+                units: true,
+                stars: true,
                 ..Rebuilt::default()
             }
         );
@@ -531,6 +579,8 @@ mod tests {
                 terrain: true,
                 cover: true,
                 border: true,
+                units: true,
+                stars: true,
                 ..Rebuilt::default()
             }
         );
@@ -589,6 +639,173 @@ mod tests {
             &World::build(session.board().clone(), session.snapshot()),
             "undo",
         );
+    }
+
+    /// Four factions on a frequency-2 world, each with a capital and every kind of unit between
+    /// them, on every kind of cover a unit can stand on. Red moves first.
+    const ARMIES: &str = "CL1;n=2;seed=0;players=4;human=RYGB;\
+        tiles=0-41L,0-41N,0CR,1ER,2ERp,3FRw,4OGk,5CY,6EYp,7EYk,8FYw,10CG,11EGp,12FGk,\
+        20CB,21EBp,22FBw,23TBk";
+
+    /// The tiles that show a star in `snapshot`: a unit that can act, or a capital that can build.
+    fn available(snapshot: &WorldSnapshot) -> Vec<TileId> {
+        snapshot
+            .ids()
+            .filter(|&id| {
+                let t = snapshot.tile(id);
+                t.can_build || t.unit.is_some_and(|u| u.can_act)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn r_ui_01_r_ui_02_units_are_drawn_and_the_stars_stand_over_what_can_act_or_build() {
+        let session = Session::start(Level::parse(ARMIES).unwrap()).unwrap();
+        let snapshot = session.snapshot();
+        let w = World::build(session.board().clone(), snapshot.clone());
+        // Every unit is drawn, and nothing else is.
+        let mut drawn: Vec<TileId> = w.units.face_tile.clone();
+        drawn.dedup();
+        let standing: Vec<TileId> = snapshot
+            .ids()
+            .filter(|&id| snapshot.tile(id).unit.is_some())
+            .collect();
+        assert_eq!(drawn, standing);
+        assert!(!w.units.is_empty());
+        w.units.validate().unwrap();
+        // Red's units and its capital show stars; the other factions wait for their turns.
+        let stars: Vec<TileId> = w.stars.tiles().collect();
+        assert_eq!(stars, available(&snapshot));
+        assert!(stars.contains(&TileId(0)), "Red's capital can build");
+        assert!(stars.contains(&TileId(2)) && stars.contains(&TileId(3)));
+        assert!(!stars.contains(&TileId(5)) && !stars.contains(&TileId(6)));
+        let mut mesh = MeshData::default();
+        w.stars.pose([0.0, 0.0, 0.0, 1.0], 1.0, &mut mesh);
+        assert!(!mesh.is_empty());
+        assert_eq!(mesh.vertex_count(), w.stars.vertex_count());
+        mesh.validate().unwrap();
+    }
+
+    #[test]
+    fn unit_and_turn_events_bring_the_units_and_stars_up_to_date() {
+        let mut session = Session::start(Level::parse(ARMIES).unwrap()).unwrap();
+        let mut w = World::build(session.board().clone(), session.snapshot());
+        let commands = [
+            // A pawn moves, a warrior is promoted, a pawn is recruited, then the turn passes.
+            Command::MoveUnit {
+                from: TileId(2),
+                to: TileId(1),
+            },
+            Command::Upgrade { at: TileId(3) },
+            Command::RecruitPawn { at: TileId(2) },
+            Command::EndTurn,
+        ];
+        for command in commands {
+            let events = session
+                .apply(command)
+                .unwrap_or_else(|e| panic!("{command:?}: {e}"));
+            w.update(session.snapshot(), &Dirty::from_events(&events));
+            assert_same(
+                &w,
+                &World::build(session.board().clone(), session.snapshot()),
+                &format!("after {command:?}"),
+            );
+            assert_eq!(
+                w.stars.tiles().collect::<Vec<_>>(),
+                available(&w.snapshot),
+                "after {command:?}"
+            );
+        }
+        // The turn passed to Yellow, whose units now carry the stars.
+        assert!(w.stars.tiles().any(|t| t == TileId(5)));
+    }
+
+    /// One legal-looking command for the faction to move, drawn from `stream`: a move to a tile the
+    /// unit can reach, a recruit, an upgrade, a field or a town on an own tile, or the end of the
+    /// turn. The rules may still refuse it (a purse too thin); the caller skips those.
+    fn random_command(state: &GameState, board: &HexSphere, stream: &mut Mulberry32) -> Command {
+        let mut pick = |n: usize| (stream.next_f64() * n as f64) as usize;
+        let own: Vec<TileId> = state
+            .ids()
+            .filter(|&id| state.tile(id).owner == Some(state.current))
+            .collect();
+        let ready: Vec<TileId> = own
+            .iter()
+            .copied()
+            .filter(|&id| state.tile(id).unit.is_some_and(|u| !u.acted))
+            .collect();
+        match pick(8) {
+            0..=3 if !ready.is_empty() => {
+                let from = ready[pick(ready.len())];
+                let reach = reachable(state, board, from);
+                match reach.get(pick(reach.len().max(1))) {
+                    Some(&(to, _)) => Command::MoveUnit { from, to },
+                    None => Command::EndTurn,
+                }
+            }
+            4 if !own.is_empty() => Command::RecruitPawn {
+                at: own[pick(own.len())],
+            },
+            5 if !ready.is_empty() => Command::Upgrade {
+                at: ready[pick(ready.len())],
+            },
+            6 if !own.is_empty() => Command::BuildField {
+                at: own[pick(own.len())],
+            },
+            _ => Command::EndTurn,
+        }
+    }
+
+    #[test]
+    fn a_long_seeded_match_keeps_units_and_stars_up_to_date_by_events_alone() {
+        let mut session = Session::start(Level::parse(ARMIES).unwrap()).unwrap();
+        let mut w = World::build(session.board().clone(), session.snapshot());
+        let mut stream = Mulberry32::new(2024.0);
+        let mut seen = Vec::new();
+        for step in 0..600 {
+            let command = random_command(session.state(), session.board(), &mut stream);
+            let Ok(events) = session.apply(command) else {
+                continue;
+            };
+            seen.extend(events.iter().map(std::mem::discriminant));
+            w.update(session.snapshot(), &Dirty::from_events(&events));
+            assert_eq!(w.snapshot, session.snapshot());
+            let full = World::build(session.board().clone(), session.snapshot());
+            assert_eq!(w.units, full.units, "units after step {step}: {command:?}");
+            assert_eq!(w.stars, full.stars, "stars after step {step}: {command:?}");
+        }
+        // The match went through every kind of event that moves a unit or a star.
+        let kinds = [
+            Event::UnitCreated {
+                tile: TileId(0),
+                kind: cl_model::UnitKind::Pawn,
+            },
+            Event::UnitUpgraded {
+                tile: TileId(0),
+                kind: cl_model::UnitKind::Pawn,
+            },
+            Event::UnitMoved {
+                from: TileId(0),
+                to: TileId(0),
+            },
+            Event::TurnStarted {
+                faction: Faction::Red,
+                turn: 0,
+            },
+            Event::TreasuryChanged {
+                capital: TileId(0),
+                gold: 0,
+                wheat: 0,
+            },
+            Event::OwnerChanged {
+                tile: TileId(0),
+                from: None,
+                to: None,
+            },
+        ];
+        for k in &kinds {
+            assert!(seen.contains(&std::mem::discriminant(k)), "no {k:?}");
+        }
     }
 
     /// A coastal land tile and every tile within two steps of it. Random tiles of the whole world

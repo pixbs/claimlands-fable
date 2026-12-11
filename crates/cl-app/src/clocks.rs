@@ -1,5 +1,6 @@
 //! The animation clocks of prototype section 8 (`frame`, `stepSky`, `stepStars`): the surf, the star
-//! flicker and the cloud drift.
+//! flicker and the cloud drift; and the game's own [`StarClock`], which turns the availability
+//! stars (R-UI-01, R-UI-02).
 //!
 //! None of them reads a clock. Each is a small state that the redraw advances with the time of the
 //! frame, so what it does is a function of the frame times it has been fed and nothing else — which
@@ -15,7 +16,7 @@
 //! ([`crate::Planet::set_camera_distance`]), and it keeps following it under reduced motion.
 
 use cl_pixelart::{CLOUD_DRIFT, FOAM_FRAMES, drift_offset};
-use cl_scenery::FLICKER_MS;
+use cl_scenery::{FLICKER_MS, StarClock};
 
 /// The surf steps one frame every this many milliseconds: a deliberate seven frames a second.
 pub const FOAM_MS: f64 = 140.0;
@@ -129,17 +130,23 @@ pub struct Tick {
     pub stars: Option<f64>,
     /// The sky's texture offset, every frame.
     pub sky: f64,
+    /// The availability stars' [`StarClock`] reading, in seconds into their turn, every frame.
+    pub spin: f64,
 }
 
 /// Every animation clock, advanced once per frame.
 ///
 /// Reduced motion stops the drift, the flicker and the surf, as the prototype does; the stars keep
-/// their built brightness and the surf its first frame.
+/// their built brightness and the surf its first frame. It also stops the availability stars'
+/// turn, which holds the angle it had, as the reference pack's viewer pauses it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Clocks {
     surf: Surf,
     stars: Stepper,
     sky: Drift,
+    spin: StarClock,
+    /// Time of the previous frame, in milliseconds: the star clock moves by the frame's length.
+    at: f64,
     reduced: bool,
 }
 
@@ -150,6 +157,8 @@ impl Clocks {
             surf: Surf::default(),
             stars: Stepper::new(FLICKER_MS),
             sky: Drift::new(now),
+            spin: StarClock::default(),
+            at: now,
             reduced,
         }
     }
@@ -162,17 +171,24 @@ impl Clocks {
     /// Advances every clock to the frame at `now`, in milliseconds.
     pub fn advance(&mut self, now: f64) -> Tick {
         let sky = self.sky.advance(now, !self.reduced);
+        // `StarClock` holds still under reduced motion and ignores a frame clock that stood still
+        // or ran backwards, so it takes the raw step.
+        self.spin.advance((now - self.at) / 1000.0, self.reduced);
+        self.at = now;
+        let spin = self.spin.seconds();
         if self.reduced {
             return Tick {
                 surf: None,
                 stars: None,
                 sky,
+                spin,
             };
         }
         Tick {
             surf: self.surf.advance(now),
             stars: self.stars.tick(now).then_some(now),
             sky,
+            spin,
         }
     }
 }
@@ -182,6 +198,7 @@ impl Clocks {
 mod tests {
     use super::*;
     use cl_pixelart::CLOUD_TEX_W;
+    use cl_scenery::STAR_PERIOD_S;
 
     /// The frames, by index, on which a stepper of `period` fires over `n` frames `dt` apart,
     /// starting at `start`.
@@ -377,9 +394,36 @@ mod tests {
                 Tick {
                     surf: None,
                     stars: None,
-                    sky: 0.0
+                    sky: 0.0,
+                    spin: 0.0,
                 }
             );
+        }
+    }
+
+    #[test]
+    fn the_availability_stars_turn_with_frame_time_and_wrap_each_period() {
+        let mut c = Clocks::new(1000.0, false);
+        let dt = 1000.0 / 60.0;
+        let mut last = 0.0;
+        for i in 1..=60 {
+            let t = c.advance(1000.0 + f64::from(i) * dt);
+            assert!(t.spin > last, "frame {i} turns the star on");
+            last = t.spin;
+        }
+        assert!((last - 1.0).abs() < 1e-9, "one second of frames: {last}");
+        // Nine more seconds: past one eight-second turn, so the clock has wrapped.
+        let t = c.advance(1000.0 + 60.0 * dt + 9000.0);
+        assert!((t.spin - (10.0 - STAR_PERIOD_S)).abs() < 1e-9, "{}", t.spin);
+        // A frame clock that stood still leaves the star where it was.
+        assert_eq!(c.advance(1000.0 + 60.0 * dt + 9000.0).spin, t.spin);
+    }
+
+    #[test]
+    fn reduced_motion_holds_the_availability_stars_at_their_angle() {
+        let mut c = Clocks::new(0.0, true);
+        for i in 1..=600 {
+            assert_eq!(c.advance(f64::from(i) * 1000.0 / 60.0).spin, 0.0);
         }
     }
 

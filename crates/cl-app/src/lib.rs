@@ -20,7 +20,7 @@ pub use clocks::{Clocks, Drift, Stepper, Surf, Tick};
 pub use dirty::{Build, Dirty};
 pub use follow::Follow;
 pub use glow::{Halo, Placement, placement};
-pub use planet::{Layers, Planet, Shared};
+pub use planet::{Layers, Planet, Shared, StarPose};
 pub use space::Backdrop;
 pub use world::{Rebuilt, World};
 

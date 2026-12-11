@@ -6,6 +6,11 @@
 //! `toggleTerrain` recomputes the frames, refreshes the coast around the tile, rebuilds the terrain
 //! mesh, re-tints the territory, reparcels the cover and rebuilds the outline. [`Dirty`] collects
 //! the tiles a batch of [`Event`]s touched and [`Dirty::plan`] turns them into exactly that list.
+//!
+//! Units and the availability stars are the game's, not the prototype's. They follow the same
+//! plan: a unit event, or any change of level, cover or owner (a unit stands on its tile's cover
+//! top), rebuilds the unit mesh and places the stars again; a new turn or a treasury change can
+//! only move the availability flags, so it places the stars again and leaves the units alone.
 
 use std::collections::BTreeSet;
 
@@ -34,9 +39,15 @@ pub enum Build {
     Cover,
     /// `rebuildBorder`: the territory outline, which also rides at the height of the cover below.
     Border,
+    /// `build_units`: every unit figure, standing on its tile's cover top.
+    Units,
+    /// `StarPlaces::place`: which tiles show an availability star (R-UI-01, R-UI-02), and how high.
+    /// Last, because a capital's star clears its castle's own pole top.
+    Stars,
 }
 
-/// Tiles whose level, cover or owner changed since the scene was last brought up to date.
+/// Tiles whose level, cover or owner changed since the scene was last brought up to date, and
+/// whether the units or the availability stars did.
 ///
 /// Sets, not lists: a tile that changed twice in a batch is rebuilt once, and iteration is in tile
 /// order, so the plan does not depend on the order the events arrived in.
@@ -45,6 +56,10 @@ pub struct Dirty {
     levels: BTreeSet<TileId>,
     covers: BTreeSet<TileId>,
     owners: BTreeSet<TileId>,
+    /// A unit appeared, changed rank, moved or died, or the ground under one may have moved.
+    units: bool,
+    /// Which units can act or which capitals can build may have changed.
+    stars: bool,
 }
 
 impl Dirty {
@@ -57,8 +72,9 @@ impl Dirty {
         dirty
     }
 
-    /// Every tile whose level, cover or owner differs between `old` and `new`. For changes that
-    /// arrive without events: an undo or a replay restores a state rather than stepping to it.
+    /// Every tile whose level, cover or owner differs between `old` and `new`, and whether any unit
+    /// or availability flag does. For changes that arrive without events: an undo or a replay
+    /// restores a state rather than stepping to it.
     ///
     /// # Panics
     /// If the snapshots are of different worlds (frequency or seed): that is a new world, not an
@@ -83,6 +99,13 @@ impl Dirty {
             if a.owner != b.owner {
                 dirty.owner_changed(id);
             }
+            if a.unit.map(|u| (u.kind, u.owner)) != b.unit.map(|u| (u.kind, u.owner)) {
+                dirty.unit_changed();
+            }
+            if a.unit.map(|u| u.can_act) != b.unit.map(|u| u.can_act) || a.can_build != b.can_build
+            {
+                dirty.availability_changed();
+            }
         }
         dirty
     }
@@ -100,39 +123,61 @@ impl Dirty {
                 }
                 self.cover_changed(to);
             }
-            // TODO(#34): units and the availability stars are not drawn yet; their meshes take a
-            // flag here when they land. Turns, treasuries, hungry towns and victory are the HUD's
-            // alone.
-            Event::TurnStarted { .. }
-            | Event::TreasuryChanged { .. }
-            | Event::TownUnfed { .. }
-            | Event::UnitCreated { .. }
+            Event::UnitCreated { .. }
             | Event::UnitUpgraded { .. }
             | Event::UnitMoved { .. }
-            | Event::UnitDied { .. }
-            | Event::Victory { .. } => {}
+            | Event::UnitDied { .. } => self.unit_changed(),
+            // A new turn hands the units' actions to the next faction and its capitals' purses; a
+            // treasury change can make a capital able or unable to afford something.
+            Event::TurnStarted { .. } | Event::TreasuryChanged { .. } => {
+                self.availability_changed();
+            }
+            // Hungry towns and victory are the HUD's alone.
+            Event::TownUnfed { .. } | Event::Victory { .. } => {}
         }
     }
 
     /// A tile rose to land or sank to sea. No rule changes a level, so this has no event: the
-    /// sculpting tool calls it directly.
+    /// sculpting tool calls it directly. Units and stars stand on the tile's level, so they follow
+    /// it.
     pub fn level_changed(&mut self, tile: TileId) {
         self.levels.insert(tile);
+        self.unit_changed();
     }
 
-    /// A tile's cover changed.
+    /// A tile's cover changed. A unit stands on its cover's top and a capital's star over its
+    /// castle, so units and stars follow.
     pub fn cover_changed(&mut self, tile: TileId) {
         self.covers.insert(tile);
+        self.unit_changed();
     }
 
-    /// A tile's owner changed.
+    /// A tile's owner changed. A capture moves units and changes which capitals can build, so
+    /// units and stars follow.
     pub fn owner_changed(&mut self, tile: TileId) {
         self.owners.insert(tile);
+        self.unit_changed();
+    }
+
+    /// A unit appeared, changed rank, moved or died. Its star goes with it, so the stars follow.
+    pub fn unit_changed(&mut self) {
+        self.units = true;
+        self.availability_changed();
+    }
+
+    /// Which units can act or which capitals can build may have changed: the stars are placed
+    /// again, and nothing else is rebuilt.
+    pub fn availability_changed(&mut self) {
+        self.stars = true;
     }
 
     /// `true` when nothing has to be rebuilt.
     pub fn is_clean(&self) -> bool {
-        self.levels.is_empty() && self.covers.is_empty() && self.owners.is_empty()
+        self.levels.is_empty()
+            && self.covers.is_empty()
+            && self.owners.is_empty()
+            && !self.units
+            && !self.stars
     }
 
     /// The routines the prototype would run for these changes, once each, in its order. `snapshot`
@@ -165,8 +210,14 @@ impl Dirty {
         if terrain || !self.covers.is_empty() {
             plan.push(Build::Cover);
         }
-        if !self.is_clean() {
+        if terrain || !self.covers.is_empty() || !self.owners.is_empty() {
             plan.push(Build::Border);
+        }
+        if self.units {
+            plan.push(Build::Units);
+        }
+        if self.stars {
+            plan.push(Build::Stars);
         }
         plan
     }
@@ -175,7 +226,7 @@ impl Dirty {
 #[cfg(test)]
 #[allow(clippy::pedantic)]
 mod tests {
-    use cl_model::{Cover, Faction, Terrain, TileState, UnitKind};
+    use cl_model::{Cover, Faction, Terrain, TileState, UnitKind, UnitView};
     use cl_rules::DeathCause;
 
     use super::*;
@@ -201,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn owner_changed_tints_the_tile_and_rebuilds_the_border() {
+    fn owner_changed_tints_the_tile_and_rebuilds_the_border_units_and_stars() {
         let e = Event::OwnerChanged {
             tile: T,
             from: None,
@@ -209,13 +260,18 @@ mod tests {
         };
         assert_eq!(
             plan_of(e),
-            vec![Build::Tint(vec![T]), Build::Border],
+            vec![
+                Build::Tint(vec![T]),
+                Build::Border,
+                Build::Units,
+                Build::Stars
+            ],
             "{e:?}"
         );
     }
 
     #[test]
-    fn cover_changed_repaints_the_tile_refreshes_cover_and_rebuilds_the_border() {
+    fn cover_changed_repaints_the_tile_refreshes_cover_and_rebuilds_the_border_units_and_stars() {
         let e = Event::CoverChanged {
             tile: T,
             from: Cover::None,
@@ -223,7 +279,13 @@ mod tests {
         };
         assert_eq!(
             plan_of(e),
-            vec![Build::Repaint(vec![T]), Build::Cover, Build::Border],
+            vec![
+                Build::Repaint(vec![T]),
+                Build::Cover,
+                Build::Border,
+                Build::Units,
+                Build::Stars
+            ],
             "{e:?}"
         );
     }
@@ -236,30 +298,32 @@ mod tests {
         };
         assert_eq!(
             plan_of(e),
-            vec![Build::Repaint(vec![T, U]), Build::Cover, Build::Border],
+            vec![
+                Build::Repaint(vec![T, U]),
+                Build::Cover,
+                Build::Border,
+                Build::Units,
+                Build::Stars
+            ],
             "{e:?}"
         );
         let founded = Event::CapitalMoved { from: None, to: T };
         assert_eq!(
             plan_of(founded),
-            vec![Build::Repaint(vec![T]), Build::Cover, Build::Border],
+            vec![
+                Build::Repaint(vec![T]),
+                Build::Cover,
+                Build::Border,
+                Build::Units,
+                Build::Stars
+            ],
             "{founded:?}"
         );
     }
 
     #[test]
-    fn events_that_change_no_tile_dirty_nothing() {
-        let quiet = [
-            Event::TurnStarted {
-                faction: Faction::Red,
-                turn: 1,
-            },
-            Event::TreasuryChanged {
-                capital: T,
-                gold: 3,
-                wheat: -1,
-            },
-            Event::TownUnfed { tile: T },
+    fn unit_events_rebuild_the_units_and_place_the_stars_again() {
+        let events = [
             Event::UnitCreated {
                 tile: T,
                 kind: UnitKind::Pawn,
@@ -274,6 +338,38 @@ mod tests {
                 kind: UnitKind::Knight,
                 cause: DeathCause::Starved,
             },
+        ];
+        for e in events {
+            let dirty = Dirty::from_events(&[e]);
+            assert!(!dirty.is_clean(), "{e:?}");
+            assert_eq!(plan_of(e), vec![Build::Units, Build::Stars], "{e:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_turn_or_a_treasury_change_places_only_the_stars_again() {
+        let events = [
+            Event::TurnStarted {
+                faction: Faction::Red,
+                turn: 1,
+            },
+            Event::TreasuryChanged {
+                capital: T,
+                gold: 3,
+                wheat: -1,
+            },
+        ];
+        for e in events {
+            let dirty = Dirty::from_events(&[e]);
+            assert!(!dirty.is_clean(), "{e:?}");
+            assert_eq!(plan_of(e), vec![Build::Stars], "{e:?}");
+        }
+    }
+
+    #[test]
+    fn hungry_towns_and_victory_dirty_nothing() {
+        let quiet = [
+            Event::TownUnfed { tile: T },
             Event::Victory {
                 faction: Faction::Yellow,
             },
@@ -298,6 +394,8 @@ mod tests {
                 Build::Tint(vec![TileId(0), U]),
                 Build::Cover,
                 Build::Border,
+                Build::Units,
+                Build::Stars,
             ]
         );
         // Nothing owned: no tint, the rest unchanged.
@@ -309,6 +407,8 @@ mod tests {
                 Build::Terrain,
                 Build::Cover,
                 Build::Border,
+                Build::Units,
+                Build::Stars,
             ]
         );
     }
@@ -350,6 +450,8 @@ mod tests {
                 Build::Tint(vec![T, U]),
                 Build::Cover,
                 Build::Border,
+                Build::Units,
+                Build::Stars,
             ]
         );
         // The arrival order does not matter.
@@ -376,6 +478,8 @@ mod tests {
                 Build::Tint(vec![U]),
                 Build::Cover,
                 Build::Border,
+                Build::Units,
+                Build::Stars,
             ]
         );
     }
@@ -387,8 +491,6 @@ mod tests {
         new.tile_mut(TileId(1)).terrain = Terrain::Sea;
         new.tile_mut(T).cover = Cover::Forest;
         new.tile_mut(U).owner = Some(Faction::Red);
-        // The availability flag is drawn by the stars, not by the world builders.
-        new.tile_mut(TileId(5)).can_build = true;
 
         let mut expected = Dirty::default();
         expected.level_changed(TileId(1));
@@ -396,6 +498,53 @@ mod tests {
         expected.owner_changed(U);
         assert_eq!(Dirty::between(&old, &new), expected);
         assert!(Dirty::between(&old, &old).is_clean());
+    }
+
+    #[test]
+    fn between_tells_a_unit_change_from_an_availability_change() {
+        let pawn = |can_act| {
+            Some(UnitView {
+                kind: UnitKind::Pawn,
+                owner: Faction::Red,
+                can_act,
+            })
+        };
+        let mut old = snapshot(&[]);
+        old.tile_mut(T).unit = pawn(true);
+        let only_stars = vec![Build::Stars];
+        let units_and_stars = vec![Build::Units, Build::Stars];
+        let plan = |edit: &dyn Fn(&mut WorldSnapshot)| {
+            let mut new = old.clone();
+            edit(&mut new);
+            Dirty::between(&old, &new).plan(&new)
+        };
+        // The availability flags only move the stars.
+        assert_eq!(plan(&|s| s.tile_mut(T).unit = pawn(false)), only_stars);
+        assert_eq!(
+            plan(&|s| {
+                let t = s.tile_mut(U);
+                t.cover = Cover::Capital;
+                t.can_build = true;
+            })
+            .last(),
+            Some(&Build::Stars)
+        );
+        assert_eq!(
+            plan(&|s| s.tile_mut(U).can_build = true),
+            only_stars,
+            "the flag alone"
+        );
+        // A unit that came, went, moved, changed rank or changed hands rebuilds the units too.
+        assert_eq!(plan(&|s| s.tile_mut(T).unit = None), units_and_stars);
+        assert_eq!(plan(&|s| s.tile_mut(U).unit = pawn(false)), units_and_stars);
+        assert_eq!(
+            plan(&|s| s.tile_mut(T).unit.as_mut().unwrap().kind = UnitKind::Knight),
+            units_and_stars
+        );
+        assert_eq!(
+            plan(&|s| s.tile_mut(T).unit.as_mut().unwrap().owner = Faction::Blue),
+            units_and_stars
+        );
     }
 
     #[test]
