@@ -12,6 +12,7 @@ use crate::constants::{
     WARRIOR_UPGRADE_BASE_COST,
 };
 use crate::feeding::feed_towns;
+use crate::forest::grow_forests;
 use crate::movement::move_unit;
 use crate::state::{GameState, Treasury, Unit, territories};
 use crate::upkeep::pay_upkeep;
@@ -133,6 +134,17 @@ impl Request {
         Request::Town,
     ];
 
+    /// The request a purchase command makes, and its tile; `None` for moves and `EndTurn`.
+    pub(crate) fn of(command: Command) -> Option<(Request, TileId)> {
+        match command {
+            Command::Upgrade { at } => Some((Request::Upgrade, at)),
+            Command::RecruitPawn { at } => Some((Request::Pawn, at)),
+            Command::BuildField { at } => Some((Request::Field, at)),
+            Command::BuildTown { at } => Some((Request::Town, at)),
+            Command::MoveUnit { .. } | Command::EndTurn => None,
+        }
+    }
+
     /// The command that makes this request on `at`.
     pub(crate) fn command(self, at: TileId) -> Command {
         match self {
@@ -162,7 +174,8 @@ pub(crate) struct Purchase {
     goods: Goods,
     /// Capital of the paying territory.
     pub(crate) capital: TileId,
-    cost: i64,
+    /// Gold taken from the capital's treasury.
+    pub(crate) cost: i64,
 }
 
 /// Checks a purchase on `at` for the current faction without touching the state; `apply`
@@ -297,13 +310,13 @@ fn buy(state: &mut GameState, order: Purchase) -> Vec<Event> {
 
 /// R-TURN-02: for each territory of the faction that ends its turn, income (R-ECO-01..03), then
 /// unit upkeep and starvation (R-UNIT-02/03), then town feeding (R-ECO-04) from the wheat the
-/// units left, because wheat feeds units before towns (R-ECO-05). Then the victory check
-/// (R-VIC-01/02), which sees the board as the turn leaves it. The `EndTurn` that completes a full
-/// round increments `turn`. Finally the next living faction moves, unless the check named a
-/// winner: then the match ends on the winner's `Victory` event, without `TurnStarted`, and
-/// `current` stays the faction that ended the turn. Forest growth (R-FOR-03) is a backlog rule;
-/// it belongs before the victory check. A territory without a capital has no treasury and skips
-/// the economy until R-CAP-02 guarantees one.
+/// units left, because wheat feeds units before towns (R-ECO-05). The `EndTurn` that completes a
+/// full round then grows forests (R-FOR-03). Then the victory check (R-VIC-01/02), which sees the
+/// board as the turn leaves it, forests included. A full round increments `turn`. Finally the next
+/// living faction moves, unless the check named a winner: then the match ends on the winner's
+/// `Victory` event, without `TurnStarted`, and `current` stays the faction that ended the turn. A
+/// territory without a capital has no treasury and skips the economy until R-CAP-02 guarantees
+/// one.
 fn end_turn(state: &mut GameState, board: &dyn Board) -> Vec<Event> {
     let mut events = Vec::new();
     let ending = state.current;
@@ -348,6 +361,9 @@ fn end_turn(state: &mut GameState, board: &dyn Board) -> Vec<Event> {
     let pos = order.iter().position(|f| *f == ending).unwrap_or(0);
     let next = order[(pos + 1) % order.len()];
     let completes_round = (pos + 1) % order.len() == 0;
+    if completes_round {
+        events.extend(grow_forests(state, board));
+    }
     let victory = check_victory(state, ending);
     if completes_round {
         state.turn += 1;

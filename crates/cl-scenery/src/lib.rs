@@ -65,7 +65,8 @@ pub use space::{
 };
 pub use stars::{
     STAR_BACK, STAR_BOSS_WP, STAR_CLIP_WP, STAR_EDGE, STAR_FRONT, STAR_INNER_WP, STAR_PERIOD_S,
-    STAR_POINTS, STAR_RADIUS_WP, STAR_RIM_WP, StarClock, build_stars, star_lift, star_spin,
+    STAR_POINTS, STAR_RADIUS_WP, STAR_RIM_WP, StarClock, StarPlaces, build_stars, star_lift,
+    star_spin,
 };
 pub use terrain::{EDGE_HALF_PX, EDGE_LIFT, FOAM_LIFT, FOAM_V, Terrain, build_terrain};
 pub use units::{
