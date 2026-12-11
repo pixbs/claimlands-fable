@@ -292,7 +292,7 @@ fn contents(ui: &mut Ui, info: &VictoryInfo, width: f32) -> Option<VictoryAction
 #[allow(clippy::pedantic)]
 mod tests {
     use super::*;
-    use egui::{Event, Id, PointerButton, Pos2, RawInput, Rect, pos2};
+    use egui::{Event, Id, PointerButton, Pos2, RawInput, Rect, Shape, pos2};
 
     const PHONE: Rect = Rect::from_min_max(Pos2::ZERO, pos2(390.0, 844.0));
     const DESKTOP: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0));
@@ -494,6 +494,85 @@ mod tests {
                 None,
                 "off the panel on {screen:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_screen_is_drawn_at_full_strength_from_its_first_frame() {
+        // As the HUD's panels: egui's clock is the page's `performance.now()`, which the
+        // screenshot harness freezes, so a fade-in keyed on it would leave the screen faint
+        // there. Every frame here is at the same instant; the first is egui's invisible sizing
+        // pass, and from the next one on the scrim, the panel and its text are at full strength.
+        let info = info();
+        let ctx = context();
+        let scrim = Color32::from_rgba_unmultiplied(
+            theme::DEEP.r(),
+            theme::DEEP.g(),
+            theme::DEEP.b(),
+            SCRIM_ALPHA,
+        );
+        let mut palette = vec![
+            Color32::TRANSPARENT,
+            scrim,
+            theme::PANEL,
+            theme::LINE,
+            theme::MUTED,
+            theme::TEXT,
+            theme::GOLD,
+        ];
+        palette.extend(info.factions.iter().map(|t| tint(t.tint)));
+        fn flatten(shape: Shape, out: &mut Vec<Shape>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(s, out)),
+                other => out.push(other),
+            }
+        }
+        for n in 0..4 {
+            let input = RawInput {
+                screen_rect: Some(DESKTOP),
+                time: Some(0.0),
+                ..RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ctx| {
+                victory_ui(ctx, &info);
+            });
+            output.textures_delta.clear();
+            if n == 0 {
+                continue;
+            }
+            let mut shapes = Vec::new();
+            for clipped in output.shapes {
+                flatten(clipped.shape, &mut shapes);
+            }
+            let mut scrims = 0;
+            let mut texts = 0;
+            for shape in &shapes {
+                match shape {
+                    Shape::Rect(r) => {
+                        assert!(palette.contains(&r.fill), "frame {n}: fill in {r:?}");
+                        assert!(
+                            palette.contains(&r.stroke.color),
+                            "frame {n}: line in {r:?}"
+                        );
+                        scrims += usize::from(r.fill == scrim);
+                    }
+                    Shape::Text(t) => {
+                        texts += 1;
+                        assert_eq!(
+                            t.opacity_factor,
+                            1.0,
+                            "frame {n}: text {:?}",
+                            t.galley.text()
+                        );
+                        if let Some(c) = t.override_text_color {
+                            assert!(palette.contains(&c), "frame {n}: ink {c:?}");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert!(scrims > 0, "frame {n}: no scrim in {shapes:?}");
+            assert!(texts > 0, "frame {n}: no text in {shapes:?}");
         }
     }
 
