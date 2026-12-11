@@ -56,10 +56,42 @@ level shared today loads the same map in every future version. Ranges `a-b` are 
 
 Unknown keys, duplicate keys (except `ai`), out-of-range values, malformed entries, ids beyond
 `10n² + 2`, factions not in play, a faction both human and AI, and a resulting world that fails
-`WorldSnapshot::validate` (for example a capital without an owner) are all errors that name the
-offending field or tile. Nothing is silently ignored.
+`WorldSnapshot::validate` (for example a capital without an owner) are all errors. Each names the
+offending field (`LevelError::field`: a key, `version` for the leading tag, or the malformed field
+text) and, for tiles, the entry or the tile id. Nothing is silently ignored. `Level::validate` checks
+the same rules on a `Level` built in code, so every `Level` it accepts round-trips through the string.
 
-## Editor (M4)
+## Editor
 
-The MVP editor is a CLI in `xtask` (or a `cl-level` binary) that prints the string for a seed with
-optional edits and validates pasted strings; the in-game editor and level sharing come later.
+Status: decided. The MVP editor is `cargo xtask level` (`xtask/src/level.rs`); the in-game editor and
+level sharing come later. It parses and serialises through `cl-level` only, so it accepts exactly
+what the game accepts, and every string it prints is canonical and has been built into a world.
+
+| Command | Prints |
+|---|---|
+| `cargo xtask level new --n 8 --seed 1234 --players 3` | a new level: the defaults above plus the options; `--n` is required |
+| `cargo xtask level set LEVEL [options]` | LEVEL with the options applied; with no options, LEVEL in canonical form |
+| `cargo xtask level check LEVEL` | the canonical form on stdout; tile counts, and a note when the input was not canonical, on stderr |
+| `cargo xtask level show LEVEL` | the fields with AI defaults filled in, then a count per tile class (sea, land, each cover, each owner, unowned land, each faction's units) with the ids of classes of at most 24 tiles, and the factions without a capital |
+
+`LEVEL` is the string in quotes (`;` ends a shell command) or `-` to read it from stdin, so commands
+chain: `cargo xtask level new --n 4 | cargo xtask level set - --tile 7LCR | cargo xtask level show -`.
+
+| Option | Effect |
+|---|---|
+| `--name`, `--n`, `--seed`, `--players`, `--human`, `--land`, `--forest`, `--victory` | set that field; the value is written as in the string, e.g. `--victory majority:70,2` |
+| `--ai F:hH,iI` | add the profile of faction `F`, replacing an existing one; repeatable |
+| `--tile ENTRY` | append tile entries (`12LTRp`, `77-90L`, or several joined by `,`); repeatable, applied in order |
+| `--unset KEY` | drop a field first, restoring its default; `--unset tiles` and `--unset ai` drop every entry |
+
+Order of application: `--unset`, then the scalar fields, then `--ai`, then `--tile`; the result is
+parsed from scratch. A value containing `;` or an empty value is rejected before parsing, so an
+option cannot write a field other than its own. Errors exit with status 1 and name the field:
+
+```
+$ cargo xtask level set "CL1;n=8" --tile 12LL
+Error: level rejected: field `tiles`
+
+Caused by:
+    tiles: entry "12LL": terrain given twice
+```

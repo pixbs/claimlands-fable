@@ -38,6 +38,9 @@ checks the allow-list in `xtask/src/lint.rs` on every PR.
 | `cl-ui` | HUD, menus, debug panel, theme | model, egui |
 | `cl-app` | window and events, GPU start-up, input, scene sync, animation, entry points | all of the above |
 
+`xtask` is tooling and never ships; it may use `cl-model` and `cl-level` for the level editor
+(`cargo xtask level`).
+
 ## Data flow
 
 1. `cl-level` turns a level string into a `WorldSnapshot`; `cl-session` builds the `GameState`.

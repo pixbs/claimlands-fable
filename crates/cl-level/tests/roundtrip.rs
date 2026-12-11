@@ -111,6 +111,59 @@ fn level() -> impl Strategy<Value = Level> {
     })
 }
 
+/// Levels with every field drawn from a range wider than the format allows, so that valid and
+/// invalid levels both come up.
+fn loose_level() -> impl Strategy<Value = Level> {
+    let diff = (
+        0..1500u32,
+        0..1500u32,
+        prop::option::of(
+            prop::bool::ANY.prop_map(|b| if b { Terrain::Land } else { Terrain::Sea }),
+        ),
+        prop::option::of(Just(Cover::Town)),
+        prop::option::of(prop::option::of(faction())),
+        prop::option::of(Just(UnitKind::Pawn)),
+    )
+        .prop_map(|(from, to, terrain, cover, owner, unit)| TileDiff {
+            from,
+            to,
+            terrain,
+            cover,
+            owner,
+            unit,
+        });
+    (
+        prop::option::of("[A-Za-z0-9_.; -]{0,6}"),
+        0..=14u8,
+        0..=5u8,
+        prop::collection::vec(faction(), 0..=3),
+        prop::collection::vec((faction(), 0..=110u8, 0..=4u8), 0..=3),
+        (0..=110u8, 0..=110u8, 0..=101u8, 0..=101u8),
+        prop::collection::vec(diff, 0..=3),
+    )
+        .prop_map(
+            |(name, frequency, players, humans, ai, (land, forest, percent, turns), tiles)| Level {
+                name,
+                frequency,
+                seed: 7,
+                players,
+                humans,
+                ai: ai
+                    .into_iter()
+                    .map(|(faction, hostility, intelligence)| AiSpec {
+                        faction,
+                        hostility,
+                        intelligence,
+                    })
+                    .collect(),
+                land_percent: land,
+                forest_percent: forest,
+                victory: Victory::Majority { percent, turns },
+                tiles,
+            },
+        )
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
 
@@ -126,8 +179,19 @@ proptest! {
     fn snapshot_is_valid_or_the_error_names_a_tile(level in level()) {
         match level.to_snapshot() {
             Ok(w) => prop_assert!(w.validate().is_ok()),
-            Err(cl_level::LevelError::Invalid(m)) => prop_assert!(m.starts_with("tile #"), "{m}"),
+            Err(cl_level::LevelError::Invalid { field: "tiles", message }) => {
+                prop_assert!(message.starts_with("tile #"), "{message}")
+            }
             Err(e) => prop_assert!(false, "unexpected error {e}"),
+        }
+    }
+
+    #[test]
+    fn validate_accepts_exactly_what_parse_accepts(level in loose_level()) {
+        let text = level.to_string();
+        match level.validate() {
+            Ok(()) => prop_assert_eq!(Level::parse(&text), Ok(level), "{}", text),
+            Err(e) => prop_assert!(Level::parse(&text).is_err(), "{} parses but validate says {}", text, e),
         }
     }
 }

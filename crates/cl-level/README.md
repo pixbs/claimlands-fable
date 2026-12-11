@@ -9,14 +9,15 @@ editor output and shared custom levels all pass through here.
 ## Public API
 | Item | Role |
 |---|---|
-| `Level` | Parsed level; `Level::parse(&str)`, `Display` (canonical serialisation), `validate()` |
+| `Level` | Parsed level; `Level::parse(&str)`, `Display` (canonical serialisation), `validate()` (every rule `parse` enforces, checked on the data) |
 | `Level::to_snapshot()` | Generates terrain and cover from `n`/`seed` (seed 0 = all sea), then applies `tiles`; `Err` for impossible tiles |
 | `AiSpec`, `Victory`, `TileDiff` | Level fields as data |
-| `LevelError` | Every parse or validation failure, with the offending key or entry |
+| `LevelError` | Every parse or validation failure; `field()` names the offending key, and the message names it too |
 | `FORMAT_VERSION` | `"CL1"`; unknown versions are rejected |
 
 ## Invariants
-- `parse(level.to_string()) == level` for every valid `Level` (proptest).
+- `parse(level.to_string()) == level` for every `Level` that `validate()` accepts, and `parse` rejects
+  the serialisation of every `Level` that `validate()` rejects (proptests).
 - Unknown keys, duplicate keys, out-of-range values and tile ids beyond `10n² + 2` are errors, never
   silently ignored.
 - The snapshot produced always passes `WorldSnapshot::validate()`.
@@ -26,4 +27,4 @@ Unit tests per field, error cases per rule in `docs/design/level-format.md`, and
 round trip over random levels.
 
 ## Non-goals
-Game rules (owners' treasuries, unit moves), the editor UI, campaign level content.
+Game rules (owners' treasuries, unit moves), the editor (`cargo xtask level`), campaign level content.

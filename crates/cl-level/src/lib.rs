@@ -114,14 +114,15 @@ impl Default for Level {
     }
 }
 
-/// Why a level string was rejected.
+/// Why a level string was rejected. Every variant names the field it concerns ([`LevelError::field`]),
+/// and its message starts with or contains that field, so an editor can point at it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LevelError {
     /// The string does not start with [`FORMAT_VERSION`].
-    #[error("level must start with {FORMAT_VERSION}, found {0:?}")]
+    #[error("version: level must start with {FORMAT_VERSION}, found {0:?}")]
     Version(String),
     /// A field without `=` or with an empty key.
-    #[error("malformed field {0:?}")]
+    #[error("malformed field {0:?}: expected key=value")]
     Field(String),
     /// A key the format does not define.
     #[error("unknown key {0:?}")]
@@ -140,14 +141,44 @@ pub enum LevelError {
         reason: String,
     },
     /// A tile entry that does not parse.
-    #[error("tile entry {0:?}: {1}")]
+    #[error("tiles: entry {0:?}: {1}")]
     Tile(String, String),
     /// A required key is absent.
     #[error("missing key {0:?}")]
     Missing(&'static str),
-    /// A cross-field rule failed (see [`Level::validate`]).
-    #[error("{0}")]
-    Invalid(String),
+    /// A cross-field rule failed (see [`Level::validate`]), or the diffs produce an impossible
+    /// world (see [`Level::to_snapshot`]).
+    #[error("{field}: {message}")]
+    Invalid {
+        /// Key of the field that breaks the rule.
+        field: &'static str,
+        /// What is wrong.
+        message: String,
+    },
+}
+
+impl LevelError {
+    /// The field the error concerns: a key such as `"n"` or `"tiles"`, `"version"` for the
+    /// leading tag, or the malformed field text itself for [`LevelError::Field`].
+    pub fn field(&self) -> &str {
+        match self {
+            LevelError::Version(_) => "version",
+            LevelError::Field(text) => text,
+            LevelError::UnknownKey(key)
+            | LevelError::DuplicateKey(key)
+            | LevelError::Value { key, .. } => key,
+            LevelError::Tile(..) => "tiles",
+            LevelError::Missing(key) => key,
+            LevelError::Invalid { field, .. } => field,
+        }
+    }
+}
+
+fn invalid(field: &'static str, message: impl Into<String>) -> LevelError {
+    LevelError::Invalid {
+        field,
+        message: message.into(),
+    }
 }
 
 fn value_err(key: &str, value: &str, reason: impl Into<String>) -> LevelError {
@@ -243,6 +274,13 @@ fn parse_victory(value: &str) -> Result<Victory, LevelError> {
     }
 }
 
+fn name_is_valid(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+}
+
 fn parse_tile(entry: &str) -> Result<TileDiff, LevelError> {
     let err = |reason: &str| LevelError::Tile(entry.to_owned(), reason.to_owned());
     let digits_end = entry
@@ -329,11 +367,7 @@ impl Level {
             }
             match key {
                 "name" => {
-                    if value.is_empty()
-                        || !value
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
-                    {
+                    if !name_is_valid(value) {
                         return Err(value_err(key, value, "expected [A-Za-z0-9_.-]+"));
                     }
                     level.name = Some(value.to_owned());
@@ -368,64 +402,113 @@ impl Level {
         Ok(level)
     }
 
-    /// Cross-field rules: factions in play, no faction both human and AI, tile ids in range.
+    /// Every rule [`Level::parse`] enforces, checked on the data: value ranges, the name's
+    /// alphabet, factions in play, no faction both human and AI or listed twice, tile ids in range,
+    /// and no empty tile diff. A `Level` that passes serialises to a string that parses back to it.
     pub fn validate(&self) -> Result<(), LevelError> {
-        let invalid = |m: String| LevelError::Invalid(m);
+        if let Some(name) = &self.name
+            && !name_is_valid(name)
+        {
+            return Err(invalid("name", format!("{name:?} is not [A-Za-z0-9_.-]+")));
+        }
         if !frequency_is_valid(self.frequency) {
-            return Err(invalid(format!("n={} outside 2..=12", self.frequency)));
+            return Err(invalid("n", format!("{} outside 2..=12", self.frequency)));
         }
         if !(2..=4).contains(&self.players) {
-            return Err(invalid(format!("players={} outside 2..=4", self.players)));
+            return Err(invalid(
+                "players",
+                format!("{} outside 2..=4", self.players),
+            ));
         }
         let in_play = |f: Faction| f.index() < usize::from(self.players);
         if self.humans.is_empty() {
-            return Err(invalid("at least one human faction".into()));
+            return Err(invalid("human", "at least one human faction"));
         }
-        for f in &self.humans {
+        for (i, f) in self.humans.iter().enumerate() {
             if !in_play(*f) {
-                return Err(invalid(format!(
-                    "human {} is not among the first {} factions",
-                    f.letter(),
-                    self.players
-                )));
+                return Err(invalid(
+                    "human",
+                    format!(
+                        "{} is not among the first {} factions",
+                        f.letter(),
+                        self.players
+                    ),
+                ));
+            }
+            if self.humans[..i].contains(f) {
+                return Err(invalid("human", format!("{} listed twice", f.letter())));
             }
         }
         for (i, a) in self.ai.iter().enumerate() {
             if !in_play(a.faction) {
-                return Err(invalid(format!(
-                    "ai {} is not among the first {} factions",
-                    a.faction.letter(),
-                    self.players
-                )));
+                return Err(invalid(
+                    "ai",
+                    format!(
+                        "{} is not among the first {} factions",
+                        a.faction.letter(),
+                        self.players
+                    ),
+                ));
             }
             if self.humans.contains(&a.faction) {
-                return Err(invalid(format!(
-                    "faction {} is both human and ai",
-                    a.faction.letter()
-                )));
+                return Err(invalid(
+                    "ai",
+                    format!("{} is both human and ai", a.faction.letter()),
+                ));
             }
             if self.ai[..i].iter().any(|b| b.faction == a.faction) {
-                return Err(invalid(format!("ai {} listed twice", a.faction.letter())));
+                return Err(invalid(
+                    "ai",
+                    format!("{} listed twice", a.faction.letter()),
+                ));
             }
             if a.hostility > 100 || a.intelligence > 3 {
-                return Err(invalid(format!("ai {} out of range", a.faction.letter())));
+                return Err(invalid(
+                    "ai",
+                    format!("{} needs h0..=100 and i0..=3", a.faction.letter()),
+                ));
             }
         }
-        if self.land_percent > 100 || self.forest_percent > 100 {
-            return Err(invalid("percentages must be 0..=100".into()));
+        if self.land_percent > 100 {
+            return Err(invalid(
+                "land",
+                format!("{} outside 0..=100", self.land_percent),
+            ));
+        }
+        if self.forest_percent > 100 {
+            return Err(invalid(
+                "forest",
+                format!("{} outside 0..=100", self.forest_percent),
+            ));
+        }
+        match self.victory {
+            Victory::Majority { percent, turns } => {
+                if !(1..=100).contains(&percent) || !(1..=100).contains(&turns) {
+                    return Err(invalid(
+                        "victory",
+                        format!("majority:{percent},{turns} needs both values in 1..=100"),
+                    ));
+                }
+            }
         }
         let count = tile_count(self.frequency) as u32;
         for d in &self.tiles {
             if d.from > d.to || d.to >= count {
-                return Err(invalid(format!(
-                    "tile range {}-{} outside 0..{count}",
-                    d.from, d.to
-                )));
+                return Err(invalid(
+                    "tiles",
+                    format!("range {}-{} outside 0..{count}", d.from, d.to),
+                ));
+            }
+            if d.terrain.is_none() && d.cover.is_none() && d.owner.is_none() && d.unit.is_none() {
+                return Err(invalid("tiles", format!("entry {d} changes nothing")));
             }
             if let Some(f) = d.owner.flatten()
                 && !in_play(f)
             {
-                return Err(invalid(format!("tile owner {} is not in play", f.letter())));
+                return Err(invalid(
+                    "tiles",
+                    format!("owner {} in entry {d} is not in play", f.letter()),
+                ));
             }
         }
         Ok(())
@@ -497,7 +580,7 @@ impl Level {
                 }
             }
         }
-        world.validate().map_err(LevelError::Invalid)?;
+        world.validate().map_err(|m| invalid("tiles", m))?;
         Ok(world)
     }
 }
@@ -642,16 +725,88 @@ mod tests {
         ));
         assert!(matches!(
             Level::parse("CL1;n=8;tiles=9999L"),
-            Err(LevelError::Invalid(_))
+            Err(LevelError::Invalid { .. })
         ));
         assert!(matches!(
             Level::parse("CL1;n=8;human=R;ai=R:h1,i1"),
-            Err(LevelError::Invalid(_))
+            Err(LevelError::Invalid { .. })
         ));
         assert!(matches!(
             Level::parse("CL1;n=8;players=2;human=G"),
-            Err(LevelError::Invalid(_))
+            Err(LevelError::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn every_error_names_its_field() {
+        let cases: &[(&str, &str)] = &[
+            ("CL0;n=8", "version"),
+            ("CL1;n=8;oops", "oops"),
+            ("CL1;n=8;bogus=1", "bogus"),
+            ("CL1;n=8;seed=1;seed=2", "seed"),
+            ("CL1;n=13", "n"),
+            ("CL1;seed=1", "n"),
+            ("CL1;n=8;land=101", "land"),
+            ("CL1;n=8;forest=x", "forest"),
+            ("CL1;n=8;victory=majority:0,3", "victory"),
+            ("CL1;n=8;name=a b", "name"),
+            ("CL1;n=8;tiles=12LL", "tiles"),
+            ("CL1;n=8;tiles=9999L", "tiles"),
+            ("CL1;n=8;tiles=5G", "tiles"),
+            ("CL1;n=8;human=R;ai=R:h1,i1", "ai"),
+            ("CL1;n=8;ai=Y:h1;ai=Y:h2", "ai"),
+            ("CL1;n=8;players=2;human=G", "human"),
+            ("CL1;n=8;human=RR", "human"),
+            ("CL1;n=8;players=5", "players"),
+        ];
+        for (text, field) in cases {
+            let err = Level::parse(text).expect_err(text);
+            assert_eq!(err.field(), *field, "{text}: {err}");
+            assert!(err.to_string().contains(field), "{text}: message {err:?}");
+        }
+        let world = Level::parse("CL1;n=2;seed=0;tiles=7LC")
+            .unwrap()
+            .to_snapshot();
+        let err = world.expect_err("capital without owner");
+        assert_eq!(err.field(), "tiles");
+        assert!(err.to_string().contains("tile #7"), "{err}");
+    }
+
+    #[test]
+    fn validate_rejects_what_parse_rejects() {
+        let base = Level::default();
+        let broken = [
+            Level {
+                name: Some(String::new()),
+                ..base.clone()
+            },
+            Level {
+                humans: vec![Faction::Red, Faction::Red],
+                ..base.clone()
+            },
+            Level {
+                victory: Victory::Majority {
+                    percent: 0,
+                    turns: 3,
+                },
+                ..base.clone()
+            },
+            Level {
+                tiles: vec![TileDiff {
+                    from: 3,
+                    to: 3,
+                    terrain: None,
+                    cover: None,
+                    owner: None,
+                    unit: None,
+                }],
+                ..base.clone()
+            },
+        ];
+        for level in broken {
+            assert!(level.validate().is_err(), "{level:?}");
+            assert!(Level::parse(&level.to_string()).is_err(), "{level}");
+        }
     }
 
     #[test]
@@ -665,7 +820,9 @@ mod tests {
         assert_eq!(w.tiles[4].unit.unwrap().owner, Faction::Yellow);
         assert!(w.tiles[2].unit.is_none(), "a unit needs an owner");
         let bad = Level::parse("CL1;n=2;seed=0;tiles=0L,0C").unwrap();
-        assert!(matches!(bad.to_snapshot(), Err(LevelError::Invalid(m)) if m.contains("capital")));
+        assert!(
+            matches!(bad.to_snapshot(), Err(LevelError::Invalid { field: "tiles", message }) if message.contains("capital"))
+        );
     }
 
     #[test]
