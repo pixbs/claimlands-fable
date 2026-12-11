@@ -478,7 +478,7 @@ mod tests {
     fn apply_edit(s: &mut WorldSnapshot, d: &mut Dirty, pool: &[TileId], e: Edit) {
         let count = s.tiles.len();
         let pick = |i: usize| {
-            if i % 2 == 0 {
+            if i.is_multiple_of(2) {
                 pool[(i / 2) % pool.len()]
             } else {
                 TileId(((i / 2) % count) as u32)
