@@ -522,11 +522,12 @@ impl App {
         let mode = self.settings.mode;
         for Tap { at, .. } in self.take_taps(after_hud) {
             let tile = self.pick(gpu, at);
+            let replaying = self.replaying();
             if let Some(game) = self.game.as_mut() {
                 // Inert while a replay holds the scene: the tile under the tap is the replay's.
                 // The press that began this tap already stopped the follow, so it never waits on
                 // that.
-                if self.live.is_none()
+                if !replaying
                     && let Some(Played::Command(_, events)) = game.tap(tile)
                 {
                     self.played(gpu, &events);
@@ -559,6 +560,35 @@ impl App {
                 after_hud: self.hud_input,
             });
         }
+    }
+
+    /// Runs `edit` on the snapshot of the world on show, then rebuilds and uploads what the
+    /// tiles it changed reach.
+    ///
+    /// Nothing changes while a replay is on screen: the world shown is the recording's, and the
+    /// live world it replaced comes back untouched when the viewer closes.
+    fn edit(&mut self, gpu: &Gpu, edit: impl FnOnce(&mut cl_model::WorldSnapshot)) {
+        if self.live.is_some() {
+            return;
+        }
+        let (Some(renderer), Some(planet)) =
+            (self.renderer.as_mut(), self.planets.get_mut(&self.active))
+        else {
+            return;
+        };
+        let mut next = planet.world().snapshot.clone();
+        edit(&mut next);
+        let dirty = Dirty::between(&planet.world().snapshot, &next);
+        if !dirty.is_clean() {
+            planet.update(renderer, &gpu.device, &gpu.queue, next, &dirty);
+        }
+    }
+
+    /// Whether the replay viewer is on screen, or its world still is. The match, if one runs,
+    /// stands still meanwhile: the computer does not play, taps do not select, and the game HUD
+    /// is hidden, since the scene shows the replay's world rather than the match's.
+    fn replaying(&self) -> bool {
+        self.hud.replay_open() || self.live.is_some()
     }
 
     /// Starts a match on the opening level and puts its world on show, replacing the cached world
@@ -600,7 +630,7 @@ impl App {
     /// Held while the camera still follows an opponent's moves, so the human's turn never starts
     /// mid-glide (R-TURN-04), and inert while a replay holds the scene.
     fn act(&mut self, gpu: &Gpu, action: GameAction) {
-        if self.follow.busy() || self.live.is_some() {
+        if self.follow.busy() || self.replaying() {
             return;
         }
         match self.game.as_mut().and_then(|g| g.act(action)) {
@@ -615,7 +645,7 @@ impl App {
     /// (R-TURN-04), so each turn is watched on its own and the human's turn comes back only when
     /// the planet is still. Held while a replay holds the scene.
     fn step_opponents(&mut self, gpu: &Gpu) {
-        if self.follow.busy() || self.live.is_some() {
+        if self.follow.busy() || self.replaying() {
             return;
         }
         if let Some(events) = self.game.as_mut().and_then(Game::advance) {
@@ -629,7 +659,7 @@ impl App {
         for intent in std::mem::take(&mut self.keys) {
             match intent {
                 Intent::Deselect => {
-                    if self.live.is_none()
+                    if !self.replaying()
                         && let Some(game) = self.game.as_mut()
                     {
                         game.select(None);
@@ -659,31 +689,9 @@ impl App {
         ) else {
             return;
         };
-        if planet.world().snapshot != snapshot {
-            let dirty = Dirty::between(&planet.world().snapshot, &snapshot);
-            planet.update(renderer, &gpu.device, &gpu.queue, snapshot, &dirty);
-        }
-    }
-
-    /// Runs `edit` on the snapshot of the world on show, then rebuilds and uploads what the
-    /// tiles it changed reach.
-    ///
-    /// Nothing changes while a replay is on screen: the world shown is the recording's, and the
-    /// live world it replaced comes back untouched when the viewer closes.
-    fn edit(&mut self, gpu: &Gpu, edit: impl FnOnce(&mut cl_model::WorldSnapshot)) {
-        if self.live.is_some() {
-            return;
-        }
-        let (Some(renderer), Some(planet)) =
-            (self.renderer.as_mut(), self.planets.get_mut(&self.active))
-        else {
-            return;
-        };
-        let mut next = planet.world().snapshot.clone();
-        edit(&mut next);
-        let dirty = Dirty::between(&planet.world().snapshot, &next);
+        let dirty = Dirty::between(&planet.world().snapshot, &snapshot);
         if !dirty.is_clean() {
-            planet.update(renderer, &gpu.device, &gpu.queue, next, &dirty);
+            planet.update(renderer, &gpu.device, &gpu.queue, snapshot, &dirty);
         }
     }
 
@@ -831,6 +839,9 @@ impl App {
                 continue;
             }
             match action {
+                // The HUD hides the game panels over a replay; a press that raced the window
+                // opening must not act on a match the screen does not show.
+                HudAction::StartMatch | HudAction::Game(_) if self.replaying() => {}
                 HudAction::StartMatch => self.start_match(gpu),
                 HudAction::Game(a) => self.act(gpu, a),
                 // The world tools are the sandbox's; the HUD turns them off during a match, and a
@@ -887,6 +898,7 @@ impl App {
             if self.live.is_some() {
                 self.leave_replay(gpu);
                 self.viewer.reshow();
+                self.sync_game(gpu);
             }
         }
         let replay_info = self.viewer.info();
@@ -925,6 +937,7 @@ impl App {
                 },
             );
         }
+        let replaying = self.replaying();
         if let (Some(planet), Some(renderer)) =
             (self.planets.get_mut(&self.active), self.renderer.as_mut())
         {
@@ -934,7 +947,7 @@ impl App {
             // replay holds the scene.
             let empty = BTreeSet::new();
             let (selected, reach) = match &self.game {
-                Some(game) if self.live.is_none() => (game.selected(), game.reach()),
+                Some(game) if !replaying => (game.selected(), game.reach()),
                 _ => (None, &empty),
             };
             planet.set_marks(renderer, &gpu.device, selected, reach);

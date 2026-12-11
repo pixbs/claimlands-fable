@@ -75,8 +75,9 @@ brings the planet up to date and tells the camera.
   tile and its unit's range are ringed, and the debug panel's world tools are off (and ignored if
   they arrive): the planet of the match's size is the match's world, brought up to date after every
   command, undo and computer turn through `Dirty::between`. The computer plays one whole turn a
-  frame. While a replay holds the scene the match is inert: no tap, key or button reaches it, the
-  computer does not play, no ring is drawn, and the play button does nothing.
+  frame. While the replay viewer is open (or its world still on screen) the match is inert: no
+  tap, key or button reaches it, the computer does not play, no ring is drawn, the game HUD is
+  hidden and the play button does nothing; closing the viewer puts the match's world back.
 - The background prewarm builds one size a frame only while no pointer is held, as the
   prototype's `requestIdleCallback` does; a build at the largest sizes takes a few hundred
   milliseconds.

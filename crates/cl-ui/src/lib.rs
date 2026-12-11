@@ -318,7 +318,8 @@ impl Hud {
     /// In a match the painting rail is hidden and the debug panel's world tools are off: a tap
     /// selects a tile instead of painting it, and the match's world is not the sandbox's to edit.
     /// The game panels give way to the open debug panels, which are drawn first so their places
-    /// this frame are known.
+    /// this frame are known, and are hidden while the replay window is open: the scene then shows
+    /// the replay's world, not the match's.
     pub fn ui(&mut self, ctx: &egui::Context, info: &HudInfo) -> Vec<HudAction> {
         let mut actions = Vec::new();
         let playing = matches!(info.game, MatchInfo::Playing(_));
@@ -335,7 +336,9 @@ impl Hud {
                 above = m.area_rect(controls_id()).map(|r| r.top());
             });
         }
-        game::game_ui(ctx, &info.game, above, below, &mut actions);
+        if !self.replay_open() {
+            game::game_ui(ctx, &info.game, above, below, &mut actions);
+        }
         actions
     }
 
@@ -360,7 +363,7 @@ impl Hud {
     }
 
     fn toggle_ui(&mut self, ctx: &egui::Context) {
-        hud_area(Id::unique("debug-toggle"))
+        hud_area(toggle_id())
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_TOP, vec2(-EDGE, EDGE))
             .show(ctx, |ui| {
@@ -406,6 +409,11 @@ fn rail_ui(ctx: &egui::Context, mode: ClickMode, actions: &mut Vec<HudAction>) {
                 }
             }
         });
+}
+
+/// Area of the debug toggle, and of the replay toggle beside it.
+fn toggle_id() -> Id {
+    Id::unique("debug-toggle")
 }
 
 /// Area of the debug readout.
@@ -669,6 +677,11 @@ mod tests {
     /// Asserts that every shape is painted at the theme's own strength: no fill, line or text
     /// scaled down by an area's opacity.
     fn assert_full_strength(shapes: &[Shape], when: &str) {
+        assert_full_strength_with(shapes, &[], when);
+    }
+
+    /// [`assert_full_strength`], with `extra` colours the shapes may also be painted in.
+    fn assert_full_strength_with(shapes: &[Shape], extra: &[Color32], when: &str) {
         let inks = [theme::MUTED, theme::INK, theme::TEXT];
         let icon_alphas = [1.0, icons::FIELD_BACK, icons::SECOND];
         let mut palette = vec![
@@ -683,6 +696,7 @@ mod tests {
         for ink in inks {
             palette.extend(icon_alphas.map(|a| ink.gamma_multiply(a)));
         }
+        palette.extend_from_slice(extra);
         for shape in shapes {
             match shape {
                 Shape::Rect(r) => {
@@ -1010,10 +1024,8 @@ mod tests {
                     assert!(bar.is_some() && status.is_some(), "{screen:?} {debug}");
                 }
                 let content = screen.shrink(EDGE - 0.5);
-                let toggle = Rect::from_min_size(
-                    pos2(screen.right() - EDGE - TOGGLE, EDGE),
-                    vec2(TOGGLE, TOGGLE),
-                );
+                // The toggle, and beside it the replay toggle while the debug panels are open.
+                let toggle = shown(&ctx, toggle_id()).unwrap();
                 let mut panels = vec![toggle];
                 if debug {
                     panels.extend([readout_id(), controls_id()].map(|id| shown(&ctx, id).unwrap()));
@@ -1032,6 +1044,85 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_game_hud_is_drawn_at_full_strength_from_its_first_frame() {
+        // As the debug panels (#127): the play button, the status panel and the bar show in full
+        // on a clock that stands still, with the debug panels open or closed.
+        let ready = HudInfo {
+            game: MatchInfo::Ready("Quiet Shore".into()),
+            ..HudInfo::default()
+        };
+        let match_info = playing(slots(&[GameAction::BuildField, GameAction::EndTurn]));
+        let MatchInfo::Playing(view) = &match_info.game else {
+            unreachable!()
+        };
+        let mut extra: Vec<Color32> = view
+            .tints
+            .iter()
+            .map(|&[r, g, b]| Color32::from_rgb(r, g, b))
+            .collect();
+        extra.push(theme::MUTED.gamma_multiply(game::DISABLED_ALPHA));
+        // In a match the debug panel's world tools are drawn off, at egui's disabled strength.
+        let off = context().global_style().visuals.disabled_alpha();
+        let tools = [
+            theme::LINE,
+            theme::GOLD,
+            theme::MUTED,
+            theme::TEXT,
+            theme::INK,
+        ];
+        extra.extend(tools.map(|c| c.gamma_multiply(off)));
+        for info in [&ready, &match_info] {
+            for debug in [false, true] {
+                let ctx = context();
+                let mut hud = Hud {
+                    debug,
+                    ..Hud::default()
+                };
+                for n in 0..3 {
+                    let shapes = painted(&ctx, &mut hud, info, 0.0);
+                    assert_full_strength_with(
+                        &shapes,
+                        &extra,
+                        &format!("{:?}, debug {debug}, frame {n}", info.game),
+                    );
+                }
+                assert!(shown(&ctx, game::bar_id()).is_some(), "{:?}", info.game);
+            }
+        }
+    }
+
+    #[test]
+    fn r_stat_02_the_game_panels_give_way_to_the_replay_window() {
+        // A replay on screen shows the replay's world, not the match's: nothing of the match may
+        // be read or pressed over it.
+        let ctx = context();
+        let mut hud = Hud {
+            debug: true,
+            ..Hud::default()
+        };
+        let info = playing(slots(&GameAction::ALL));
+        let end_turn = bar_button(&ctx, &mut hud, &info, GameAction::EndTurn);
+        assert_eq!(
+            click(&ctx, &mut hud, &info, end_turn),
+            [HudAction::Game(GameAction::EndTurn)]
+        );
+        hud.replay.open = true;
+        let got = click(&ctx, &mut hud, &info, end_turn);
+        assert!(got.is_empty(), "{got:?}");
+        assert_eq!(shown(&ctx, game::bar_id()), None);
+        assert_eq!(shown(&ctx, game::status_id()), None);
+        hud.replay.open = false;
+        let ready = HudInfo {
+            game: MatchInfo::Ready("Quiet Shore".into()),
+            ..HudInfo::default()
+        };
+        area(&ctx, &mut hud, &ready, SCREEN, game::bar_id());
+        hud.replay.open = true;
+        frame(&ctx, &mut hud, &ready, vec![]);
+        assert_eq!(shown(&ctx, game::bar_id()), None, "no play button either");
     }
 
     #[test]
