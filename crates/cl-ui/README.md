@@ -19,9 +19,10 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 | `icons` | The prototype's 12 × 12 pixel icons as rectangles | ported |
 | `Hud::replay_ui(ctx, Option<&ReplayInfo>) -> Option<ReplayAction>`, `Hud::replay_open`, `ReplayPanel` | The replay viewer behind the `REPLAY` toggle, open only while the debug panels are, shown beside `≡` while the debug panels are open (the prototype has no such button, so the default screen keeps its look): start, step back, play/pause, step forward, end, scrubber, speed, the recording text box with COPY (through `egui::Context::copy_text`), PASTE, LOAD and SAMPLE. Apart from `HudAction`, which stays `Copy` while a replay action can carry a recording's text | done |
 | `Screen` | What the app shows: `MainMenu`, `LevelSelect`, `CustomLevel`, `Settings`, `Game`; new screens join as variants | done |
-| `Menu` | Menu view-model and drawing: `Menu::new(levels, can_paste)`, transitions (`choose`, `back`, `pick`, `set_custom_text`, `paste`, `submit_custom`), the app's answers (`started`, `reject`), `Menu::ui(ctx, pixel_scale) -> MenuAction` | done |
+| `Menu` | Menu view-model and drawing: `Menu::new(levels)`, transitions (`choose`, `back`, `pick`, `set_custom_text`, `paste`, `submit_custom`), the app's answers (`started`, `reject`), `Menu::ui(ctx, pixel_scale) -> MenuAction` | done |
 | `MenuAction`, `LevelChoice` | What the app does next: start a campaign index or a pasted string, read the clipboard, change the pixel scale | done |
-| `LevelEntry`, `MainItem`, `menu::level_rows`, `menu::panel_rect`, `menu::pixel_scale_action` | Rows of the campaign list, main-menu entries, and the pure layout and settings helpers | done |
+| `LevelEntry`, `MainItem`, `menu::level_rows`, `menu::panel_rect`, `menu::pixel_scale_action`, `menu::elide` | Rows of the campaign list, main-menu entries, and the pure layout, settings and message helpers | done |
+| `menu::MAX_LEVEL_CHARS`, `menu::MAX_ERROR_CHARS` | The field holds at most 65 536 characters (a paste over it is refused with a message); an error over 160 characters loses its middle, keeping the field it names and the reason | done |
 | Game HUD (treasury, turn, build/recruit buttons, end turn, undo), victory | game screens | issues M3, M6 |
 
 ## Invariants
@@ -50,8 +51,8 @@ The strings (stats rows, tile line, slider label), the slider mapping, the defau
 synthetic pointer events: the panels start hidden, the toggle opens and closes them, the rail emits
 its modes, an open panel draws without acting on its own, `covers` reports the panels and
 buttons and nothing else, and with egui's clock held still every fill, line and text is painted at
-the theme's own strength. The menu's transitions, the campaign row text, the empty-field and
-rejection errors, the pixel-size choices and the panel's fit on desktop, phone and safe-area
+the theme's own strength. The menu's transitions, the campaign row text, the empty-field,
+too-long and rejection errors (and the cut of a long one), the pixel-size choices and the panel's fit on desktop, phone and safe-area
 rectangles are unit tested in `src/menu.rs`; the menu is driven by synthetic key events alone (Tab,
 Enter, Escape, typing), and every screen paints at full strength on a held clock. Visual review
 happens on the web preview.

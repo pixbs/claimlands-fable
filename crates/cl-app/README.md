@@ -33,7 +33,7 @@ no desktop binary. Local runs use the web build.
 | `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
 | Clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
 | `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
-| Menu wiring | `cl_ui::Menu` drawn every frame, the HUD and the replay window only on `Screen::Game`; `App::start_level`, the one way a match starts, parses and starts a `LevelChoice` through `cl-level`/`cl-session` (`start.rs`), and the session's world replaces the cached world of its size | done |
+| Menu wiring | `cl_ui::Menu` drawn every frame, the HUD and the replay window only on `Screen::Game`; `App::start_level`, the one way a match starts, parses and starts a `LevelChoice` through `cl-level`/`cl-session` (`start.rs`), and the session's world replaces the cached world of its size; a replay on screen is closed first. While a menu is open the replay viewer counts as closed | done |
 | Paste shortcut | On the web Ctrl/Cmd+V reads the system clipboard through `platform::read_clipboard` and reaches egui as a paste (`clipboard.rs`); the menu's PASTE uses the same read | done |
 
 ## Invariants

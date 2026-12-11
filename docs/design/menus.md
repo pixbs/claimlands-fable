@@ -15,7 +15,10 @@ HUD, the replay viewer, the victory screen) joins as a variant.
 | `Settings` | PIXEL SIZE 1×–4×, the readout's control | main menu |
 | `Game` | the match; a MENU button under the debug toggle (left of it is the REPLAY button's place) | main menu |
 
-Starting a level, from the list or the field, replaces the match in memory without asking. The
+Starting a level, from the list or the field, replaces the match in memory without asking. A replay
+on screen is closed first and its worlds put back, and while a menu is open the replay viewer
+counts as closed (it stops playing and hands the scene back to the live world), so the planet
+behind the menu and the world a level replaces are always the live ones. The
 debug HUD (readout, controls, painting rail) and the replay window are drawn only on `Game`. While a menu is open the
 planet behind it still turns and zooms, but a tap on it edits nothing.
 
@@ -34,10 +37,12 @@ dependency, `cl-model`, and the field accepts exactly what `cargo xtask level ch
 | Input | Shown |
 |---|---|
 | empty or blank | `paste a level string first`, without asking the app |
+| over 65 536 characters (`menu::MAX_LEVEL_CHARS`; the longest real level is about 12 000) | `level string too long: N characters, at most 65536`; a paste that long leaves the field as it was, and typing stops at the limit |
 | invalid string or impossible world | the `LevelError` message, which names the field (`tiles: entry "12LL": terrain given twice`) |
 | clipboard refused or missing | `clipboard: …` with the browser's reason |
 
-The error stays until the field is edited, the screen changes, or a match starts. The field text
+An error over 160 characters (`menu::MAX_ERROR_CHARS`) loses its middle to `…`: level errors quote
+the offending text, and the cut keeps the field they name and the reason. The error stays until the field is edited, the screen changes, or a match starts. The field text
 survives leaving the screen. Surrounding whitespace is trimmed, so a copied line break does not
 matter.
 
@@ -57,3 +62,6 @@ matter.
 CONTINUE resumes the match held in memory. Nothing is saved across a reload or an app restart:
 saving needs a storage backend per platform and a save format (`Recording` is the candidate),
 which is larger than this screen. Until then a reload returns to the main menu with no CONTINUE.
+
+The pixel size applies at once and lasts until the page or app is closed, like every HUD setting;
+nothing is stored. Reduced motion is not a menu setting: it follows the system preference (#118).
