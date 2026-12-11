@@ -37,9 +37,10 @@ pub const WARRIOR_TOP_WP: f64 = 7.0;
 pub const KNIGHT_TOP_WP: f64 = 9.8;
 /// Highest a capital reaches, in world pixels. Every family's keep is at most 8 high and is the
 /// tallest building (`capital-layout.js`), the banner pole stands on its one-pixel merlon course and
-/// is at most 5 long, so the pole top is at most `8 + 1 + 5`. The castle itself is #72; the star
-/// over a capital is anchored to this bound so it never cuts through the banner.
-pub const CAPITAL_TOP_WP: f64 = 14.0;
+/// is at most 5 long, so the pole top is at most `8 + 1 + 5`: the castle builder's own
+/// [`CASTLE_TOP_MAX_WP`](crate::CASTLE_TOP_MAX_WP), tested tight there. The star and a unit over a
+/// capital are anchored to this bound so they never cut through the banner.
+pub const CAPITAL_TOP_WP: f64 = crate::capitals::CASTLE_TOP_MAX_WP;
 /// Faction colours of the unit tunics, the warrior's shield, the knight's crest and pennant, in
 /// [`Faction::ALL`] order: the four faction choices of the reference pack's pages
 /// (`reference/designs/*.html`), blue being its default. The capital banners use the same four.

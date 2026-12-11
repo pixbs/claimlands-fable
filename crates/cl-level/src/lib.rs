@@ -10,6 +10,10 @@ use cl_model::{Cover, Faction, Terrain, UnitKind, UnitView, WorldSnapshot};
 use cl_worldgen::{generate_terrain_with_fraction, seed_cover};
 use serde::{Deserialize, Serialize};
 
+mod campaign;
+
+pub use campaign::{CAMPAIGN_LEN, CampaignLevel, Difficulty};
+
 /// Format tag every level starts with.
 pub const FORMAT_VERSION: &str = "CL1";
 

@@ -6,10 +6,12 @@ frozen: never edit it. Its SHA-256 is recorded in `fixtures/index.json`, and it 
 
 `harness/` runs the prototype's inline script in `node:vm` with stand-ins for the browser and for
 three.js (`shims.mjs`), calls the builders directly, and writes `fixtures/` (`extract.mjs`).
-`png.mjs` is a dependency-free PNG encoder.
+`png.mjs` is a dependency-free PNG encoder. `designs.mjs` runs the capital design
+(`designs/capital-layout.js`, and `designs/capital.js` against a minimal DOM and a three.js recorder)
+and writes `fixtures/designs/capital.json`.
 
 ```bash
-cargo xtask fixtures          # node reference/harness/extract.mjs
+cargo xtask fixtures          # node reference/harness/extract.mjs, then designs.mjs
 cargo xtask fixtures --full   # also dumps complete arrays to reference/harness/out/ (gitignored)
 ```
 

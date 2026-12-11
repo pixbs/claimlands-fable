@@ -5,8 +5,9 @@ use cl_hexsphere::{Frames, HexSphere, compute_tile_frames, tiles_around};
 use cl_model::{MeshData, TileId, WorldSnapshot};
 use cl_pixelart::{Atlas, build_terrain_atlas};
 use cl_scenery::{
-    Fields, Forest, Houses, Ray, Terrain, build_border, build_fields, build_forest, build_houses,
-    build_terrain, hover_ring, paint_territory, paint_tile, pick,
+    CapitalRefresh, Capitals, Fields, Forest, Houses, Ray, Terrain, build_border, build_capitals,
+    build_fields, build_forest, build_houses, build_terrain, capital_refresh, hover_ring,
+    paint_territory, paint_tile, pick,
 };
 use cl_ui::{FieldCount, Readout, TileLine, TownCount, WoodCount};
 
@@ -31,6 +32,8 @@ pub struct World {
     pub forest: Option<Forest>,
     /// The villages, where any stand.
     pub houses: Option<Houses>,
+    /// The castles, one per capital.
+    pub capitals: Option<Capitals>,
     /// The territory outline; empty when nothing is claimed.
     pub border: MeshData,
     /// Tiles a pawn crosses to circle the planet: the readout's `Around`. A property of the tiling,
@@ -51,6 +54,8 @@ pub struct Rebuilt {
     pub cover: bool,
     /// The territory outline.
     pub border: bool,
+    /// The castles: rebuilt, or only their banners recoloured.
+    pub capitals: bool,
 }
 
 /// The world seed as the builders take it.
@@ -73,6 +78,7 @@ impl World {
         paint_territory(&mut terrain, &snapshot);
         let (fields, forest, houses) = cover(&sphere, &frames, &snapshot);
         let border = build_border(&sphere, &frames, &snapshot);
+        let capitals = build_capitals(&sphere, &frames, &snapshot, frames.px);
         let around = tiles_around(&sphere);
         Self {
             sphere,
@@ -83,6 +89,7 @@ impl World {
             fields,
             forest,
             houses,
+            capitals,
             border,
             around,
         }
@@ -167,7 +174,7 @@ impl World {
             snapshot.frequency,
             snapshot.seed
         );
-        self.snapshot = snapshot;
+        let before = std::mem::replace(&mut self.snapshot, snapshot);
         let mut rebuilt = Rebuilt::default();
         for build in dirty.plan(&self.snapshot) {
             match build {
@@ -204,6 +211,22 @@ impl World {
                     self.border = build_border(&self.sphere, &self.frames, &self.snapshot);
                     rebuilt.border = true;
                 }
+            }
+        }
+        // Castles follow the snapshot itself, not the dirty plan: a castle depends only on its
+        // own tile's cover, level and owner, which `capital_refresh` compares directly.
+        match capital_refresh(&before, &self.snapshot) {
+            CapitalRefresh::Keep => {}
+            CapitalRefresh::Retint => {
+                if let Some(c) = &mut self.capitals {
+                    c.retint(&self.snapshot);
+                }
+                rebuilt.capitals = true;
+            }
+            CapitalRefresh::Rebuild => {
+                self.capitals =
+                    build_capitals(&self.sphere, &self.frames, &self.snapshot, self.frames.px);
+                rebuilt.capitals = true;
             }
         }
         rebuilt
@@ -272,6 +295,9 @@ mod tests {
         }
         if incremental.border != full.border {
             wrong.push("border");
+        }
+        if incremental.capitals != full.capitals {
+            wrong.push("capitals");
         }
         assert!(
             wrong.is_empty(),
@@ -412,6 +438,48 @@ mod tests {
         s.tile_mut(t).owner = None;
         w.update(s, &d);
         assert_same(&w, &before, "release");
+    }
+
+    #[test]
+    fn a_capital_is_built_retinted_on_capture_and_razed_like_a_full_rebuild() {
+        let mut w = generated();
+        assert!(w.capitals.is_none(), "the generated world has no capital");
+        let t = first(&w, |s| s.terrain.is_land() && s.cover == Cover::None);
+        check(
+            &mut w,
+            |s, d| {
+                let tile = s.tile_mut(t);
+                tile.cover = Cover::Capital;
+                tile.owner = Some(Faction::Red);
+                d.cover_changed(t);
+                d.owner_changed(t);
+            },
+            &format!("capital on {t}"),
+        );
+        let built = w.capitals.clone().expect("the castle stands");
+        // Capture: the banner changes colour, no stone moves, and the castles report a rebuild.
+        let mut s = w.snapshot.clone();
+        s.tile_mut(t).owner = Some(Faction::Blue);
+        let mut d = Dirty::default();
+        d.owner_changed(t);
+        let rebuilt = w.update(s.clone(), &d);
+        assert!(
+            rebuilt.capitals && !rebuilt.cover,
+            "capture of {t}: {rebuilt:?}"
+        );
+        let after = w.capitals.as_ref().unwrap();
+        assert_eq!(after.surface.positions, built.surface.positions);
+        assert_ne!(after.surface.colors, built.surface.colors);
+        assert_same(&w, &World::build(w.sphere.clone(), s), "capture");
+        check(
+            &mut w,
+            |s, d| {
+                s.tile_mut(t).cover = Cover::None;
+                d.cover_changed(t);
+            },
+            &format!("capital razed on {t}"),
+        );
+        assert!(w.capitals.is_none());
     }
 
     #[test]
