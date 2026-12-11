@@ -18,17 +18,27 @@ no desktop binary. Local runs use the web build.
 | World cache and prewarm | `rebuild(n)`, `warmWorlds`, `regenTerrain`: every size kept once built, the rest built one a frame in the background | ported |
 | `Backdrop` | The space pass: vignette and stars, rebuilt when the target size changes, drawn before the depth clear | ported |
 | `Camera`, `Trackball` | fov 38°, distance 1.35–6 from 3.3; trackball spin, flick inertia, wheel and pinch | ported |
-| `start()` (wasm) | Installs panic and log hooks, appends the canvas, spawns the event loop | ported |
-| `android_main` | `GameActivity` entry via `android-activity` | compiled by `mobile.yml` |
-| `claimlands_main` | iOS entry called from the Xcode project's `main.m` | compiled by `mobile.yml` |
+| `start()` (wasm) | Installs panic and log hooks, appends the canvas, spawns the event loop with `WebStorage` | ported |
+| `android_main` | `GameActivity` entry via `android-activity`; saves in the internal data path | compiled by `mobile.yml` |
+| `claimlands_main` | iOS entry called from the Xcode project's `main.m`; saves in `Library/Application Support` | compiled by `mobile.yml` |
+| `App::new(attributes, storage)` | The app on a platform's `save::Storage`: a saved match found there is offered as CONTINUE | done |
+| `save::Storage`, `StorageError`, `MATCH_SLOT` | The storage seam: `load`, `store` and `clear` of one named text slot | done |
+| `save::{WebStorage, FileStorage, MemoryStorage}` | `localStorage` with its errors returned, never thrown (wasm); one file per slot with atomic writes (native); slots in memory shared between clones (tests, and a platform with no data directory) | done |
+| `save::Autosave`, `save::resume` | The match in play kept in `MATCH_SLOT` as its `CLR1` recording: `restore` at start-up (discarding with a logged reason a save that does not parse, replay, or is decided), `begin` for a new or resumed match, `track` whenever the session may have changed, which writes only when `Session::revision` moved and clears the slot on victory | done |
 | Tap picking and the hover ring | prototype section 6 through `cl_scenery::pick`; `setRing` as `Planet::set_hover`, a teal line strip around the hovered tile | ported |
 | `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion | ported |
+| `Pacer`, `Transition`, `Frame` | the pause while backgrounded or hidden: suspend, resume and occlusion; the clocks advance only on drawn frames, and `Frame::shown_ms` is the frame time with the pauses taken out, for the camera follow | done |
+| Reduced motion per platform (`platform::ReducedMotion`) | `prefers-reduced-motion` on the web, *Remove animations* on Android, *Reduce Motion* on iOS | done |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
+| `Viewer` | Replay viewer glue (opened from the debug panels' `REPLAY` toggle): `ReplayAction`s to `cl_session::Replay`, the `ReplayInfo` readout, autoplay on the frame clock, and each move of the replay handed to the scene once | done |
+| Replay scene update | A move of the replay goes through `Dirty::between` and `Planet::update` on the world built for its size, so a step either way rebuilds only what it touched; a recording on another seed replaces that size's world and is shown, as "New continents" does | done |
+| `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
+| Replay clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
 | `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
 | Menu wiring | `cl_ui::Menu` drawn every frame, the HUD only on `Screen::Game`; a chosen level is parsed and started through `cl-level`/`cl-session` (`start.rs`) and its world, built from the session's board and snapshot, replaces the cached world of its size | done |
-| Clipboard | Ctrl/Cmd+V and the menu's PASTE read `navigator.clipboard` on the web (`clipboard.rs`); unavailable on Android and iOS | done |
+| Menu clipboard | Ctrl/Cmd+V and the menu's PASTE read `navigator.clipboard` on the web (`clipboard.rs`); unavailable on Android and iOS | done |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -39,7 +49,13 @@ no desktop binary. Local runs use the web build.
 - Dragging spins the planet, never the camera, which stays on `+z` looking at the origin. That is
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
 - The app holds at most one `Session`. Starting a level replaces it, and the level's world
-  replaces the cached world of its size and goes on screen. Menu actions, like HUD actions, are
+  replaces the cached world of its size and goes on screen. A saved match restored at start-up
+  waits beside it until CONTINUE puts it on screen; the title screen shows the default world either
+  way.
+- The session in play is saved after every frame and when the app is paused or suspended, by
+  `Autosave::track`, which writes only when the session's revision moved: any code that applies a
+  command, undoes or plays an AI turn on `App::session` is saved without calling the autosave
+  itself. A replay on screen is never saved. Menu actions, like HUD actions, are
   applied after the frame is submitted. While a menu is open the planet behind it still spins and
   zooms, but a tap on it edits nothing.
 - Edits, taps and HUD actions are applied inside a redraw, where the GPU is at hand, so a frame
@@ -55,13 +71,41 @@ no desktop binary. Local runs use the web build.
   milliseconds.
 - "New continents" draws its seeds from a `Mulberry32` stream seeded with the opening world's seed
   rather than from `Math.random()`, so the rerolls of a session replay.
+- The replay advances on the paced clock (`Frame::shown_ms`, which stands still while the app is
+  paused), truncated to whole microseconds each frame;
+  `Replay::tick` takes differences of that one clock, so the truncation never accumulates and
+  autoplay keeps its rate at any frame rate.
+- The scene follows the replay only while the viewer is open, and only when the replay moves. While
+  a replay is on screen, click-mode edits, "New continents" and the clear buttons do nothing: the
+  live world is not touched. Closing the viewer (or the debug panels it rides with) pauses autoplay
+  and puts back every world the replay drew on and the size that was on show; opening it again
+  shows the replay where it was left.
+- PASTE refuses a clipboard over `MAX_PASTE_BYTES` before it reaches the text box.
 - The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the clocks step and
   a flick decays with time.
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
   `now_ms`, once per frame, so their output is a function of the frame times alone. Stepped clocks
   fire on the first frame strictly past their period and count the next period from that frame,
-  as the prototype's do. Reduced motion is read once at start-up (`prefers-reduced-motion` on the
-  web; Android and iOS always animate until #45) and holds drift, flicker and surf still.
+  as the prototype's do. Reduced motion holds drift, flicker and surf still.
+- The reduce-motion switch is the system's: `prefers-reduced-motion: reduce` on the web, read every
+  frame from a `MediaQueryList` the browser keeps current; on Android an animator duration scale of
+  0 (*Remove animations*), read through JNI; on iOS `UIAccessibilityIsReduceMotionEnabled()`. Android
+  and iOS read it again whenever the app resumes or gains focus, which every way of flipping the
+  switch causes. Where it cannot be read the game animates. Flipped on mid-game, it holds the surf,
+  the stars and the sky where they are rather than snapping them to their start-up stills.
+- While the app is suspended (Android's window destroyed, iOS resigning active, the web's
+  back-forward cache) or occluded (a hidden tab via `document.visibilitychange`, a canvas scrolled
+  away, iOS in the background), the redraw draws nothing and asks for no other frame, so the loop
+  and all GPU work stop. Coming back asks for one redraw; the clocks are not re-timed, and the stall
+  cap moves the sky on by at most 0.1 s while the surf and stars step once. The camera follow is
+  timed on the shown clock instead, which stands still while paused, so a glide resumes where it
+  stood; it also takes the reduce-motion switch for every stop queued after it changes. A page
+  restored from the back-forward cache asks `document.hidden` whether it is visible: winit drops
+  the `visibilitychange` that arrives while it still counts the page as suspended.
+- A frame whose swapchain image is not ready (a timeout, the first frame on a new surface) is
+  skipped and the next one asked for; without any surface the loop waits for the next resume.
+- Android releases the GPU surface on suspend and attaches a new one to the window on resume,
+  keeping the device, the format and everything uploaded; iOS and the web keep their surface.
 - The cloud decks share one uploaded shell; their scale rides the model matrix, which the shader
   already takes to be a rotation and a uniform scale. They draw last, being the outermost shells,
   and the depth buffer is what separates them — the order only settles ties between decks.
@@ -103,6 +147,22 @@ no desktop binary. Local runs use the web build.
 the campaign is refused, a valid pasted string starts, and an invalid one yields the `LevelError`
 message without the session's prefix. The paste shortcut is unit tested for Ctrl, Cmd, the Paste
 key, a non-Latin layout and the combinations that must not paste.
+
+The replay glue (`viewer.rs`) is unit tested without a GPU: loading and its errors, every control,
+autoplay on frame times, that each move is handed to the scene once, and the clipboard round trip
+through the paste slot. The sample match is tested to replay and to build for both sides.
+
+The autosave is unit tested in `save.rs`: the storage contract on `MemoryStorage` and on a
+`FileStorage` in a temporary directory (empty slots, overwrites, clears, refused slot names), a
+write interrupted before its rename and one that cannot create its temporary file (both keep the
+previous save), a file that is not UTF-8, a write after each change and only then, a decided match
+clearing the slot, corrupt and truncated saves discarded, and a storage that refuses everything.
+`app.rs` tests that a save is offered as CONTINUE without being put on screen, that a corrupt one is
+discarded, and that a replay on screen holds the writes back. `tests/autosave.rs` is the property
+test: random matches on every campaign level, saved and restored after every command, undo and end
+of turn, give the same state, recording, players, turn and snapshot, and keep playing the same.
+The web storage runs in headless Chromium (`docs/testing.md`, "Browser checks").
+
 The camera follow is unit tested (`r_turn_04_*`): which events are followed and which are not, that
 `aim` lands every tile of a sphere on the sub-camera point along the shortest arc, the antipodal
 and zero-length cases, that a glide stays on one great circle, the pause, reduced motion, the turn
@@ -110,8 +170,11 @@ budget for one batch, for one command at a time and per faction, queueing mid-gl
 late frames and a backwards clock, and that the same events give the same path.
 The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
 the strict gate, the first-frame step, the drift rate, whole-texel offsets, the stall cap, the wrap,
-and reduced motion. The camera and trackball are unit tested: the zoom range and its wheel and
-pinch ratios, the basis `spinBy` reads out of the camera, that the planet stays inside the depth
+and reduced motion. The pacer is unit tested with a fake clock through every lifecycle transition
+(suspend, resume, occlusion, both at once, repeats), that nothing advances while paused, that coming
+back moves the sky by at most the cap and steps once, and reduced motion switched on and off
+mid-game; the platform reads of the switch are reviewed on device. The camera and trackball are
+unit tested: the zoom range and its wheel and pinch ratios, the basis `spinBy` reads out of the camera, that the planet stays inside the depth
 range across the whole zoom range, and that a flick decays to a stop without the orientation
 drifting off unit length. `Dirty` is unit tested per `Event` variant and per batch. `World` is
 tested against `World::build` of the same snapshot: each cover kind, sinking and raising a tile,

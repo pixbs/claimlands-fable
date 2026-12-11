@@ -9,7 +9,7 @@ HUD, the replay viewer, the victory screen) joins as a variant.
 
 | Screen | Content | Escape / BACK |
 |---|---|---|
-| `MainMenu` | CONTINUE (only while a match is in memory), CAMPAIGN, CUSTOM LEVEL, SETTINGS | resumes the match, if any |
+| `MainMenu` | CONTINUE (only while a match is in memory or saved), CAMPAIGN, CUSTOM LEVEL, SETTINGS | resumes the match, if any |
 | `LevelSelect` | one row per `Level::campaign()` entry: number, title, difficulty label | main menu |
 | `CustomLevel` | the level-string field, PASTE (where the clipboard can be read), PLAY | main menu |
 | `Settings` | PIXEL SIZE 1×–4×, the readout's control | main menu |
@@ -53,6 +53,30 @@ matter.
 
 ## Continue and persistence
 
-CONTINUE resumes the match held in memory. Nothing is saved across a reload or an app restart:
-saving needs a storage backend per platform and a save format (`Recording` is the candidate),
-which is larger than this screen. Until then a reload returns to the main menu with no CONTINUE.
+Status: decided (#139). CONTINUE resumes the match held in memory, or the one saved when the app
+last ran. The save is the match's recording in its `CLR1` text (R-STAT-02,
+`docs/design/level-format.md`), so resuming is `Session::replay` and there is no second format.
+
+| When | The save |
+|---|---|
+| A match starts (campaign or custom) | replaced by the new match at once |
+| A command is accepted, undone, or a turn ends (the computer opponents' too) | rewritten in the same frame (`cl_session::Session::revision` moved) |
+| The app is backgrounded, hidden or suspended | written if anything changed, before the system may kill it |
+| A replay is on screen | untouched: the viewer plays its own session |
+| A faction wins | cleared: a decided match is not offered |
+| Start-up | a save that parses, replays and is undecided offers CONTINUE; any other is discarded with the reason logged, never a panic or a stuck menu |
+
+The title screen shows the default world whether or not a save exists; the saved match is built and
+shown only when the player continues it (CONTINUE, or Escape on the title screen). Starting another
+match first drops it.
+
+| Platform | Storage (`cl-app` `save`) |
+|---|---|
+| web | `localStorage`, key `claimlands.match`. A disabled or full storage (private modes, blocked site data, the 5 MB quota) is logged and the game plays on unsaved |
+| Android | `match.clr` in the app's internal data path |
+| iOS | `match.clr` in `Library/Application Support` of the app's sandbox |
+
+Native writes go to a temporary file that is flushed and then renamed over the save, so a crash
+mid-write leaves the previous save whole. A 200-round match between four tier-1 opponents on an
+`n = 8` campaign map is 12 000 to 13 400 commands, 166 to 189 KB of text: about 4 % of the web quota.
+Matches longer than `MAX_COMMANDS` (20 000 commands) are written but do not parse back (#140).

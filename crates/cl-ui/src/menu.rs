@@ -226,6 +226,13 @@ impl Menu {
         self.error = Some(message.into());
     }
 
+    /// The app found a saved match to resume: CONTINUE is offered, and the screen stays where it
+    /// is. Choosing it (or Escape on the title screen) shows [`Screen::Game`], which is when the
+    /// app puts the saved match on screen.
+    pub fn restored(&mut self) {
+        self.can_continue = true;
+    }
+
     /// The app started the requested match: the menu closes and CONTINUE becomes available.
     pub fn started(&mut self) {
         self.can_continue = true;
@@ -607,6 +614,21 @@ mod tests {
         m.back();
         m.back();
         assert_eq!(m.screen(), Screen::Game, "back on the title screen resumes");
+    }
+
+    #[test]
+    fn a_restored_match_offers_continue_on_the_title_screen() {
+        let mut m = menu();
+        m.restored();
+        assert_eq!(m.screen(), Screen::MainMenu, "the menu stays up");
+        assert!(m.can_continue());
+        assert_eq!(m.main_items()[0], MainItem::Continue);
+        m.choose(MainItem::Continue);
+        assert_eq!(m.screen(), Screen::Game);
+        let mut m = menu();
+        m.restored();
+        m.back();
+        assert_eq!(m.screen(), Screen::Game, "Escape resumes it too");
     }
 
     #[test]

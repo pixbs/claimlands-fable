@@ -15,7 +15,8 @@ field    = "name=" name | "n=" int | "seed=" int | "players=" int | "human=" fac
          | "ai=" ai | "land=" int | "forest=" int | "victory=" victory | "tiles=" tiles ;
 name     = 1*( ALPHA | DIGIT | "_" | "." | "-" ) ;
 factions = 1*( "R" | "Y" | "G" | "B" ) ;
-ai       = faction ":" [ "h" int ] [ "," "i" int ] ;
+ai       = faction ":" [ aiprop { "," aiprop } ] ;
+aiprop   = "h" int | "i" int ;
 victory  = "majority:" int "," int ;
 tiles    = entry { "," entry } ;
 entry    = ( int | int "-" int ) letters ;
@@ -25,6 +26,15 @@ letters  = [ "L" | "S" ] [ "E" | "F" | "O" | "T" | "C" ] [ "R" | "Y" | "G" | "B"
 Letters may appear in any order; each class at most once. Serialisation writes them in the order
 terrain, cover, owner, unit. Likewise `h` and `i` in `ai` may come in either order, each at most once.
 `int` is ASCII digits only: no sign, no spaces.
+
+Status: decided (#121). The grammar has no empty pieces, and the parser never skips one: an empty
+field (`;;`, or a `;` ending the line), an empty `tiles` entry or `ai` property (`,,`, or a `,`
+starting or ending the list) is an error naming its position, and an empty value is an error naming
+its key. Whitespace around the whole line, such as the newline of a file or stdin, is ignored; inside
+the line it is an error. There is no escaping, so a `Level` built in code whose `name` holds a `;`
+and a whole field after it (`a;ai=Y:h1`) fails `Level::validate` and serialises to the text of a
+different level; `parse(to_string()) == Ok(level)` still holds exactly when `validate` accepts the
+level.
 
 ## Fields
 
@@ -55,13 +65,58 @@ level shared today loads the same map in every future version. Ranges `a-b` are 
 
 ## Errors
 
-Unknown keys, duplicate keys (except `ai`), out-of-range values, malformed entries, ids beyond
-`10n² + 2`, factions not in play, a faction both human and AI, and a resulting world that fails
-`WorldSnapshot::validate` (for example a capital without an owner) are all errors. Each names the
-offending field (`LevelError::field`: a key, `version` for the leading tag, or the malformed field
-text) and, for tiles, the entry or the tile id. Nothing is silently ignored, and no input makes the
-parser panic (fuzzed by a proptest). `Level::validate` checks
-the same rules on a `Level` built in code, so every `Level` it accepts round-trips through the string.
+Empty fields, entries and `ai` properties, unknown keys, duplicate keys (except `ai`), out-of-range
+values, malformed entries, ids beyond `10n² + 2`, factions not in play, a faction both human and AI,
+and a resulting world that fails `WorldSnapshot::validate` (for example a capital without an owner)
+are all errors. Each names the offending field (`LevelError::field`: a key, `version` for the leading
+tag, or the malformed field text, which is empty for an empty field) and, for tiles, the entry or the
+tile id; an empty field, entry or property is named by its position, counted from 1 (fields after
+`CL1`, entries within `tiles`). Nothing is silently ignored, and no input makes the parser panic
+(fuzzed by a proptest). `Level::validate` checks the same rules on a `Level` built in code, so every
+`Level` it accepts round-trips through the string, and none it rejects does (proptest).
+
+## Recording text
+
+A match (R-STAT-02) travels as text: what the replay viewer's COPY puts on the clipboard and PASTE
+reads back. `crates/cl-session/src/text.rs` writes and parses it; `Recording::parse` of the written
+text gives back the same recording for every recording (proptest). Status: decided (#44).
+
+```
+CLR1
+CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER,5CY,4EY,6EY
+R field 1
+R end
+Y move 4 9
+Y end
+```
+
+```
+recording = "CLR1" NL level NL { command NL } ;
+command   = faction " " ( "end" | verb " " tile | "move " tile " " tile ) ;
+verb      = "field" | "town" | "recruit" | "upgrade" ;
+faction   = "R" | "Y" | "G" | "B" ;
+tile      = 1*DIGIT ;   (fits a u32)
+```
+
+| Word | Command |
+|---|---|
+| `end` | `EndTurn` |
+| `field t`, `town t` | `BuildField`, `BuildTown` on tile `t` |
+| `recruit t`, `upgrade t` | `RecruitPawn`, `Upgrade` on tile `t` |
+| `move a b` | `MoveUnit` from `a` to `b` |
+
+The faction is the one that issued the command. Lines are written newline-terminated, one space
+between words. Reading accepts what clipboards do to text: `\r\n` line ends, blank lines, and
+extra whitespace around lines and between words. `CLR1` versions the command lines on their own;
+the level line keeps its own `CL1`.
+
+A recording holds at most 20 000 commands (`MAX_COMMANDS`), far above a real match, so a paste
+of noise cannot make the viewer replay and keep millions of commands.
+
+Parsing checks the syntax and that the level line parses; an error names the line (counting blank
+lines, as an editor does) and the problem, quoting at most 24 characters of the offending text.
+Whether the commands are legal is checked when the replay viewer loads the recording, which
+replays it to the end first and names the first command that is out of turn or refused.
 
 ## Editor
 
@@ -88,7 +143,8 @@ chain: `cargo xtask level new --n 4 | cargo xtask level set - --tile 7LCR | carg
 
 Order of application: `--unset`, then the scalar fields, then `--ai`, then `--tile`; the result is
 parsed from scratch. A value containing `;` or an empty value is rejected before parsing, so an
-option cannot write a field other than its own. Errors exit with status 1 and name the field:
+option cannot write a field other than its own. Errors exit with status 1 and name the field, or,
+for an empty field, which has no name, its position (`level rejected` / `field 2 after CL1 is empty`):
 
 ```
 $ cargo xtask level set "CL1;n=8" --tile 12LL

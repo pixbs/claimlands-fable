@@ -8,6 +8,12 @@ use cl_model::{Faction, WorldSnapshot};
 use cl_rules::{Command, Event, GameState, RuleError, Settings, VictoryRule, apply};
 use serde::{Deserialize, Serialize};
 
+mod replay;
+mod text;
+
+pub use replay::{KEYFRAME_GAP, Replay, STALL_MICROS, Speed};
+pub use text::{MAX_COMMANDS, RECORDING_TAG, RecordingError, RecordingErrorKind, command_line};
+
 /// Who controls a faction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayerKind {
@@ -32,6 +38,16 @@ pub enum SessionError {
     /// The level line is invalid.
     #[error("level: {0}")]
     Level(#[from] LevelError),
+    /// A recorded command belongs to a faction whose turn it is not.
+    #[error("replay: command {index} is {}'s, but it is {}'s turn", found.name(), expected.name())]
+    OutOfTurn {
+        /// Position in the recording.
+        index: usize,
+        /// Faction whose turn it is.
+        expected: Faction,
+        /// Faction the recording gives the command to.
+        found: Faction,
+    },
     /// A recorded command was refused on replay.
     #[error("replay: command {index} ({command:?}) refused: {error}")]
     Replay {
@@ -53,6 +69,8 @@ pub struct Session {
     since_turn_start: Vec<Command>,
     log: Vec<(Faction, Command)>,
     policies: Vec<(Faction, Box<dyn Policy>)>,
+    /// Changes to the log so far: see [`Session::revision`].
+    revision: u64,
 }
 
 impl Session {
@@ -92,6 +110,7 @@ impl Session {
             since_turn_start: Vec::new(),
             log: Vec::new(),
             policies,
+            revision: 0,
         })
     }
 
@@ -99,23 +118,55 @@ impl Session {
     pub fn replay(recording: &Recording) -> Result<Session, SessionError> {
         let level = Level::parse(&recording.level)?;
         let mut session = Session::start(level)?;
-        for (index, &(faction, command)) in recording.commands.iter().enumerate() {
-            if session.state.current != faction {
-                return Err(SessionError::Replay {
+        session.apply_recorded(&recording.commands, |_, _| {})?;
+        Ok(session)
+    }
+
+    /// Applies recorded commands in order, checking each is its faction's turn, and hands
+    /// `turn_started` the index of the next command and the state after every `EndTurn`.
+    fn apply_recorded(
+        &mut self,
+        commands: &[(Faction, Command)],
+        mut turn_started: impl FnMut(usize, &GameState),
+    ) -> Result<(), SessionError> {
+        for (index, &(faction, command)) in commands.iter().enumerate() {
+            if self.state.current != faction {
+                return Err(SessionError::OutOfTurn {
                     index,
-                    command,
-                    error: RuleError::NotYetImplemented("R-TURN-01"),
+                    expected: self.state.current,
+                    found: faction,
                 });
             }
-            session
-                .apply(command)
-                .map_err(|error| SessionError::Replay {
-                    index,
-                    command,
-                    error,
-                })?;
+            self.apply(command).map_err(|error| SessionError::Replay {
+                index,
+                command,
+                error,
+            })?;
+            if command == Command::EndTurn {
+                turn_started(index + 1, &self.state);
+            }
         }
-        Ok(session)
+        Ok(())
+    }
+
+    /// Puts the match back at the start of a turn: `turn_start` is the state then and `log` every
+    /// command before it. What [`Session::undo`] does inside one turn, for any turn.
+    ///
+    /// `log` and the current log are prefixes of one match, so only the tail where they differ in
+    /// length is touched: a step across a turn boundary costs a state copy, not a log copy.
+    fn rewind(&mut self, turn_start: GameState, log: &[(Faction, Command)]) {
+        let shared = self.log.len().min(log.len());
+        debug_assert_eq!(
+            self.log[..shared],
+            log[..shared],
+            "rewinding within the same match"
+        );
+        self.log.truncate(shared);
+        self.log.extend_from_slice(&log[shared..]);
+        self.state = turn_start.clone();
+        self.turn_start = turn_start;
+        self.since_turn_start.clear();
+        self.revision += 1;
     }
 
     /// The level the match runs on.
@@ -150,6 +201,7 @@ impl Session {
         let faction = self.state.current;
         let events = apply(&mut self.state, &self.sphere, command)?;
         self.log.push((faction, command));
+        self.revision += 1;
         if command == Command::EndTurn {
             self.turn_start = self.state.clone();
             self.since_turn_start.clear();
@@ -163,6 +215,7 @@ impl Session {
     pub fn undo(&mut self) -> Option<Command> {
         let undone = self.since_turn_start.pop()?;
         self.log.pop();
+        self.revision += 1;
         self.state = self.turn_start.clone();
         for &cmd in &self.since_turn_start {
             apply(&mut self.state, &self.sphere, cmd).expect("previously accepted commands replay");
@@ -201,7 +254,17 @@ impl Session {
 
     /// What the view reads.
     pub fn snapshot(&self) -> WorldSnapshot {
-        self.state.snapshot(self.level.frequency, self.level.seed)
+        self.state
+            .snapshot(&self.sphere, self.level.frequency, self.level.seed)
+    }
+
+    /// Counts the changes to the match: every accepted command, every undo and every rewind adds
+    /// one, and nothing else does. While a session's revision stands still its
+    /// [`Session::recording`] is unchanged, so a caller that keeps the match somewhere (the app's
+    /// autosave) compares two numbers instead of two recordings. Revisions of different sessions
+    /// say nothing about each other.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The match so far.
@@ -306,5 +369,28 @@ mod tests {
         assert_eq!(s.play_ai(), None);
         assert_eq!(s.state(), &before);
         assert_eq!(s.recording().commands.len(), log);
+    }
+
+    #[test]
+    fn the_revision_moves_with_every_change_to_the_log_and_only_then() {
+        let mut s = tiny();
+        assert_eq!(s.revision(), 0);
+        s.apply(Command::BuildField { at: TileId(1) }).unwrap();
+        assert_eq!(s.revision(), 1);
+        // Refused: the field is already built; the log and the revision stay.
+        assert!(s.apply(Command::BuildField { at: TileId(1) }).is_err());
+        assert_eq!(s.revision(), 1);
+        s.undo().unwrap();
+        assert_eq!(s.revision(), 2, "an undo changes the recording");
+        assert_eq!(s.undo(), None);
+        assert_eq!(s.revision(), 2, "nothing to undo changes nothing");
+        // The same command again: the recording is what it was at revision 1, under a new number.
+        s.apply(Command::BuildField { at: TileId(1) }).unwrap();
+        s.apply(Command::EndTurn).unwrap();
+        assert_eq!(s.revision(), 4);
+        s.play_ai().unwrap();
+        assert_eq!(s.revision(), 5, "the AI's `EndTurn`");
+        assert_eq!(s.play_ai(), None);
+        assert_eq!(s.revision(), 5);
     }
 }

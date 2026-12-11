@@ -10,6 +10,7 @@
 | Snapshot tests | `insta` | scripted matches, level parses | regressions in behaviour that has no oracle |
 | Compile targets | CI: host, `wasm32`, Android, iOS | `.github/workflows` | platform breakage |
 | Visual regression | `cargo xtask screenshot --check`: headless render vs `fixtures/baseline/*.png` | CI `screenshot regression` | accidental look changes |
+| Browser checks | `cargo xtask screenshot` (every mode) then drives the page: `xtask/screenshot/autosave.mjs` | CI `screenshot regression` | web-only behaviour unit tests cannot reach (`localStorage`) |
 | Coverage floor | `cargo llvm-cov` on `cl-rules`, 80 % lines now, raised as rules land | CI | untested rules |
 
 `cargo xtask check` runs the local layers; CI runs the same commands. The screenshot needs a browser
@@ -93,6 +94,25 @@ render again after every later merge of `main`: a baseline rendered on a branch 
 merged change does not match `main` once both land, even when each PR was green on its own. That is
 how #104 left `main` red: its baselines predated #106 (#123). Never resolve PNG conflicts by hand;
 take either side, merge, and re-render on top.
+
+## Browser checks
+
+After the screenshots, `cargo xtask screenshot` runs `xtask/screenshot/autosave.mjs` against the
+same served bundle, in the same pinned Chromium (`xtask/screenshot/browser.mjs` holds the launch
+both scripts share). It drives the menu with the keyboard alone and reads `localStorage` and the
+console:
+
+| Check | Expects |
+|---|---|
+| New match | starting campaign level 1 saves its recording (tag and level line) at once |
+| Reload and CONTINUE | a three-command match written with CRLF line ends is offered after a reload (`autosave: a match to continue (3 commands, Red to move)`), and continuing it saves it back in the game's own form, so the resumed match holds those commands; another reload keeps it |
+| Corrupt saves | a truncated level line, a damaged command and a refused command are each discarded with the reason in the log, the slot is emptied, and the title screen's first entry is CAMPAIGN again |
+| No storage | with the `localStorage` getter throwing `SecurityError` (site data blocked), and with `setItem` throwing `QuotaExceededError` (a full origin), a match starts and runs; the log says why nothing is saved, and nothing is thrown |
+
+Each check opens its own browser context, so no save outlives it. The screenshot views also each
+open a fresh context: a save left in a profile never reaches the baselines, and the app shows the
+default world on its title screen whether or not a save exists (a saved match goes on screen only
+when continued).
 
 ## Writing tests
 

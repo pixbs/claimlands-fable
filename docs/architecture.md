@@ -36,7 +36,7 @@ checks the allow-list in `xtask/src/lint.rs` on every PR.
 | `cl-session` | players, turn flow, undo within a turn, command log, replay | model, rules, ai, level, hexsphere |
 | `cl-render` | surface, pixel-scaled target and blit, materials, mesh/texture upload | model, noise, wgpu |
 | `cl-ui` | HUD, menus, debug panel, theme | model, egui |
-| `cl-app` | window and events, GPU start-up, input, scene sync, animation, entry points | all of the above |
+| `cl-app` | window and events, GPU start-up, input, scene sync, animation, the autosave and its per-platform storage, entry points | all of the above |
 
 `xtask` is tooling and never ships; it may use `cl-model` and `cl-level` for the level editor
 (`cargo xtask level`).
