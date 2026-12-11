@@ -451,7 +451,7 @@ fn chip(ui: &mut Ui, color: Color32) {
 /// selected tile.
 fn status_ui(ctx: &egui::Context, view: &GameView, top: f32, max_w: f32) {
     let screen = ctx.content_rect();
-    egui::Area::new(status_id())
+    crate::hud_area(status_id())
         .order(Order::Foreground)
         .anchor(Align2::CENTER_TOP, vec2(0.0, top - screen.top()))
         .show(ctx, |ui| {
@@ -509,7 +509,7 @@ fn bar_ui(
     actions: &mut Vec<HudAction>,
 ) {
     let width = rows.iter().map(|r| row_width(r)).fold(0.0, f32::max);
-    egui::Area::new(bar_id())
+    crate::hud_area(bar_id())
         .order(Order::Foreground)
         .fixed_pos(at)
         .show(ctx, |ui| {
@@ -550,7 +550,7 @@ fn bar_ui(
 
 /// The offer to start a match at `at`, where the action bar will be.
 fn play_ui(ctx: &egui::Context, title: &str, at: Pos2, actions: &mut Vec<HudAction>) {
-    egui::Area::new(bar_id())
+    crate::hud_area(bar_id())
         .order(Order::Foreground)
         .fixed_pos(at)
         .show(ctx, |ui| {

@@ -28,6 +28,9 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
   The one piece of state the HUD keeps is whether the debug panels are open, and they start closed.
 - A segment reports a pick only when it differs from the current value, so a click on the pressed
   button does no work.
+- Every HUD area shows in full on the frame it appears, as the prototype's panels do (no CSS
+  transition): no fade-in, so nothing depends on egui's clock advancing. The screenshot harness
+  freezes `performance.now()`, and a fade keyed on it would hold the HUD faint for good (#127).
 - The painting rail is on screen whenever no match runs, and the `Click` segment shows the same
   `ClickMode`: both read `HudInfo::settings`, so they never disagree. In a match the rail is hidden
   and the debug panel's size, click mode and resets are off.
@@ -43,11 +46,12 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 The strings (stats rows, tile line, slider label), the slider mapping, the defaults and
 `Settings::apply` are unit tested, and the HUD is driven headless through `egui::Context` with
 synthetic pointer events: the panels start hidden, the toggle opens and closes them, the rail emits
-its modes, an open panel draws without acting on its own, and `covers` reports the panels and
-buttons and nothing else. The game HUD's strings, row layout and placement are unit tested; driven
-headless, the play button and every enabled game button emit their action, disabled ones nothing,
-the rail and world tools are off in a match, and on desktop, phone and sideways-phone screens the
-game panels stay on screen and off the debug panels. Visual review happens on the web
+its modes, an open panel draws without acting on its own, `covers` reports the panels and
+buttons and nothing else, and with egui's clock held still every fill, line and text is painted at
+the theme's own strength. The game HUD's strings, row layout and placement are unit tested; driven headless, the play
+button and every enabled game button emit their action, disabled ones nothing, the rail and world
+tools are off in a match, and on desktop, phone and sideways-phone screens the game panels stay on
+screen and off the debug panels. Visual review happens on the web
 preview.
 
 ## Non-goals
