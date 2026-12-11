@@ -9,7 +9,7 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 | Id | Rule | Status |
 |---|---|---|
 | R-TURN-01 | Turn order is Red, Yellow, Green, Blue among factions that still own a capital. | done |
-| R-TURN-02 | `EndTurn` pays the ending faction's income (R-ECO), then applies upkeep (R-UNIT-02/03), town feeding (R-ECO-04), forest growth (R-FOR-03) and the victory check (R-VIC), then passes the turn; a full round increments the turn counter. | income, town feeding and forest growth done, rest open |
+| R-TURN-02 | `EndTurn` pays the ending faction's income (R-ECO), then applies upkeep (R-UNIT-02/03), town feeding (R-ECO-04), forest growth (R-FOR-03) and the victory check (R-VIC), then passes the turn; a full round increments the turn counter. The economy stages run per territory of the ending faction; a territory without a capital has no treasury and skips them. | income, upkeep, town feeding and forest growth done, rest open; decided (capital-less territories skip) |
 | R-TURN-03 | Any command of the current turn can be undone until `EndTurn`; undo replays from the turn start (`cl-session`). | done |
 | R-TURN-04 | The camera of a watching human follows the acting faction's moves. | open (app) |
 
@@ -21,7 +21,7 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 | R-ECO-02 | Capital: +1 wheat, +1 gold per turn. | done |
 | R-ECO-03 | Field: +2 wheat per turn. | done |
 | R-ECO-04 | Town: +2 gold, −3 wheat per turn. Towns are fed whole, in tile-id order, after units, until the wheat runs out; an unfed town yields no gold. Example: 3 towns and 7 wheat → 2 towns fed, 4 gold, 6 wheat eaten. Town gold counts towards all-time gold (R-STAT-01); each unfed town is reported as `Event::TownUnfed`. | done |
-| R-ECO-05 | Wheat feeds units before towns. | open |
+| R-ECO-05 | Wheat feeds units before towns. | done (upkeep runs before town feeding) |
 | R-ECO-06 | Forest: nothing. | done (no income branch) |
 
 ## Building (within the acting faction's territory, paid by that territory)
@@ -45,8 +45,8 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 | Id | Rule | Status |
 |---|---|---|
 | R-UNIT-01 | Recruit a pawn on an owned land tile without a unit: 1 gold + 1 per unit already in the territory (any kind). | done |
-| R-UNIT-02 | Upkeep per turn: pawn 1 wheat; warrior 2 wheat; knight 2 wheat + 1 gold. | open |
-| R-UNIT-03 | When a territory cannot pay upkeep, units die until it can: knights first, then warriors, then pawns; oldest first within a kind. | open, decided (order) |
+| R-UNIT-02 | Upkeep per turn, paid by the ending faction's territories after income: pawn 1 wheat; warrior 2 wheat; knight 2 wheat + 1 gold. | done |
+| R-UNIT-03 | When a territory cannot pay upkeep, units die until it can: knights first, then warriors, then pawns; oldest first within a kind, lower tile id first among units born on the same turn. Each death counts as a loss (R-STAT-01). Example: knight, two warriors and a pawn eat 7 wheat and 1 gold; with 4 wheat the knight and the older warrior die and 3 wheat is paid. | done, decided (order, tie by tile id) |
 | R-UNIT-04 | One move per turn: up to 4 steps through the unit's own territory plus 1 step into any other tile, which becomes owned. A unit cannot end on a tile with another unit. | open |
 | R-UNIT-05 | A pawn may enter empty, forest and field tiles only. | open |
 | R-UNIT-06 | A warrior may also enter enemy towns and capitals and take enemy pawns; never a warrior or knight, never a tile with an allied unit. | open |
@@ -71,7 +71,7 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 |---|---|---|
 | R-VIC-01 | A faction wins when no rival owns a capital. | open |
 | R-VIC-02 | A faction wins when it has owned at least `percent` of the land for `turns` consecutive own turns (level default 60 %, 3 turns). | open, decided (defaults) |
-| R-STAT-01 | Track turns, units killed and lost per faction, all-time gold per faction; the victory screen shows them. | partially done (gold, turns) |
+| R-STAT-01 | Track turns, units killed and lost per faction, all-time gold per faction; the victory screen shows them. | partially done (gold, turns, starvation losses) |
 | R-STAT-02 | A match is a level string plus its command log; replaying it reproduces the final state without AI. | done |
 
 ## Availability indicators
