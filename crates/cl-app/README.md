@@ -36,6 +36,8 @@ no desktop binary. Local runs use the web build.
 | `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
 | Clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
 | `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
+| Menu wiring | `cl_ui::Menu` drawn every frame, the HUD and the replay window only on `Screen::Game`; `App::start_level`, the one way a match starts, parses and starts a `LevelChoice` through `cl-level`/`cl-session` (`start.rs`), and the session's world replaces the cached world of its size; a replay on screen is closed first. While a menu is open the replay viewer counts as closed | done |
+| Paste shortcut | On the web Ctrl/Cmd+V reads the system clipboard through `platform::read_clipboard` and reaches egui as a paste (`clipboard.rs`); the menu's PASTE uses the same read | done |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -45,6 +47,10 @@ no desktop binary. Local runs use the web build.
   `performance.now()` on the web, where `std::time::Instant` panics.
 - Dragging spins the planet, never the camera, which stays on `+z` looking at the origin. That is
   what makes the gesture read as a trackball, and it keeps the lights fixed in world space.
+- The app holds at most one `Session`. Starting a level replaces it, and the level's world
+  replaces the cached world of its size and goes on screen. Menu actions, like HUD actions, are
+  applied after the frame is submitted. While a menu is open the planet behind it still spins and
+  zooms, but a tap on it edits nothing.
 - Edits, taps and HUD actions are applied inside a redraw, where the GPU is at hand, so a frame
   never shows a world half rebuilt. The slider's size change therefore lands at most once a frame,
   as the prototype's `requestAnimationFrame` throttle has it. A tap that follows a click on the HUD
@@ -151,6 +157,10 @@ no desktop binary. Local runs use the web build.
   two distances, which keeps it the same multiple of the atmosphere at every zoom.
 
 ## Testing
+`start.rs` is unit tested: every campaign level starts a session on its own world, an index past
+the campaign is refused, a valid pasted string starts, and an invalid one yields the `LevelError`
+message without the session's prefix. The paste shortcut is unit tested for Ctrl, Cmd, the Paste
+key, a non-Latin layout and the combinations that must not paste.
 The replay glue (`viewer.rs`) is unit tested without a GPU: loading and its errors, every control,
 autoplay on frame times, that each move is handed to the scene once, and the clipboard round trip
 through the paste slot. The sample match is tested to replay and to build for both sides.

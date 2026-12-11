@@ -3,7 +3,9 @@
 
 pub mod icons;
 mod info;
+pub mod menu;
 pub mod replay;
+pub mod screen;
 pub mod theme;
 mod victory;
 
@@ -12,6 +14,9 @@ use egui::{
     Align, Align2, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect, RichText,
     Sense, Stroke, Ui, pos2, vec2,
 };
+
+pub use menu::{LevelChoice, LevelEntry, MainItem, Menu, MenuAction};
+pub use screen::Screen;
 
 pub use info::{
     ClickMode, FieldCount, HudAction, HudInfo, PIXEL_SCALES, Readout, Settings, Span, TileLine,
