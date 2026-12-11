@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use cl_hexsphere::HexSphere;
 use cl_model::WorldSnapshot;
-use cl_rules::Event;
 use cl_render::{Gpu, Renderer, SceneUniform};
+use cl_rules::Event;
 use cl_ui::{Hud, HudAction, HudInfo};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};

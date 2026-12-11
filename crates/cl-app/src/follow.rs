@@ -73,9 +73,9 @@ impl Rot {
         }
     }
 
-    /// `self` after `other`: the Hamilton product, so `a.then_after(b)` rotates by `b` first.
-    fn then_after(self, other: Rot) -> Rot {
-        let (a, b) = (self, other);
+    /// This rotation applied after `first`: the Hamilton product `self · first`.
+    fn after(self, first: Rot) -> Rot {
+        let (a, b) = (self, first);
         Rot {
             w: a.w * b.w - dot(a.v, b.v),
             v: add(add(mul(b.v, a.w), mul(a.v, b.w)), cross(a.v, b.v)),
@@ -261,7 +261,7 @@ impl Leg {
             return self.to;
         }
         let f = ease((local / self.glide).max(0.0));
-        self.arc.at(f).then_after(self.from).normalize()
+        self.arc.at(f).after(self.from).normalize()
     }
 }
 
@@ -271,7 +271,8 @@ pub struct Follow {
     legs: VecDeque<Leg>,
     /// Frame time the timeline started at; set by the first [`Follow::step`] after it was fed.
     origin: Option<f64>,
-    /// Milliseconds of the current turn's budget already given out.
+    /// Milliseconds of the current turn's budget already given out. Only `TurnStarted` gives it
+    /// back: neither the queue running dry nor an interruption starts a new turn.
     spent: f64,
     reduced: bool,
 }
@@ -332,7 +333,7 @@ impl Follow {
         let mut planned = Vec::with_capacity(centers.len());
         for &center in centers {
             let arc = aim(from, center);
-            let to = arc.at(1.0).then_after(from).normalize();
+            let to = arc.at(1.0).after(from).normalize();
             planned.push((from, arc, to, glide_ms(arc.angle, self.reduced)));
             from = to;
         }
@@ -357,7 +358,6 @@ impl Follow {
     pub fn interrupt(&mut self) {
         self.legs.clear();
         self.origin = None;
-        self.spent = 0.0;
     }
 
     /// The planet's orientation for the frame at `now` (milliseconds), or `None` when there is
@@ -559,7 +559,7 @@ mod tests {
             let arc = aim(start, tile.center);
             assert!((0.0..=PI).contains(&arc.angle), "tile {:?}", tile.id);
             assert!((len(arc.axis) - 1.0).abs() < 1e-12, "tile {:?}", tile.id);
-            let end = arc.at(1.0).then_after(start).normalize();
+            let end = arc.at(1.0).after(start).normalize();
             let d = end.apply(tile.center);
             assert!(
                 angle_between(d, SUB_CAMERA) < 1e-12,
@@ -587,7 +587,10 @@ mod tests {
             assert_eq!(arc.axis, CAMERA_UP, "{behind:?}");
             assert_eq!(arc.angle, PI, "{behind:?}");
             let d = arc.at(1.0).apply(behind);
-            assert!(angle_between(d, SUB_CAMERA) < 1e-9, "{behind:?} lands {d:?}");
+            assert!(
+                angle_between(d, SUB_CAMERA) < 1e-9,
+                "{behind:?} lands {d:?}"
+            );
             // Halfway it is on the rim, to the side, not through the planet.
             let mid = arc.at(0.5).apply(behind);
             assert!(mid[2].abs() < 1e-9 && mid[1].abs() < 1e-9, "{mid:?}");
@@ -607,7 +610,7 @@ mod tests {
             pause: 0.0,
             from: start,
             arc,
-            to: arc.at(1.0).then_after(start).normalize(),
+            to: arc.at(1.0).after(start).normalize(),
         };
         let first = start.apply(tile.center);
         let mut last_angle = angle_between(first, SUB_CAMERA);
@@ -681,7 +684,10 @@ mod tests {
                 probe.origin = Some(0.0);
                 let q = probe.step(at).expect("still playing");
                 let d = world(q, s.tiles[t as usize].center);
-                assert!(angle_between(d, SUB_CAMERA) < 1e-6, "tile {t} at {at}: {d:?}");
+                assert!(
+                    angle_between(d, SUB_CAMERA) < 1e-6,
+                    "tile {t} at {at}: {d:?}"
+                );
             }
         }
         let frames = play(&mut f, 0.0);
@@ -690,7 +696,11 @@ mod tests {
         let d = world(last_q, s.tiles[41].center);
         assert!(angle_between(d, SUB_CAMERA) < 1e-6);
         assert!(!f.busy());
-        assert_eq!(f.step(last_t + 16.0), None, "idle once the last stop is shown");
+        assert_eq!(
+            f.step(last_t + 16.0),
+            None,
+            "idle once the last stop is shown"
+        );
     }
 
     #[test]
@@ -710,7 +720,10 @@ mod tests {
         f.watch(&[moved(3), moved(120)], &s, false, Quat::IDENTITY);
         let q = f.step(0.0).unwrap();
         let d = world(q, s.tiles[3].center);
-        assert!(angle_between(d, SUB_CAMERA) < 1e-6, "on the first stop at once");
+        assert!(
+            angle_between(d, SUB_CAMERA) < 1e-6,
+            "on the first stop at once"
+        );
         let q = f.step(PAUSE_MS + 1.0).unwrap();
         let d = world(q, s.tiles[120].center);
         assert!(angle_between(d, SUB_CAMERA) < 1e-6, "then on the second");
@@ -729,7 +742,10 @@ mod tests {
         assert_eq!(second.arc.angle, 0.0);
         assert_eq!(second.glide, 0.0);
         assert_eq!(second.pause, PAUSE_MS);
-        assert!(same(second.to.to_quat(), first.to_quat()), "already there, so it stays");
+        assert!(
+            same(second.to.to_quat(), first.to_quat()),
+            "already there, so it stays"
+        );
     }
 
     #[test]
@@ -754,8 +770,20 @@ mod tests {
     fn r_turn_04_the_budget_holds_across_commands_of_one_turn() {
         let s = sphere();
         let n = s.tiles.len() as u32;
+        // A driver that waits for each command's stop to finish before playing the next one: the
+        // turn still ends within the budget.
         let mut f = Follow::new(false);
-        // Fed one command at a time, as a session reporting each command would.
+        let mut now = 0.0;
+        let mut current = Quat::IDENTITY;
+        for i in 0..200 {
+            f.watch(&[moved((i * 53) % n)], &s, false, current);
+            for (t, q) in play(&mut f, now) {
+                (now, current) = (t, q);
+            }
+        }
+        assert!(now <= TURN_BUDGET_MS + 200.0 * 1000.0 / 60.0, "{now}");
+        // Fed one command at a time without waiting, as a session reporting each command would.
+        let mut f = Follow::new(false);
         for i in 0..200 {
             f.watch(&[moved((i * 53) % n)], &s, false, Quat::IDENTITY);
         }
@@ -822,9 +850,18 @@ mod tests {
     fn r_turn_04_a_late_frame_lands_on_the_last_stop_and_a_backwards_clock_holds() {
         let s = sphere();
         let mut f = Follow::new(false);
-        f.watch(&[moved(3), moved(100), moved(50)], &s, false, Quat::IDENTITY);
+        f.watch(
+            &[moved(3), moved(100), moved(50)],
+            &s,
+            false,
+            Quat::IDENTITY,
+        );
         let first = f.step(500.0).unwrap();
-        assert_eq!(f.step(100.0).unwrap(), first, "time before the start holds the start");
+        assert_eq!(
+            f.step(100.0).unwrap(),
+            first,
+            "time before the start holds the start"
+        );
         // A hidden tab: the next frame is a minute later.
         let q = f.step(60_500.0).unwrap();
         let d = world(q, s.tiles[50].center);
