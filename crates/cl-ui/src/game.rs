@@ -554,6 +554,8 @@ fn game_button(
         Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(vec2(width, ACTION_H), sense);
+    // Named as a button for assistive technology, as egui's own buttons are.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, title));
     let hovered = enabled && response.hovered();
     let (fill, line, ink, detail_ink) = match (enabled, primary) {
         (false, _) => (

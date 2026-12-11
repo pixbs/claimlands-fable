@@ -125,3 +125,51 @@ fn tier_2_turn_time_on_the_largest_campaign_level() {
         total / turns
     );
 }
+
+/// Rounds of each timed match against tier-1 players: as many as the every-seat measurement, by
+/// when territories are large and borders long.
+const TIMED_ROUNDS: u32 = 40;
+
+/// Timed matches per hostility: tier 2 takes each of the four seats in four matches, with its
+/// own seed each time.
+const TIMED_MATCHES: u32 = 16;
+
+/// Plays tier 2 against three tier-1 players on the largest campaign level at hostility 0, 50 and
+/// 100, all seats at the same hostility, and reports the slowest tier-2 turn of each. Timing
+/// depends on the machine, so this only reports; the budget lives in `docs/design/ai.md`. Run
+/// with `cargo test --release -p cl-session --test ai_strength -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures time; run in release by hand"]
+fn tier_2_turn_time_against_tier_1_on_the_largest_campaign_level() {
+    let level = campaign("Last Stand");
+    for hostility in [0, 50, 100] {
+        let mut slowest = Duration::ZERO;
+        for m in 0..TIMED_MATCHES {
+            let greedy = Faction::ALL[(m % 4) as usize];
+            let profile = |intelligence| Profile {
+                hostility,
+                intelligence,
+            };
+            let mut seats: Vec<Box<dyn Policy>> = (0..4)
+                .map(|i| Box::new(RandomLegal::new(profile(1), 4 * m + i)) as Box<dyn Policy>)
+                .collect();
+            seats[greedy.index()] = Box::new(Greedy::new(profile(2), m));
+            let mut session = Session::start(level.clone()).unwrap();
+            while session.state().winner.is_none() && session.state().turn < TIMED_ROUNDS {
+                let faction = session.state().current;
+                let start = Instant::now();
+                loop {
+                    let cmd = seats[faction.index()].choose(session.state(), session.board());
+                    session.apply(cmd).unwrap();
+                    if cmd == Command::EndTurn || session.state().winner.is_some() {
+                        break;
+                    }
+                }
+                if faction == greedy {
+                    slowest = slowest.max(start.elapsed());
+                }
+            }
+        }
+        println!("tier 2 against tier 1 at hostility {hostility}: slowest turn {slowest:?}");
+    }
+}

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use cl_model::{Board, TileId};
 
-use crate::apply::{Request, TerritoryIndex, purchase};
+use crate::apply::{Request, TerritoryIndex, TerritorySummary, purchase};
 use crate::command::{Command, RuleError};
 use crate::movement::reachable;
 use crate::state::GameState;
@@ -40,7 +40,12 @@ pub fn legal_commands(state: &GameState, board: &dyn Board) -> Vec<Command> {
 /// being over is not checked here.
 pub fn price(state: &GameState, board: &dyn Board, command: Command) -> Option<i64> {
     let (request, at) = Request::of(command)?;
-    match purchase(state, &TerritoryIndex::new(state, board), at, request) {
+    match purchase(
+        state,
+        || TerritorySummary::of(state, board, at),
+        at,
+        request,
+    ) {
         Ok(order) => Some(order.cost),
         Err(RuleError::CannotAfford { needed, .. }) => Some(needed),
         Err(_) => None,
@@ -86,7 +91,8 @@ fn enumerate(state: &GameState, board: &dyn Board) -> Vec<Legal> {
     if state.winner.is_some() {
         return Vec::new();
     }
-    let index = TerritoryIndex::new(state, board);
+    // `purchase` asks only about tiles of the current faction.
+    let index = TerritoryIndex::new(state, board, state.current);
     let mut out = Vec::new();
     for at in state.ids() {
         // Empty at once unless a unit of the current faction that has not acted stands here.
@@ -98,8 +104,12 @@ fn enumerate(state: &GameState, board: &dyn Board) -> Vec<Legal> {
                     payer: None,
                 }),
         );
+        // `purchase` refuses every tile outside the current faction's territories.
+        let Some(territory) = index.get(at) else {
+            continue;
+        };
         for request in Request::ALL {
-            if let Ok(order) = purchase(state, &index, at, request) {
+            if let Ok(order) = purchase(state, || Some(territory), at, request) {
                 out.push(Legal {
                     command: request.command(at),
                     payer: Some(order.capital),
@@ -695,7 +705,8 @@ mod tests {
         let available = availability(state, board);
         let mut units = BTreeSet::new();
         let mut capitals = BTreeSet::new();
-        let index = TerritoryIndex::new(state, board);
+        // `purchase` asks only about tiles of the current faction.
+        let index = TerritoryIndex::new(state, board, state.current);
         for &cmd in &legal {
             match cmd {
                 Command::MoveUnit { from: at, .. } | Command::Upgrade { at } => {

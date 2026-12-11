@@ -33,7 +33,7 @@ pub use notice::{
     FADE_MS, Fact, MAX_NOTICES, MAX_STEP_MS, NOTICE_MS, Notice, Notices, ShownNotice, group,
     opacity,
 };
-pub use replay::{ReplayAction, ReplayInfo, ReplayPanel};
+pub use replay::{ReplayAction, ReplayInfo, ReplayPanel, TextSummary};
 pub use victory::{
     COLUMNS, FactionTally, TOUCH, VictoryAction, VictoryCondition, VictoryInfo, panel_width,
     victory_ui,
