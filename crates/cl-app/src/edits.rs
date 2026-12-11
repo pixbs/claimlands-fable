@@ -230,7 +230,7 @@ mod tests {
         }
         apply(&mut w, |s| tap(s, ring[1], ClickMode::Sculpt));
         apply(&mut w, |s| tap(s, ring[1], ClickMode::Sculpt));
-        apply(&mut w, |s| clear_cover(s));
+        apply(&mut w, clear_cover);
         // Nothing done beside it moved a stone of the castle.
         assert_eq!(w.capitals, Some(castle));
     }
