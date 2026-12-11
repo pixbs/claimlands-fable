@@ -381,7 +381,77 @@ mod tests {
         );
     }
 
-    /// One edit of the debug panel's click modes on tile `index % tiles`.
+    /// A coastal land tile and every tile within two steps of it. Random tiles of the whole world
+    /// rarely touch, so most of the property test's edits land here, where a village's bare earth,
+    /// a moved coastline and a re-cut zone all overlap.
+    fn neighbourhood(w: &World) -> Vec<TileId> {
+        let coast = w
+            .snapshot
+            .ids()
+            .find(|&id| {
+                w.snapshot.tile(id).terrain.is_land()
+                    && w.sphere.tiles[id.index()]
+                        .neighbors
+                        .iter()
+                        .any(|&j| !w.snapshot.tile(j).terrain.is_land())
+            })
+            .expect("the test world has a coast");
+        let mut pool = vec![coast];
+        let mut ring = vec![coast];
+        for _ in 0..2 {
+            let mut next = Vec::new();
+            for &id in &ring {
+                for &j in &w.sphere.tiles[id.index()].neighbors {
+                    if !pool.contains(&j) {
+                        pool.push(j);
+                        next.push(j);
+                    }
+                }
+            }
+            ring = next;
+        }
+        pool
+    }
+
+    #[test]
+    fn levels_and_covers_beside_each_other_match_a_full_rebuild() {
+        let mut w = generated();
+        let pool = neighbourhood(&w);
+        let centre = pool[0];
+        let neighbours = w.sphere.tiles[centre.index()].neighbors.clone();
+        // A village beside the coast, then each neighbour sunk and raised around it, one at a
+        // time and then together with the village razed in the same batch.
+        check(
+            &mut w,
+            |s, d| {
+                s.tile_mut(centre).cover = Cover::Town;
+                d.cover_changed(centre);
+            },
+            &format!("town on {centre}"),
+        );
+        for &n in &neighbours {
+            check(&mut w, |s, d| toggle_level(s, d, n), &format!("toggle {n}"));
+            check(
+                &mut w,
+                |s, d| toggle_level(s, d, n),
+                &format!("toggle {n} back"),
+            );
+        }
+        check(
+            &mut w,
+            |s, d| {
+                for &n in &neighbours {
+                    toggle_level(s, d, n);
+                }
+                s.tile_mut(centre).cover = Cover::None;
+                d.cover_changed(centre);
+            },
+            "every neighbour toggled and the town razed in one batch",
+        );
+    }
+
+    /// One edit of the debug panel's click modes. Even indices pick from the
+    /// [`neighbourhood`], odd ones from the whole world.
     #[derive(Debug, Clone, Copy)]
     enum Edit {
         Level(usize),
@@ -405,19 +475,29 @@ mod tests {
     }
 
     /// Applies an edit as the prototype's tools do: covers and owners only on land.
-    fn apply_edit(s: &mut WorldSnapshot, d: &mut Dirty, e: Edit) {
+    fn apply_edit(s: &mut WorldSnapshot, d: &mut Dirty, pool: &[TileId], e: Edit) {
         let count = s.tiles.len();
+        let pick = |i: usize| {
+            if i % 2 == 0 {
+                pool[(i / 2) % pool.len()]
+            } else {
+                TileId(((i / 2) % count) as u32)
+            }
+        };
         match e {
-            Edit::Level(i) => toggle_level(s, d, TileId((i % count) as u32)),
+            Edit::Level(i) => {
+                let t = pick(i);
+                toggle_level(s, d, t);
+            }
             Edit::Cover(i, cover) => {
-                let t = TileId((i % count) as u32);
+                let t = pick(i);
                 if s.tile(t).terrain.is_land() {
                     s.tile_mut(t).cover = cover;
                     d.cover_changed(t);
                 }
             }
             Edit::Owner(i) => {
-                let t = TileId((i % count) as u32);
+                let t = pick(i);
                 if s.tile(t).terrain.is_land() {
                     let tile = s.tile_mut(t);
                     tile.owner = match tile.owner {
@@ -439,11 +519,12 @@ mod tests {
             batches in prop::collection::vec(prop::collection::vec(edit(), 1..5), 1..4)
         ) {
             let mut w = generated();
+            let pool = neighbourhood(&w);
             for batch in &batches {
                 let mut s = w.snapshot.clone();
                 let mut d = Dirty::default();
                 for &e in batch {
-                    apply_edit(&mut s, &mut d, e);
+                    apply_edit(&mut s, &mut d, &pool, e);
                 }
                 w.update(s.clone(), &d);
                 assert_same(&w, &World::build(w.sphere.clone(), s), &format!("{batch:?}"));
