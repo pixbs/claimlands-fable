@@ -65,6 +65,33 @@ fn check_slot(slot: &str) -> Result<(), StorageError> {
     }
 }
 
+/// One storage behind several owners: the autosave's [`MATCH_SLOT`] and the progress record's slot
+/// (`crate::progress`) live in the same `localStorage` or directory, and each owner writes through
+/// its own clone. Calls never nest, so the shared borrow is never contended.
+#[derive(Clone)]
+pub struct SharedStorage(Rc<RefCell<Box<dyn Storage>>>);
+
+impl SharedStorage {
+    /// `storage`, ready to be cloned for each owner.
+    pub fn new(storage: Box<dyn Storage>) -> Self {
+        Self(Rc::new(RefCell::new(storage)))
+    }
+}
+
+impl Storage for SharedStorage {
+    fn load(&self, slot: &str) -> Result<Option<String>, StorageError> {
+        self.0.borrow().load(slot)
+    }
+
+    fn store(&mut self, slot: &str, text: &str) -> Result<(), StorageError> {
+        self.0.borrow_mut().store(slot, text)
+    }
+
+    fn clear(&mut self, slot: &str) -> Result<(), StorageError> {
+        self.0.borrow_mut().clear(slot)
+    }
+}
+
 /// Slots in memory, gone with the process. Clones share their slots, as two loads of one page
 /// share its `localStorage`, so a test can save through one and restore through another.
 #[derive(Debug, Clone, Default)]
@@ -463,6 +490,22 @@ mod tests {
         let mut other = storage.clone();
         other.store("match", "shared").unwrap();
         assert_eq!(storage.load("match"), Ok(Some("shared".into())));
+    }
+
+    #[test]
+    fn a_shared_storage_keeps_the_contract_and_its_clones_share_one_storage() {
+        let inner = MemoryStorage::default();
+        let mut shared = SharedStorage::new(Box::new(inner.clone()));
+        exercise(&mut shared);
+        let mut other = shared.clone();
+        other.store("progress", "CLP1").unwrap();
+        assert_eq!(shared.load("progress"), Ok(Some("CLP1".into())));
+        assert_eq!(inner.load("progress"), Ok(Some("CLP1".into())));
+        assert!(
+            SharedStorage::new(Box::new(Refusing))
+                .load("match")
+                .is_err()
+        );
     }
 
     #[test]

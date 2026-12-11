@@ -2,12 +2,14 @@
 //! (R-STAT-01), and a scripted match that reaches a real victory so the panel can be opened on the
 //! web build before the game loop exists (`?victory`).
 
-use cl_level::Level;
+use cl_level::{CampaignLevel, Level};
 use cl_model::{Faction, TileId, hex_rgb};
 use cl_rules::{Command, Event, GameState, Stats, VictoryRule};
 use cl_scenery::FACTION_TINTS;
 use cl_session::Session;
-use cl_ui::{FactionTally, VictoryCondition, VictoryInfo};
+use cl_ui::{FactionTally, LevelChoice, NextStep, VictoryCondition, VictoryInfo};
+
+use crate::progress::campaign_index;
 
 /// Whether `events` end the match: `apply` emits `Victory` as the last event of the deciding
 /// `EndTurn` (R-VIC-01/02).
@@ -65,7 +67,35 @@ pub fn victory_info(state: &GameState) -> Option<VictoryInfo> {
         condition,
         turns: *turns,
         factions,
+        next: None,
     })
+}
+
+/// The step the victory screen offers for the decided `session`, with the level its button
+/// starts (`docs/design/menus.md`, *Campaign progress*):
+///
+/// - a human won a level of `campaign` that is not the last: `NEXT LEVEL`, the following one;
+/// - the humans lost (every level has one, `cl-level` checks it): `RETRY`, the same level, a
+///   campaign level by its index and any other by its canonical string;
+/// - otherwise (the last campaign level or a custom level won, the match still running):
+///   nothing.
+pub fn next_step(campaign: &[CampaignLevel], session: &Session) -> Option<(NextStep, LevelChoice)> {
+    let winner = session.state().winner?;
+    let level = session.level();
+    let index = campaign_index(campaign, level);
+    if level.humans.contains(&winner) {
+        let next = index? + 1;
+        campaign
+            .iter()
+            .any(|c| c.index == next)
+            .then_some((NextStep::NextLevel, LevelChoice::Campaign(next)))
+    } else {
+        let again = index.map_or_else(
+            || LevelChoice::Custom(level.to_string()),
+            LevelChoice::Campaign,
+        );
+        Some((NextStep::Retry, again))
+    }
 }
 
 /// The scripted match on an all-sea `n = 8` planet: Red's capital on tile 0 with a warrior beside
@@ -267,6 +297,37 @@ mod tests {
                 turns: 1
             }
         );
+    }
+
+    #[test]
+    fn next_step_follows_who_won_and_where_the_level_stands() {
+        use crate::test_levels::{LOSABLE, WINNABLE, campaign_of, decided};
+        let won = decided(WINNABLE);
+        let lost = decided(LOSABLE);
+        let campaign = campaign_of(&[WINNABLE, LOSABLE]);
+        assert_eq!(
+            next_step(&campaign, &won),
+            Some((NextStep::NextLevel, LevelChoice::Campaign(1)))
+        );
+        assert_eq!(
+            next_step(&campaign, &lost),
+            Some((NextStep::Retry, LevelChoice::Campaign(1)))
+        );
+        // Won on the last level: nothing further.
+        let reversed = campaign_of(&[LOSABLE, WINNABLE]);
+        assert_eq!(next_step(&reversed, &won), None);
+        // Not in the campaign: no next level after a win, a retry by string after a loss.
+        assert_eq!(next_step(&[], &won), None);
+        assert_eq!(
+            next_step(&[], &lost),
+            Some((
+                NextStep::Retry,
+                LevelChoice::Custom(lost.level().to_string())
+            ))
+        );
+        // Still running: nothing.
+        let running = Session::start(Level::parse(WINNABLE).unwrap()).unwrap();
+        assert_eq!(next_step(&campaign, &running), None);
     }
 
     #[test]
