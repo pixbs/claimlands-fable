@@ -96,3 +96,23 @@ pub const NEUTRAL_HOSTILITY: i64 = 50;
 pub fn capital_exposed(gold: i64) -> i64 {
     CAPITAL_EXPOSED + GOLD * (gold.max(0) * cl_rules::constants::CAPTURE_GOLD_PERCENT / 100)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn treasury_gold_is_full_price_up_to_the_reserve_and_cheap_beyond() {
+        assert_eq!(treasury_gold(-3), -3 * GOLD);
+        assert_eq!(treasury_gold(RESERVE), RESERVE * GOLD);
+        assert_eq!(treasury_gold(RESERVE + 5), RESERVE * GOLD + 5 * SURPLUS_GOLD);
+    }
+
+    #[test]
+    fn an_exposed_capital_costs_its_tile_and_the_gold_share_but_no_share_of_a_debt() {
+        // R-CAP-01: an attacker takes a quarter of the gold (floor) and nothing from a debt.
+        assert_eq!(capital_exposed(8), CAPITAL_EXPOSED + 2 * GOLD);
+        assert_eq!(capital_exposed(0), CAPITAL_EXPOSED);
+        assert_eq!(capital_exposed(-12), CAPITAL_EXPOSED);
+    }
+}

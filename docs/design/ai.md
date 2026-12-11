@@ -47,7 +47,7 @@ terms at weight `hostility`, all integers (`cl_ai::weights`, ten points to a gol
 | Projected gold income | 80 per gold a turn (8 turns of it) | Capital, fed towns, less knight upkeep, forecast as `EndTurn` would pay it (R-ECO, R-UNIT-02) |
 | Projected wheat surplus | 20 per wheat a turn | Wheat becomes gold only through towns that also cost gold; the forecast already counts the towns it feeds |
 | Projected wheat shortfall | 80 per wheat a turn | The store drains and units or towns go hungry later: no town or unit the land cannot feed for good |
-| Treasury wheat | 1 per wheat | Stored wheat only buffers upkeep and feeding |
+| Treasury wheat | 1 per wheat | Stored wheat only buffers upkeep and feeding; no command changes it within a turn, so it decides nothing until a lookahead tier values positions after a turn end |
 | Upkeep the next turn end would lack | 100 per wheat or gold | R-UNIT-03 starves units then: above any unit's value for a turn |
 | Land owned | 20 per tile | Each tile counts towards the land majority (R-VIC-02), on top of its wheat |
 | Units | pawn 80, warrior 160, knight 280 | A pawn is two turns of the claims it makes; each rank adds what it newly takes (R-UNIT-06, R-UNIT-07); tuned on the strength test |

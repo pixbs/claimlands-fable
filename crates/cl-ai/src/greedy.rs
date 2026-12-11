@@ -249,6 +249,14 @@ mod tests {
         };
         assert_eq!(recruit(0), recruit(5) - own_points(weights::DEFICIT));
         assert!(recruit(0) < 0);
+        // With wheat in store nothing starves yet, but the lasting shortfall of a wheat a turn
+        // outweighs the pawn: it is worth its value less the 4 gold it costs (one plus one per
+        // unit in the territory, R-UNIT-01) less the drain.
+        let cost = weights::treasury_gold(10) - weights::treasury_gold(6);
+        assert_eq!(
+            recruit(5),
+            own_points(weights::unit(UnitKind::Pawn) - cost - weights::WHEAT_DRAIN)
+        );
     }
 
     #[test]
@@ -338,6 +346,29 @@ mod tests {
             );
         }
         assert!(at(1) > 0);
+    }
+
+    #[test]
+    fn tier_2_counts_the_gold_a_capital_capture_takes_from_the_rival() {
+        // Red's warrior on 3 can take Yellow's capital on 4, which moves into 5–8 (R-CAP-02);
+        // the capture hands Red a quarter of Yellow's gold (R-CAP-01). What Yellow loses beyond
+        // the tile is that gold, weighted by hostility.
+        let take = |gold: i64, hostility: u8| {
+            let (board, mut state) = red_row(10, 3, 0, 20);
+            own(&mut state, Faction::Yellow, 4..=8);
+            capital(&mut state, 4, gold, 0);
+            put(&mut state, 3, UnitKind::Warrior, Faction::Red);
+            score(&greedy(hostility).scores(&state, &board), mv(3, 4)).unwrap()
+        };
+        let share = 40 * cl_rules::constants::CAPTURE_GOLD_PERCENT / 100;
+        let gold_lost = weights::treasury_gold(40) - weights::treasury_gold(40 - share);
+        for h in [1, 50, 100] {
+            assert_eq!(
+                (take(40, h) - take(0, h)) - (take(40, 1) - take(0, 1)),
+                (i64::from(h) - 1) * gold_lost,
+                "hostility {h}"
+            );
+        }
     }
 
     #[test]
