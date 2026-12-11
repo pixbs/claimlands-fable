@@ -15,6 +15,7 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 | `Settings`, `ClickMode`, `PIXEL_SCALES` | The panel's toggles and click mode with the prototype's defaults; `Settings::apply` takes the setting actions | ported |
 | `HudAction` | Size, pixel size, air, clouds, edges, drift, click mode, new continents, clear territory, clear cover | ported |
 | `tile_line`, `tiles_label`, `cover_label`, `slider_value`, `slider_x` | The strings and slider mapping, pure and tested | ported |
+| `covers(ctx, pos)` | Whether a point is on a HUD panel or button as last laid out, so the app can route a press before egui's next pass | ported |
 | `icons` | The prototype's 12 × 12 pixel icons as rectangles | ported |
 | Game HUD (treasury, turn, build/recruit buttons, end turn, undo), menus, victory | game screens | issues M3, M6 |
 
@@ -31,7 +32,8 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 The strings (stats rows, tile line, slider label), the slider mapping, the defaults and
 `Settings::apply` are unit tested, and the HUD is driven headless through `egui::Context` with
 synthetic pointer events: the panels start hidden, the toggle opens and closes them, the rail emits
-its modes, and an open panel draws without acting on its own. Visual review happens on the web
+its modes, an open panel draws without acting on its own, and `covers` reports the panels and
+buttons and nothing else. Visual review happens on the web
 preview.
 
 ## Non-goals
