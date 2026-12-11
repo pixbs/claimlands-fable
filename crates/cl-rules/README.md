@@ -35,6 +35,11 @@ the same identifiers.
 - A claim never creates gold or wheat, and destroys them only when a captured capital leaves no part of its territory able to inherit its treasury (R-CAP-01); a claim that captures no capital conserves both (property test).
 - Treasuries are keyed by capital tile: a capital that moves takes its treasury with it (`Event::CapitalMoved`).
 - Sea tiles never carry cover, owner or unit.
+- Covers change at `EndTurn` only where forests grow (R-FOR-03): at the end of a round, onto bare land without a unit next to a forest.
+- Units stand on their own faction's land, or on unowned land where a dissolved territory left them (R-CAP-02); never on a rival's tile.
+- No treasury goes into debt: purchases check the gold, upkeep starves units rather than overdraw (R-UNIT-03), towns eat only the wheat left (R-ECO-04).
+- A move never creates or destroys gold or wheat: capture shares (R-CAP-01), split shares (R-CAP-03) and pooled treasuries (R-CAP-05) only move them; only a captured treasury whose territory keeps no capital loses its rest.
+- The events of a command describe it completely: folding them over the previous state gives the new owners, covers, units and treasuries.
 - `EndTurn` runs the economy per territory of the ending faction in rule order: income (R-ECO-01..03), then upkeep with starvation (R-UNIT-02/03), then town feeding (R-ECO-04) from the wheat the units left (R-ECO-05). Events follow that order: income `TreasuryChanged`, `UnitDied { cause: Starved }` per starved unit, upkeep `TreasuryChanged`, feeding `TreasuryChanged` and `TownUnfed` per hungry town; then the victory check (R-VIC-01/02), and finally `TurnStarted` — or, when the check names a winner, `Victory` as the last event and no `TurnStarted`.
 - At most one `Victory` is ever emitted; once `state.winner` is set it never changes and `apply` refuses every command with `RuleError::GameOver`, the state unchanged (property test over random boards).
 - `majority_streak` changes only at its own faction's `EndTurn` (R-VIC-02).
@@ -42,8 +47,21 @@ the same identifiers.
 - Forest growth (R-FOR-03) runs in the `EndTurn` that completes a round, draws from `state.rng` in tile-id order, and only ever turns bare land without a unit into forest.
 
 ## Testing
-Unit tests per rule id on `GraphBoard::flower()` and small graphs; a proptest that random legal
-command sequences keep the invariants; `insta` snapshots of scripted games once the move rules land.
+Unit tests per rule id on `GraphBoard::flower()` and small graphs. `tests/invariants.rs` plays
+random games on small hex boards (sea, rim or wrap, two to four factions, a few stray units on
+unowned land as dissolutions leave them) from `legal_commands`,
+`EndTurn` and random probes, and after every command checks the invariants above with their rule
+ids (victory included: who wins by which rule, streaks, nothing accepted after the match):
+listed commands are accepted and accepted ones listed, refusals leave the state unchanged,
+the events fold to the new state, and replaying the log reproduces every state and event
+(R-STAT-02). Each run draws new games; failing cases are saved in
+`proptest-regressions/invariants.txt` and replayed first. One capital per territory is checked after every
+command, splits and merges included, and a move must conserve the gold and wheat of all
+treasuries except what a captured treasury without an heir loses. A second test plays 64 games
+from a fixed seed and asserts floors on what they reach (captures, capital captures, merges, new
+capitals, moves of stray units, dissolutions, starvation, fed and unfed towns, forest growth, both victories), so a
+generator that stops reaching a rule fails. `insta` snapshots of scripted games once the move
+rules land.
 
 ## Non-goals
 Turn orchestration, undo, replays (`cl-session`), AI (`cl-ai`), level parsing (`cl-level`).
