@@ -8,7 +8,7 @@
 use egui::{Align2, Button, Color32, Key, Rect, RichText, Stroke, pos2, vec2};
 
 use crate::screen::Screen;
-use crate::{BODY_PX, EDGE, PIXEL_SCALES, TOGGLE, TOOL, TOOL_GAP, label, panel, theme};
+use crate::{BODY_PX, EDGE, PIXEL_SCALES, TOGGLE, TOOL, TOOL_GAP, hud_area, label, panel, theme};
 
 /// Smallest side of anything the player taps: the painting rail's 40 px buttons, which is also the
 /// usual minimum for a finger.
@@ -27,6 +27,21 @@ const PADDING: f32 = 12.0;
 const GAP: f32 = TOOL_GAP;
 /// Shown when PLAY is pressed with an empty field.
 pub const EMPTY_LEVEL: &str = "paste a level string first";
+/// Longest level string the field holds, in characters. The longest real level, every tile of
+/// the largest planet written out with terrain, cover, owner and unit, is about 12 000; the cap
+/// keeps a paste of noise from being laid out and parsed every time it changes.
+pub const MAX_LEVEL_CHARS: usize = 1 << 16;
+/// Longest error the menu shows, in characters. Level errors quote the offending text, which can
+/// be as long as the field: past this the middle of the message is cut, keeping the field it
+/// names at the start and the reason at the end.
+pub const MAX_ERROR_CHARS: usize = 160;
+/// Main-menu entries with a match in memory, and without one.
+const MAIN_ITEMS: [MainItem; 4] = [
+    MainItem::Continue,
+    MainItem::Campaign,
+    MainItem::CustomLevel,
+    MainItem::Settings,
+];
 
 /// Where keyboard focus goes this frame.
 #[derive(Debug, Clone, Copy)]
@@ -100,8 +115,9 @@ impl MainItem {
 pub struct Menu {
     screen: Screen,
     levels: Vec<LevelEntry>,
+    /// The list's row texts, laid out once from `levels`.
+    rows: Vec<String>,
     can_continue: bool,
-    can_paste: bool,
     custom: String,
     error: Option<String>,
     /// The screen drawn last frame, so keyboard focus can follow a change of screen.
@@ -109,14 +125,13 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// A menu on the title screen with no match to continue. `can_paste` says whether the platform
-    /// can read the system clipboard, which decides whether the PASTE button is shown.
-    pub fn new(levels: Vec<LevelEntry>, can_paste: bool) -> Self {
+    /// A menu on the title screen with no match to continue.
+    pub fn new(levels: Vec<LevelEntry>) -> Self {
         Self {
             screen: Screen::MainMenu,
+            rows: level_rows(&levels),
             levels,
             can_continue: false,
-            can_paste,
             custom: String::new(),
             error: None,
             drawn: None,
@@ -149,17 +164,12 @@ impl Menu {
     }
 
     /// The main menu's entries, top to bottom: CONTINUE only while a match is in memory.
-    pub fn main_items(&self) -> Vec<MainItem> {
-        let mut items = Vec::with_capacity(4);
+    pub fn main_items(&self) -> &'static [MainItem] {
         if self.can_continue {
-            items.push(MainItem::Continue);
+            &MAIN_ITEMS
+        } else {
+            &MAIN_ITEMS[1..]
         }
-        items.extend([
-            MainItem::Campaign,
-            MainItem::CustomLevel,
-            MainItem::Settings,
-        ]);
-        items
     }
 
     /// Activates a main-menu entry. CONTINUE without a match is ignored.
@@ -188,7 +198,7 @@ impl Menu {
     }
 
     /// Asks to start campaign level `index`; out of range does nothing.
-    pub fn pick(&mut self, index: usize) -> MenuAction {
+    pub fn pick(&self, index: usize) -> MenuAction {
         if index < self.levels.len() {
             MenuAction::Start(LevelChoice::Campaign(index))
         } else {
@@ -203,17 +213,26 @@ impl Menu {
     }
 
     /// Puts clipboard text into the custom field. A level is one line, so surrounding whitespace
-    /// and line breaks a copy picked up are dropped.
+    /// and line breaks a copy picked up are dropped. Text longer than [`MAX_LEVEL_CHARS`] is
+    /// refused with a message and the field keeps what it had.
     pub fn paste(&mut self, text: &str) {
-        self.set_custom_text(text.trim());
+        let text = text.trim();
+        match too_long(text) {
+            Some(message) => self.error = Some(message),
+            None => self.set_custom_text(text),
+        }
     }
 
-    /// Asks to start the level in the custom field. An empty field shows [`EMPTY_LEVEL`] instead;
-    /// anything else goes to the app, which validates it with `cl-level`.
+    /// Asks to start the level in the custom field. An empty field shows [`EMPTY_LEVEL`] instead,
+    /// and one longer than [`MAX_LEVEL_CHARS`] says so; anything else goes to the app, which
+    /// validates it with `cl-level`.
     pub fn submit_custom(&mut self) -> MenuAction {
         let text = self.custom.trim();
         if text.is_empty() {
             self.error = Some(EMPTY_LEVEL.to_owned());
+            MenuAction::None
+        } else if let Some(message) = too_long(text) {
+            self.error = Some(message);
             MenuAction::None
         } else {
             MenuAction::Start(LevelChoice::Custom(text.to_owned()))
@@ -221,9 +240,9 @@ impl Menu {
     }
 
     /// The app could not do what was asked; `message` is shown on the current screen until the
-    /// player edits the field or changes screen.
+    /// player edits the field or changes screen, cut to [`MAX_ERROR_CHARS`].
     pub fn reject(&mut self, message: impl Into<String>) {
-        self.error = Some(message.into());
+        self.error = Some(elide(message.into(), MAX_ERROR_CHARS));
     }
 
     /// The app found a saved match to resume: CONTINUE is offered, and the screen stays where it
@@ -271,13 +290,17 @@ impl Menu {
         let mut action = MenuAction::None;
         // One area per screen: an area is laid out within the size it had last frame, so sharing
         // one would hold a long screen to the height of a short one.
-        egui::Area::new(egui::Id::unique(("menu", self.screen)))
+        let name = match self.screen {
+            Screen::MainMenu => "menu-main",
+            Screen::LevelSelect => "menu-levels",
+            Screen::CustomLevel => "menu-custom",
+            Screen::Settings => "menu-settings",
+            Screen::Game => return MenuAction::None,
+        };
+        hud_area(name)
             .fixed_pos(rect.center())
             .pivot(Align2::CENTER_CENTER)
             .constrain_to(rect)
-            // Shown at once: a fade-in runs on egui's clock, and a screen that only half appears
-            // when that clock stands still (the frozen screenshot clock) is unreadable.
-            .fade_in(false)
             .show(ctx, |ui| {
                 button_visuals(ui, Color32::TRANSPARENT);
                 panel().inner_margin(PADDING).show(ui, |ui| {
@@ -316,7 +339,7 @@ impl Menu {
         ui.add_space(GAP);
         match self.screen {
             Screen::MainMenu => {
-                for (i, item) in self.main_items().into_iter().enumerate() {
+                for (i, &item) in self.main_items().iter().enumerate() {
                     let r = wide_button(ui, item.label());
                     if focus.first && i == 0 {
                         r.request_focus();
@@ -336,8 +359,8 @@ impl Menu {
 
     fn level_select_ui(&mut self, ui: &mut egui::Ui, focus_first: bool) -> MenuAction {
         let mut action = MenuAction::None;
-        for (row, text) in level_rows(&self.levels).into_iter().enumerate() {
-            let r = wide_button(ui, &text);
+        for (row, text) in self.rows.iter().enumerate() {
+            let r = wide_button(ui, text);
             if focus_first && row == 0 {
                 r.request_focus();
             }
@@ -353,9 +376,9 @@ impl Menu {
     fn custom_level_ui(&mut self, ui: &mut egui::Ui, entered: bool) -> MenuAction {
         let mut action = MenuAction::None;
         ui.label(label("LEVEL STRING"));
-        let mut text = self.custom.clone();
         let field = ui.add(
-            egui::TextEdit::singleline(&mut text)
+            egui::TextEdit::singleline(&mut self.custom)
+                .char_limit(MAX_LEVEL_CHARS)
                 .hint_text("CL1;n=8;...")
                 .font(egui::FontId::monospace(BODY_PX))
                 .text_color(theme::TEXT)
@@ -366,20 +389,15 @@ impl Menu {
         if entered {
             field.request_focus();
         }
-        if text != self.custom {
-            self.set_custom_text(text);
+        if field.changed() {
+            self.error = None;
         }
         let submitted = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         ui.horizontal(|ui| {
-            let half = if self.can_paste {
-                (ui.available_width() - GAP) / 2.0
-            } else {
-                ui.available_width()
-            };
-            if self.can_paste
-                && ui
-                    .add_sized([half, TOUCH], Button::new(text_of("PASTE")))
-                    .clicked()
+            let half = (ui.available_width() - GAP) / 2.0;
+            if ui
+                .add_sized([half, TOUCH], Button::new(text_of("PASTE")))
+                .clicked()
             {
                 action = MenuAction::Paste;
             }
@@ -441,11 +459,11 @@ impl Menu {
         }
     }
 
-    /// In a match: one button beside the debug toggle that opens the main menu.
+    /// In a match: one button under the debug toggle that opens the main menu. Left of the toggle
+    /// is where the REPLAY button appears with the debug panels.
     fn game_ui(&mut self, ctx: &egui::Context) {
-        egui::Area::new(egui::Id::unique("menu-button"))
-            .anchor(Align2::RIGHT_TOP, vec2(-(GUTTER + TOGGLE + GAP), GUTTER))
-            .fade_in(false)
+        hud_area("menu-button")
+            .anchor(Align2::RIGHT_TOP, vec2(-GUTTER, GUTTER + TOGGLE + GAP))
             .show(ctx, |ui| {
                 // Over the planet the button carries the panel fill, as the prototype's `#dbg` does.
                 button_visuals(ui, theme::PANEL);
@@ -466,6 +484,29 @@ pub fn pixel_scale_action(current: u32, wanted: u32) -> MenuAction {
     } else {
         MenuAction::None
     }
+}
+
+/// The refusal for a level string over [`MAX_LEVEL_CHARS`], or `None` when it fits.
+fn too_long(text: &str) -> Option<String> {
+    let chars = text.chars().count();
+    (chars > MAX_LEVEL_CHARS)
+        .then(|| format!("level string too long: {chars} characters, at most {MAX_LEVEL_CHARS}"))
+}
+
+/// `message` cut to at most `max` characters by replacing its middle with `…`, so both the start
+/// (the field) and the end (the reason) stay readable.
+pub fn elide(message: String, max: usize) -> String {
+    let chars = message.chars().count();
+    if chars <= max {
+        return message;
+    }
+    let keep = max.saturating_sub(1);
+    let head = keep - keep / 3;
+    let tail = keep / 3;
+    let mut out: String = message.chars().take(head).collect();
+    out.push('…');
+    out.extend(message.chars().skip(chars - tail));
+    out
 }
 
 /// The text of each campaign row: number, title and difficulty in aligned columns. The type is
@@ -549,7 +590,7 @@ mod tests {
     }
 
     fn menu() -> Menu {
-        Menu::new(entries(), true)
+        Menu::new(entries())
     }
 
     #[test]
@@ -690,6 +731,44 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_over_the_limit_is_refused_and_the_field_kept() {
+        let mut m = menu();
+        m.choose(MainItem::CustomLevel);
+        m.set_custom_text("CL1;n=4");
+        let huge = "x".repeat(MAX_LEVEL_CHARS + 1);
+        m.paste(&huge);
+        assert_eq!(m.custom_text(), "CL1;n=4");
+        let e = m.error().expect("refused");
+        assert!(e.starts_with("level string too long"), "{e}");
+        m.paste(&"x".repeat(MAX_LEVEL_CHARS));
+        assert_eq!(
+            m.custom_text().len(),
+            MAX_LEVEL_CHARS,
+            "exactly the limit fits"
+        );
+        assert_eq!(m.error(), None);
+        m.set_custom_text(huge);
+        assert_eq!(m.submit_custom(), MenuAction::None, "typed past the limit");
+        assert!(m.error().is_some());
+    }
+
+    #[test]
+    fn a_long_rejection_keeps_its_start_and_its_reason() {
+        let mut m = menu();
+        m.choose(MainItem::CustomLevel);
+        let quoted = "x".repeat(5_000_000);
+        m.reject(format!("tiles: entry {quoted:?}: terrain given twice"));
+        let e = m.error().expect("shown");
+        assert_eq!(e.chars().count(), MAX_ERROR_CHARS);
+        assert!(e.starts_with("tiles: entry \"xxx"), "{e}");
+        assert!(e.ends_with("terrain given twice"), "{e}");
+        assert!(e.contains('…'));
+        assert_eq!(elide("short".to_owned(), MAX_ERROR_CHARS), "short");
+        assert_eq!(elide("abcdef".to_owned(), 4), "ab…f");
+        assert_eq!(elide("é".repeat(10), 4), "éé…é", "cuts on characters");
+    }
+
+    #[test]
     fn starting_clears_an_error_and_closes_the_menu() {
         let mut m = menu();
         m.choose(MainItem::Campaign);
@@ -768,6 +847,83 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             })
             .to_vec()
+    }
+
+    #[test]
+    fn every_screen_paints_at_full_strength_on_a_held_clock() {
+        // The screenshot harness freezes egui's clock (#127): an area that faded in would stay
+        // half drawn. Every fill and line must be a theme colour as it is, every text unfaded.
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let field = ctx.global_style().visuals.text_edit_bg_color();
+        let palette = [
+            Color32::TRANSPARENT,
+            theme::PANEL,
+            theme::LINE,
+            theme::MUTED,
+            theme::TEXT,
+            theme::GOLD,
+            theme::TEAL,
+            theme::INK,
+            field,
+        ];
+        let mut m = menu();
+        m.started();
+        for screen in [
+            Screen::MainMenu,
+            Screen::LevelSelect,
+            Screen::CustomLevel,
+            Screen::Settings,
+            Screen::Game,
+        ] {
+            m.back();
+            match screen {
+                Screen::LevelSelect => m.choose(MainItem::Campaign),
+                Screen::CustomLevel => m.choose(MainItem::CustomLevel),
+                Screen::Settings => m.choose(MainItem::Settings),
+                Screen::Game => m.choose(MainItem::Continue),
+                Screen::MainMenu => {}
+            }
+            assert_eq!(m.screen(), screen);
+            for n in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(390.0, 844.0))),
+                    time: Some(0.0),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let _ = m.ui(ui.ctx(), 3);
+                });
+                output.textures_delta.clear();
+                let mut panels = 0;
+                for shape in output.shapes.iter().map(|c| &c.shape) {
+                    match shape {
+                        egui::Shape::Rect(r) => {
+                            assert!(palette.contains(&r.fill), "{screen:?} {n}: fill {r:?}");
+                            assert!(
+                                palette.contains(&r.stroke.color),
+                                "{screen:?} {n}: line {r:?}"
+                            );
+                            panels += usize::from(r.fill == theme::PANEL);
+                        }
+                        egui::Shape::Text(t) => {
+                            assert_eq!(
+                                t.opacity_factor,
+                                1.0,
+                                "{screen:?} {n}: {}",
+                                t.galley.text()
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                // A new area spends its first frame on an invisible sizing pass.
+                assert!(
+                    n == 0 || panels > 0,
+                    "{screen:?} {n}: no panel-filled shape"
+                );
+            }
+        }
     }
 
     #[test]

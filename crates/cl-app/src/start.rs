@@ -35,7 +35,7 @@ pub(crate) fn start_match(
     Session::start(level).map_err(|e| match e {
         // The level's own message already names the field; the wrapper's prefix adds nothing.
         SessionError::Level(e) => e.to_string(),
-        e @ (SessionError::Replay { .. } | SessionError::OutOfTurn { .. }) => e.to_string(),
+        e => e.to_string(),
     })
 }
 
@@ -111,6 +111,88 @@ mod tests {
             assert_eq!(message, expected, "{text}");
             assert!(message.contains(field), "{text}: {message}");
             assert!(!message.starts_with("level: "), "{text}: {message}");
+        }
+    }
+
+    #[test]
+    fn the_longest_real_level_fits_the_field() {
+        // Every tile of the largest planet written out with terrain, cover, owner and unit, and
+        // every other key at its longest.
+        let n = cl_model::world::MAX_FREQUENCY;
+        let tiles: Vec<String> = (0..cl_model::world::tile_count(n))
+            .map(|t| format!("{t}LCRk"))
+            .collect();
+        let text = format!(
+            "CL1;name=the_longest-level.name;n={n};seed=4294967295;players=4;human=R;\
+             ai=Y:h100,i3;ai=G:h100,i3;ai=B:h100,i3;land=100;forest=100;\
+             victory=majority:100,100;tiles={}",
+            tiles.join(",")
+        );
+        assert!(
+            text.chars().count() <= cl_ui::menu::MAX_LEVEL_CHARS,
+            "{} characters",
+            text.len()
+        );
+        assert!(start_match(&[], &LevelChoice::Custom(text)).is_ok());
+    }
+
+    #[test]
+    fn noise_in_the_field_is_refused_without_a_panic() {
+        // Fragments of real levels strung together at random, so the noise gets past the
+        // version and into every key, range and letter check.
+        let parts = [
+            "CL1",
+            ";",
+            "=",
+            ",",
+            "-",
+            ":",
+            "n=",
+            "seed=",
+            "players=",
+            "human=",
+            "ai=",
+            "land=",
+            "forest=",
+            "victory=majority:",
+            "tiles=",
+            "name=",
+            "0",
+            "2",
+            "12",
+            "100",
+            "1441",
+            "4294967295",
+            "99999999999",
+            "L",
+            "S",
+            "C",
+            "T",
+            "F",
+            "R",
+            "Y",
+            "G",
+            "B",
+            "N",
+            "p",
+            "w",
+            "k",
+            "h",
+            "i",
+            "é",
+            " ",
+            "\0",
+        ];
+        let mut rng = cl_noise::Mulberry32::new(40.0);
+        let mut pick = |len: usize| (rng.next_f64() * len as f64) as usize;
+        for _ in 0..3000 {
+            let mut text = String::from("CL1;n=");
+            text.push_str(["2", "4", "12"][pick(3)]);
+            for _ in 0..pick(16) {
+                text.push_str(parts[pick(parts.len())]);
+            }
+            // Ok or a message; a panic fails the test.
+            let _ = start_match(&[], &LevelChoice::Custom(text));
         }
     }
 }

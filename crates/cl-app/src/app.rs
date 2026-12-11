@@ -12,7 +12,7 @@ use cl_noise::Mulberry32;
 use cl_render::{Gpu, Renderer, SceneUniform};
 use cl_rules::Event;
 use cl_session::Session;
-use cl_ui::{Hud, HudAction, HudInfo, Menu, MenuAction, Screen, Settings};
+use cl_ui::{Hud, HudAction, HudInfo, LevelChoice, Menu, MenuAction, Screen, Settings};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
@@ -20,7 +20,6 @@ use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::camera::{Camera, TAP_SLOP, Trackball, ndc, spread};
-use crate::clipboard::{PasteInto, Pasted};
 use crate::dirty::Dirty;
 use crate::follow::Follow;
 use crate::lifecycle::{Pacer, Transition};
@@ -30,7 +29,7 @@ use crate::save::{Autosave, Storage};
 use crate::space::Backdrop;
 use crate::start::{level_entries, start_match};
 use crate::time::now_ms;
-use crate::viewer::Viewer;
+use crate::viewer::{ClipboardSlot, Viewer};
 use crate::world::World;
 
 /// The prototype's clear colour behind the space pass ([`cl_scenery::SKY_RIM`]), as raw 0–1 values.
@@ -140,7 +139,10 @@ pub struct App {
     hovered: Option<TileId>,
     picked: Option<TileId>,
     modifiers: ModifiersState,
-    pasted: Pasted,
+    /// Where a read for the menu's PASTE lands.
+    menu_paste: ClipboardSlot,
+    /// Where a read for the paste shortcut lands, to be typed into the focused field.
+    shortcut_paste: ClipboardSlot,
     /// The replay viewer: the loaded recording, its autoplay and its clipboard traffic.
     viewer: Viewer,
     /// The worlds a replay on screen replaced, put back when the viewer closes; `None` while no
@@ -227,7 +229,7 @@ impl App {
         let campaign = Level::campaign();
         let mut autosave = Autosave::new(storage);
         let resumable = autosave.restore();
-        let mut menu = Menu::new(level_entries(&campaign), crate::clipboard::AVAILABLE);
+        let mut menu = Menu::new(level_entries(&campaign));
         if resumable.is_some() {
             menu.restored();
         }
@@ -268,7 +270,8 @@ impl App {
             hovered: None,
             picked: None,
             modifiers: ModifiersState::empty(),
-            pasted: Pasted::default(),
+            menu_paste: ClipboardSlot::default(),
+            shortcut_paste: ClipboardSlot::default(),
             viewer: Viewer::default(),
             live: None,
         }
@@ -473,28 +476,55 @@ impl App {
             MenuAction::SetPixelScale(s) => {
                 self.apply_actions(gpu, vec![HudAction::SetPixelScale(s)])
             }
-            MenuAction::Paste => crate::clipboard::read(PasteInto::CustomLevel, &self.pasted),
-            MenuAction::Start(choice) => match start_match(&self.campaign, &choice) {
-                Ok(session) => {
-                    // A new match replaces the saved one, which can no longer be continued.
-                    self.resumable = None;
-                    self.install(gpu, session);
-                    self.menu.started();
+            MenuAction::Paste => {
+                if let Some(egui) = self.egui.as_mut() {
+                    crate::platform::read_clipboard(&mut egui.state, &self.menu_paste);
                 }
-                Err(message) => self.menu.reject(message),
-            },
+            }
+            MenuAction::Start(choice) => self.start_level(gpu, &choice),
         }
     }
 
-    /// Hands finished clipboard reads to egui or the menu.
-    fn deliver_pasted(&mut self, input: &mut egui::RawInput) {
-        for (into, result) in self.pasted.borrow_mut().drain(..) {
-            match (into, result) {
-                (PasteInto::Focused, Ok(text)) => input.events.push(egui::Event::Paste(text)),
-                (PasteInto::Focused, Err(e)) => log::warn!("{e}"),
-                (PasteInto::CustomLevel, Ok(text)) => self.menu.paste(&text),
-                (PasteInto::CustomLevel, Err(e)) => self.menu.reject(e),
+    /// The one way a match starts: builds the session for `choice` through `cl-level` and
+    /// `cl-session`, puts its world on screen and closes the menu, or shows on the menu why the
+    /// level was refused. A replay on screen is closed first and its worlds put back, so neither
+    /// its playback nor its later restore can overwrite the new match's world.
+    pub(crate) fn start_level(&mut self, gpu: &Gpu, choice: &LevelChoice) {
+        match start_match(&self.campaign, choice) {
+            Ok(session) => {
+                // A new match replaces the saved one, which can no longer be continued.
+                self.resumable = None;
+                self.close_replay(gpu);
+                self.install(gpu, session);
+                self.menu.started();
             }
+            Err(message) => self.menu.reject(message),
+        }
+    }
+
+    /// Closes the replay window, as its toggle does, and hands the scene back to the live world
+    /// now rather than on the next frame.
+    fn close_replay(&mut self, gpu: &Gpu) {
+        self.hud.replay.open = false;
+        self.viewer.pause();
+        if self.live.is_some() {
+            self.leave_replay(gpu);
+            self.viewer.reshow();
+        }
+    }
+
+    /// Hands finished clipboard reads on: the shortcut's to egui as a paste into the focused
+    /// field, the menu's PASTE to the level-string field.
+    fn deliver_pasted(&mut self, input: &mut egui::RawInput) {
+        match self.shortcut_paste.borrow_mut().take() {
+            Some(Ok(text)) => input.events.push(egui::Event::Paste(text)),
+            Some(Err(e)) => log::warn!("{e}"),
+            None => {}
+        }
+        match self.menu_paste.borrow_mut().take() {
+            Some(Ok(text)) => self.menu.paste(&text),
+            Some(Err(e)) => self.menu.reject(e),
+            None => {}
         }
     }
 
@@ -771,7 +801,9 @@ impl App {
         self.ensure_egui(&window, gpu);
         self.ensure_scene(gpu);
         self.viewer.poll_clipboard(&mut self.hud.replay);
-        if self.hud.replay_open() {
+        // A menu hides the replay window, and a hidden viewer counts as closed: the live world is
+        // what the menu is drawn over, and what a level started from it replaces.
+        if self.hud.replay_open() && self.menu.screen() == Screen::Game {
             // Autoplay runs on the clock that stands still while the app is paused, as the follow
             // does, so a replay left playing in a hidden tab resumes where it stood.
             self.viewer.tick(paced.shown_ms);
@@ -887,7 +919,7 @@ impl App {
             .expect("created above")
             .state
             .take_egui_input(&window);
-        if crate::clipboard::AVAILABLE {
+        if crate::clipboard::INTERCEPT_SHORTCUT {
             // Text egui-winit pastes comes from its in-game fallback clipboard, not the system's;
             // the shortcut asked the system clipboard instead (`window_event`).
             raw_input
@@ -964,14 +996,16 @@ impl App {
         frame.finish();
 
         self.apply_actions(gpu, actions);
-        self.apply_menu(gpu, menu_action);
         if let Some(action) = replay_action {
             self.replay_action(action);
         }
-        // CONTINUE (or Escape) on the title screen opened the game: the saved match goes on screen.
+        self.apply_menu(gpu, menu_action);
+        // CONTINUE (or Escape) on the title screen opened the game: the saved match goes on
+        // screen, as a started one does.
         if self.menu.screen() == Screen::Game
             && let Some(session) = self.resumable.take()
         {
+            self.close_replay(gpu);
             self.install(gpu, session);
         }
         self.apply_taps(gpu, true);
@@ -1106,7 +1140,7 @@ impl ApplicationHandler for App {
         match &event {
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event: key, .. }
-                if crate::clipboard::AVAILABLE
+                if crate::clipboard::INTERCEPT_SHORTCUT
                     && key.state == ElementState::Pressed
                     && crate::clipboard::is_paste_shortcut(
                         &key.logical_key,
@@ -1118,7 +1152,9 @@ impl ApplicationHandler for App {
                         .as_ref()
                         .is_some_and(|e| e.ctx.egui_wants_keyboard_input()) =>
             {
-                crate::clipboard::read(PasteInto::Focused, &self.pasted);
+                if let Some(egui) = self.egui.as_mut() {
+                    crate::platform::read_clipboard(&mut egui.state, &self.shortcut_paste);
+                }
             }
             _ => {}
         }
@@ -1349,20 +1385,14 @@ mod tests {
 
     #[test]
     fn r_turn_04_watch_before_any_planet_drops_the_moves() {
-        let mut app = App::new(
-            WindowAttributes::default(),
-            Box::new(MemoryStorage::default()),
-        );
+        let mut app = App::new(WindowAttributes::default(), Box::new(MemoryStorage::default()));
         app.watch(&[moved(3)], false);
         assert!(!app.following());
     }
 
     #[test]
     fn r_turn_04_a_press_stops_the_follow_even_with_no_frame_before_the_release() {
-        let mut app = App::new(
-            WindowAttributes::default(),
-            Box::new(MemoryStorage::default()),
-        );
+        let mut app = App::new(WindowAttributes::default(), Box::new(MemoryStorage::default()));
         let sphere = cl_hexsphere::HexSphere::build(4);
         app.follow
             .watch(&[moved(40)], &sphere, false, app.trackball.orientation);
@@ -1413,10 +1443,7 @@ mod tests {
 
     #[test]
     fn a_tap_on_the_planet_behind_a_menu_edits_nothing() {
-        let mut app = App::new(
-            WindowAttributes::default(),
-            Box::new(MemoryStorage::default()),
-        );
+        let mut app = App::new(WindowAttributes::default(), Box::new(MemoryStorage::default()));
         assert!(
             app.menu.screen().is_menu(),
             "the app opens on the main menu"
@@ -1433,10 +1460,7 @@ mod tests {
 
     #[test]
     fn a_tap_after_hud_input_waits_for_the_hud() {
-        let mut app = App::new(
-            WindowAttributes::default(),
-            Box::new(MemoryStorage::default()),
-        );
+        let mut app = App::new(WindowAttributes::default(), Box::new(MemoryStorage::default()));
         // Taps reach the planet only with the menus closed.
         app.menu.started();
         app.queue_tap(Some((1.0, 1.0)));

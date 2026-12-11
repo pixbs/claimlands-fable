@@ -37,8 +37,8 @@ no desktop binary. Local runs use the web build.
 | `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
 | Replay clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
 | `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
-| Menu wiring | `cl_ui::Menu` drawn every frame, the HUD only on `Screen::Game`; a chosen level is parsed and started through `cl-level`/`cl-session` (`start.rs`) and its world, built from the session's board and snapshot, replaces the cached world of its size | done |
-| Menu clipboard | Ctrl/Cmd+V and the menu's PASTE read `navigator.clipboard` on the web (`clipboard.rs`); unavailable on Android and iOS | done |
+| Menu wiring | `cl_ui::Menu` drawn every frame, the HUD and the replay window only on `Screen::Game`; `App::start_level`, the one way a match starts, parses and starts a `LevelChoice` through `cl-level`/`cl-session` (`start.rs`), and the session's world replaces the cached world of its size; a replay on screen is closed first. While a menu is open the replay viewer counts as closed | done |
+| Paste shortcut | On the web Ctrl/Cmd+V reads the system clipboard through `platform::read_clipboard` and reaches egui as a paste (`clipboard.rs`); the menu's PASTE uses the same read | done |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -147,7 +147,6 @@ no desktop binary. Local runs use the web build.
 the campaign is refused, a valid pasted string starts, and an invalid one yields the `LevelError`
 message without the session's prefix. The paste shortcut is unit tested for Ctrl, Cmd, the Paste
 key, a non-Latin layout and the combinations that must not paste.
-
 The replay glue (`viewer.rs`) is unit tested without a GPU: loading and its errors, every control,
 autoplay on frame times, that each move is handed to the scene once, and the clipboard round trip
 through the paste slot. The sample match is tested to replay and to build for both sides.
@@ -162,7 +161,6 @@ discarded, and that a replay on screen holds the writes back. `tests/autosave.rs
 test: random matches on every campaign level, saved and restored after every command, undo and end
 of turn, give the same state, recording, players, turn and snapshot, and keep playing the same.
 The web storage runs in headless Chromium (`docs/testing.md`, "Browser checks").
-
 The camera follow is unit tested (`r_turn_04_*`): which events are followed and which are not, that
 `aim` lands every tile of a sphere on the sub-camera point along the shortest arc, the antipodal
 and zero-length cases, that a glide stays on one great circle, the pause, reduced motion, the turn
