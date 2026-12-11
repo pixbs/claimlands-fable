@@ -71,6 +71,33 @@ all GPU work. On return the clocks carry on from the stall the prototype's hidde
 produces: the drift moves by at most 0.1 s and the surf and stars step once. Android gets a new GPU
 surface on resume; the device and everything uploaded to it are kept.
 
+## Debug panel
+
+Hidden behind the `≡` button (top right), as in the prototype; the painting rail (Fields, Forest,
+Town) stays on screen at the left. The controls keep the prototype's ranges, defaults and effects
+(hex-planet.html 138–173, 2975–3053):
+
+| Control | Range, default | Effect |
+|---|---|---|
+| Hex size | 2–12, 8 | shows the world of that size; every size is kept once built and the rest are built one a frame in the background |
+| Pixel size | 1× 2× 3× 4×, 3× | screen pixels per render texel |
+| Air | Off / On, On | atmosphere shell and halo |
+| Clouds | Off / On, On | the three cloud decks |
+| Edges | Off / On, Off | the debug edge ribbons |
+| Drift | Off / On, Off | idle spin once a flick has died |
+| Click | Claim, Sculpt, Fields, Forest, Houses; Houses | what a tap on a tile does |
+| New continents | — | regrows the current size from a new seed; its edits are lost |
+| Clear territory / Clear cover | — | releases every claim / lifts every cover |
+
+Decided where the prototype gives no answer:
+
+| Gap | Decision | Status |
+|---|---|---|
+| Seed of "New continents" | drawn from a `Mulberry32` stream seeded with the opening world's seed, `floor(r × 1e9)`, instead of `Math.random()`, so a session's rerolls replay | decided |
+| Capitals | the debug edits leave a capital tile untouched; the prototype has no capitals, and releasing one would leave a seat without an owner | decided |
+| Claim owner | the claimant is `Faction::Red`, the prototype's owner `0` | decided |
+| Readout extras | `Seed` and `Target` rows follow the prototype's nine, to reproduce a screenshot | decided |
+
 ## Fidelity checks
 
 - Fixtures: every texture as PNG, every mesh as exact `f32` hashes (`docs/testing.md`).

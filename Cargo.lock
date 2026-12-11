@@ -433,6 +433,7 @@ dependencies = [
  "cl-hexsphere",
  "cl-level",
  "cl-model",
+ "cl-noise",
  "cl-pixelart",
  "cl-render",
  "cl-rules",

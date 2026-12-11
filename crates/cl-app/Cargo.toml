@@ -15,6 +15,7 @@ crate-type = ["cdylib", "rlib", "staticlib"]
 cl-model = { workspace = true }
 cl-hexsphere = { workspace = true }
 cl-worldgen = { workspace = true }
+cl-noise = { workspace = true }
 cl-pixelart = { workspace = true }
 cl-scenery = { workspace = true }
 cl-rules = { workspace = true }
