@@ -159,6 +159,24 @@ impl Clocks {
         self.reduced
     }
 
+    /// Follows the system's reduce-motion switch when it changes while the game runs. Switching it
+    /// on holds the surf, the stars and the sky where they are, rather than snapping them back to
+    /// their start-up stills, which would itself be a movement; switching it off lets them go on
+    /// from there, the drift without a jump because it kept taking the time.
+    pub fn set_reduced(&mut self, reduced: bool) {
+        self.reduced = reduced;
+    }
+
+    /// The surf frame showing now.
+    pub fn surf_frame(&self) -> u32 {
+        self.surf.frame()
+    }
+
+    /// How far round the sky has turned, in turns.
+    pub fn sky_phase(&self) -> f64 {
+        self.sky.phase()
+    }
+
     /// Advances every clock to the frame at `now`, in milliseconds.
     pub fn advance(&mut self, now: f64) -> Tick {
         let sky = self.sky.advance(now, !self.reduced);

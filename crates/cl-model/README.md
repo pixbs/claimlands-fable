@@ -15,12 +15,14 @@ dependency beyond `serde`.
 | `WorldSnapshot` | Frequency, seed and one `TileState` per tile; the only input `cl-scenery` takes |
 | `MeshData` | Non-indexed triangle list: positions, normals, optional uvs and colours, optional per-triangle tile map |
 | `RgbaImage` | CPU texture bytes with bounds-checked `put`/`get` |
+| `Texture`, `Wrap`, `Filter` | An image with the prototype's sampler settings and its `flipY`; `upload_rows()` gives the texels in the order the GPU reads them, row at `v = 0` first |
 | `world` | Scale constants copied from the prototype (`RADIUS`, `TILE_PX`, `UV_INSET`, `LEVEL_PX`, `ATMO_PX`, `CLOUD_PX`) and `tile_count(n)` |
 | `hex_rgb` | `#rrggbb` to bytes, the prototype's `rgb()` |
 
 ## Invariants
 - `tile_count(n) == 10n² + 2` for `2 ≤ n ≤ 12`; a valid `WorldSnapshot` holds exactly that many tiles.
 - `MeshData::validate`: `positions.len()` a multiple of 9; `normals` empty (an unlit mesh needs none) or equal to positions; `uvs` empty or `2/3` of positions; `colors` empty or equal to positions; `face_tile` empty or one per triangle.
+- `Texture::upload_rows` reverses the rows exactly when `flip_y` is set, as three.js does on upload: on for every canvas texture, off for the cloud sky's `DataTexture`.
 - `TileState::validate`: sea tiles carry no cover, owner or unit; `Capital` requires an owner (a `Town` may be neutral).
 
 ## Testing

@@ -128,6 +128,12 @@ pub enum LevelError {
     /// A field without `=` or with an empty key.
     #[error("malformed field {0:?}: expected key=value")]
     Field(String),
+    /// An empty field (`;;`, or a `;` ending the line): the grammar has no empty fields. The
+    /// position counts fields from 1 after the version tag.
+    #[error(
+        "field {0} after {FORMAT_VERSION} is empty: ';' separates fields and cannot repeat or end the level"
+    )]
+    EmptyField(usize),
     /// A key the format does not define.
     #[error("unknown key {0:?}")]
     UnknownKey(String),
@@ -163,11 +169,13 @@ pub enum LevelError {
 
 impl LevelError {
     /// The field the error concerns: a key such as `"n"` or `"tiles"`, `"version"` for the
-    /// leading tag, or the malformed field text itself for [`LevelError::Field`].
+    /// leading tag, or the malformed field text itself for [`LevelError::Field`] (so `""` for
+    /// [`LevelError::EmptyField`], whose message gives the position instead).
     pub fn field(&self) -> &str {
         match self {
             LevelError::Version(_) => "version",
             LevelError::Field(text) => text,
+            LevelError::EmptyField(_) => "",
             LevelError::UnknownKey(key)
             | LevelError::DuplicateKey(key)
             | LevelError::Value { key, .. } => key,
@@ -248,7 +256,17 @@ fn parse_ai(value: &str) -> Result<AiSpec, LevelError> {
         intelligence: DEFAULT_INTELLIGENCE,
     };
     let (mut hostility, mut intelligence) = (false, false);
-    for part in rest.split(',').filter(|_| !rest.is_empty()) {
+    for (position, part) in (1usize..).zip(rest.split(',').filter(|_| !rest.is_empty())) {
+        if part.is_empty() {
+            return Err(value_err(
+                key,
+                value,
+                format!(
+                    "property {position} is empty: ',' separates h and i and cannot repeat, \
+                     start or end the list"
+                ),
+            ));
+        }
         if let Some(n) = part.strip_prefix('h') {
             if std::mem::replace(&mut hostility, true) {
                 return Err(value_err(key, value, "h given twice"));
@@ -351,7 +369,8 @@ fn parse_tile(entry: &str) -> Result<TileDiff, LevelError> {
 }
 
 impl Level {
-    /// Parses one level line and validates it.
+    /// Parses one level line and validates it. Whitespace around the line (such as the newline of
+    /// a file or stdin) is ignored; inside it, the grammar applies exactly.
     pub fn parse(text: &str) -> Result<Level, LevelError> {
         let text = text.trim();
         let mut fields = text.split(';');
@@ -362,9 +381,9 @@ impl Level {
         let mut level = Level::default();
         let mut seen: Vec<String> = Vec::new();
         let mut has_n = false;
-        for field in fields {
+        for (position, field) in (1..).zip(fields) {
             if field.is_empty() {
-                continue;
+                return Err(LevelError::EmptyField(position));
             }
             let (key, value) = field
                 .split_once('=')
@@ -400,7 +419,17 @@ impl Level {
                 "forest" => level.forest_percent = parse_u8(key, value, 0..=100)?,
                 "victory" => level.victory = parse_victory(value)?,
                 "tiles" => {
-                    for entry in value.split(',').filter(|e| !e.is_empty()) {
+                    for (position, entry) in (1usize..).zip(value.split(',')) {
+                        if entry.is_empty() {
+                            return Err(value_err(
+                                key,
+                                value,
+                                format!(
+                                    "entry {position} is empty: ',' separates entries and cannot \
+                                     repeat, start or end the list"
+                                ),
+                            ));
+                        }
                         level.tiles.push(parse_tile(entry)?);
                     }
                 }
@@ -867,6 +896,128 @@ mod tests {
                     unit: None,
                 }],
                 ..base.clone()
+            },
+        ];
+        for level in broken {
+            assert!(level.validate().is_err(), "{level:?}");
+            assert!(Level::parse(&level.to_string()).is_err(), "{level}");
+        }
+    }
+
+    #[test]
+    fn empty_fields_are_errors_naming_their_position() {
+        let cases: &[(&str, usize)] = &[
+            ("CL1;", 1),
+            ("CL1;;n=8", 1),
+            ("CL1;n=8;", 2),
+            ("CL1;n=8;;seed=1", 2),
+            ("CL1;n=8;seed=1;;", 3),
+            ("CL1;n=8;\n", 2),
+        ];
+        for (text, position) in cases {
+            let err = Level::parse(text).expect_err(text);
+            assert_eq!(err, LevelError::EmptyField(*position), "{text}");
+            assert_eq!(err.field(), "");
+            assert!(
+                err.to_string()
+                    .contains(&format!("field {position} after CL1 is empty")),
+                "{text}: {err}"
+            );
+        }
+        assert!(
+            Level::parse(" CL1;n=8\n").is_ok(),
+            "whitespace around the line"
+        );
+    }
+
+    #[test]
+    fn empty_tile_entries_are_errors_naming_their_position() {
+        let cases: &[(&str, &str)] = &[
+            ("CL1;n=8;tiles=", "entry 1 is empty"),
+            ("CL1;n=8;tiles=,1L", "entry 1 is empty"),
+            ("CL1;n=8;tiles=1L,,2L", "entry 2 is empty"),
+            ("CL1;n=8;tiles=1L,2L,", "entry 3 is empty"),
+        ];
+        for (text, message) in cases {
+            let err = Level::parse(text).expect_err(text);
+            assert_eq!(err.field(), "tiles", "{text}: {err}");
+            assert!(err.to_string().contains(message), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn empty_ai_properties_are_errors_naming_their_position() {
+        let cases: &[(&str, usize)] = &[
+            ("CL1;n=2;ai=Y:,", 1),
+            ("CL1;n=2;ai=Y:,i1", 1),
+            ("CL1;n=2;ai=Y:h1,,i1", 2),
+            ("CL1;n=2;ai=Y:h1,", 2),
+        ];
+        for (text, position) in cases {
+            let err = Level::parse(text).expect_err(text);
+            assert_eq!(err.field(), "ai", "{text}: {err}");
+            let message = format!("property {position} is empty");
+            assert!(err.to_string().contains(&message), "{text}: {err}");
+        }
+    }
+
+    /// Regression (#121): the name `-;` used to serialise to `name=-;;…`, which parsed as a level
+    /// named `-` because empty fields were skipped.
+    #[test]
+    fn invalid_name_with_separators_does_not_round_trip() {
+        for name in ["-;", "a;", ";", "a;b", "a=b", "a,b", "a;=", "a;;n=8"] {
+            let level = Level {
+                name: Some(name.to_owned()),
+                ..Level::default()
+            };
+            assert!(level.validate().is_err(), "{name}");
+            let text = level.to_string();
+            assert!(Level::parse(&text).is_err(), "{name}: {text}");
+        }
+    }
+
+    /// The grammar has no escaping, so a name holding `;` followed by a whole repeatable field
+    /// serialises to the text of another, valid level. That level differs from the original, so
+    /// `parse(to_string()) == Ok(level)` still holds exactly when `validate` does.
+    #[test]
+    fn name_smuggling_a_field_parses_as_a_different_level() {
+        let level = Level {
+            name: Some("a;ai=Y:h1".to_owned()),
+            players: 3,
+            ..Level::default()
+        };
+        assert!(level.validate().is_err());
+        let other = Level::parse(&level.to_string()).unwrap();
+        assert_ne!(other, level);
+        assert_eq!(other.name.as_deref(), Some("a"));
+        assert_eq!(other.ai.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_or_empty_lists_built_in_code_do_not_round_trip() {
+        let spec = AiSpec {
+            faction: Faction::Yellow,
+            hostility: 1,
+            intelligence: 1,
+        };
+        let broken = [
+            Level {
+                ai: vec![spec, spec],
+                ..Level::default()
+            },
+            Level {
+                ai: vec![
+                    spec,
+                    AiSpec {
+                        hostility: 2,
+                        ..spec
+                    },
+                ],
+                ..Level::default()
+            },
+            Level {
+                humans: Vec::new(),
+                ..Level::default()
             },
         ];
         for level in broken {
