@@ -5,6 +5,7 @@ mod app;
 pub mod camera;
 pub mod clocks;
 pub mod glow;
+pub mod lifecycle;
 pub mod planet;
 pub mod platform;
 pub mod space;
@@ -14,6 +15,7 @@ pub use app::App;
 pub use camera::{Camera, Trackball};
 pub use clocks::{Clocks, Drift, Stepper, Surf, Tick};
 pub use glow::{Halo, Placement, placement};
+pub use lifecycle::{Pacer, Transition};
 pub use planet::Planet;
 pub use space::Backdrop;
 

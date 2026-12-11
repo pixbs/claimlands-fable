@@ -13,6 +13,7 @@ swapchain is sRGB the blit converts once so the hardware encode cancels it.
 |---|---|---|
 | `Gpu::new(target, width, height, pixel_scale)` | Adapter, device, surface, offscreen target, blit pipeline | ported |
 | `Gpu::resize`, `Gpu::set_pixel_scale` | Keep target and surface in step with the window | ported |
+| `Gpu::release_surface`, `Gpu::attach_surface`, `Gpu::has_surface` | Drop the swapchain when Android destroys the window and make a new one on resume, keeping the device, format, pipelines and uploads; `frame()` is `None` without one | done |
 | `Gpu::frame()` → `Frame` | Acquire the swapchain image and an encoder; `Frame::low_res_pass(clear)` draws into the target, `Frame::finish()` blits and presents | ported |
 | `Frame::surface_view()` | Full-resolution view for the UI layer | ported |
 | `SurfaceTarget` re-export | Anything wgpu can make a surface from (winit window, canvas) | ported |

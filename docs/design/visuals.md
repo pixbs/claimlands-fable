@@ -53,9 +53,23 @@ the previous step, and the next period counts from that frame — the prototype'
 ninth frame and a flicker step every seventh. The drift adds `0.0016 × min(0.1 s, dt)` turns a frame
 and shows `round(phase × 928) / 928` as the sky's texture offset (`cl_app::clocks`).
 
-Reduced motion is read once at start-up. The web reads `prefers-reduced-motion: reduce`, as the
-prototype does. Android and iOS read no system setting yet and always animate; following their
-reduce-motion switches, and pausing while backgrounded, is issue #45.
+Reduced motion follows the system's switch. The web reads `prefers-reduced-motion: reduce`, as the
+prototype does, but every frame rather than once, so a change applies at once. Android reads
+*Remove animations* (an animator duration scale of 0) and iOS *Reduce Motion*, each again whenever
+the app resumes or gains focus. Neither can be flipped without the app losing focus, so this follows
+every change without observers that would need Java or Objective-C classes. Where the switch cannot
+be read, the game animates.
+
+Status: decided (#45). The prototype never sees the switch change. Switched on mid-game, the game
+holds the surf, the stars and the sky where they are, because snapping them back to their start-up
+stills would itself be a movement. Switched off, they carry on from there. The drift kept taking the
+time, so it does not jump.
+
+The game draws nothing while it is backgrounded or hidden: Android suspended, iOS inactive or in
+the background, a hidden tab or a canvas out of view on the web. The redraw loop stops, and with it
+all GPU work. On return the clocks carry on from the stall the prototype's hidden tab already
+produces: the drift moves by at most 0.1 s and the surf and stars step once. Android gets a new GPU
+surface on resume; the device and everything uploaded to it are kept.
 
 ## Fidelity checks
 

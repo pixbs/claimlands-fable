@@ -443,6 +443,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "glam",
+ "jni",
  "log",
  "pollster",
  "wasm-bindgen",
