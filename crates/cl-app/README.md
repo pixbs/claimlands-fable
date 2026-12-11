@@ -198,9 +198,9 @@ the replay viewer or its world on screen), then brings the planet up to date and
   (`cl_scenery::build_units_except`) leaves their resting tiles out. The plan is a pure function of
   the snapshot before, the snapshot after, the board, the events and the follow's windows; the
   timeline starts on the first frame that poses it, on the shown clock, and never reaches the game
-  state. Any other change of the world (an edit, an undo, a replay seek, a new world, a size switch)
-  shows the end at once; so does a new animated change, which finishes the running one first, and
-  reduced motion, at once or the moment it is switched on. A turn the camera follows plays each act
+  state. Any other change of the world (an edit, an undo, a replay seek, closing the replay, a new
+  world, a size switch) shows the end at once; so does a new animated change, which finishes the
+  running one first, and reduced motion, at once or the moment it is switched on. A turn the camera follows plays each act
   inside the window the camera shows its tile in, so the turn's animation ends with the follow's
   budget. Posing allocates nothing once the meshes have grown: the actor mesh is rewritten in place
   while its vertex count holds and uploaded anew only when a figure appears, goes or changes rank;
@@ -225,7 +225,8 @@ The animation timeline (`motion.rs`) is unit tested on real rule events without 
 the rules' path tile by tile and never between tiles off it, every height is whole pixels and never
 below the floor of the tile under the figure, the posed mesh equals `build_units` of the snapshot
 before at the start and after at the end and is the same figure moved a whole number of pixels
-mid-step, a taken unit stands until the taker arrives and then sinks, the recruit drop and the
+mid-step, a taken unit stands until the taker arrives and then sinks (in a batch of several
+commands, the taker waits for its victim to arrive first), the recruit drop and the
 upgrade hop with its change of rank at the top, a move and a starvation chained, followed acts
 inside their windows and shrunk to fit (`r_turn_04_*`), a path the territory does not allow jumping
 instead of cutting across, stars riding with their unit and hidden before a recruit drops in, a new

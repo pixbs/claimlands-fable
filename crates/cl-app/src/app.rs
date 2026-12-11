@@ -965,6 +965,9 @@ impl App {
             };
             match self.planets.get_mut(&n) {
                 Some(planet) if planet.world().snapshot.seed == world.seed => {
+                    // The replay's figures on their way are not the live world's: they go even
+                    // when the live world looks the same.
+                    planet.finish_motion(renderer, &gpu.device);
                     let dirty = Dirty::between(&planet.world().snapshot, &world);
                     if !dirty.is_clean() {
                         planet.update(renderer, &gpu.device, &gpu.queue, world, &dirty);
