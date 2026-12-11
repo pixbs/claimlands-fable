@@ -29,6 +29,7 @@ use crate::game::{Game, Played};
 use crate::lifecycle::{Pacer, Transition};
 use crate::planet::{Layers, Planet, Shared, StarPose};
 use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
+use crate::save::{Autosave, Storage};
 use crate::space::Backdrop;
 use crate::start::{level_entries, start_match};
 use crate::time::now_ms;
@@ -152,6 +153,11 @@ pub struct App {
     /// The match in play, kept while the menu is open so CONTINUE can resume it. While it runs, a
     /// tap selects a tile instead of painting it and the planet on show is the match's world.
     game: Option<Game>,
+    /// The saved match found at start-up, put on screen when the player continues it; dropped
+    /// when another match starts first.
+    resumable: Option<Session>,
+    /// Keeps the session of `game` in the platform's storage.
+    autosave: Autosave,
     attributes: WindowAttributes,
     renderer: Option<Renderer>,
     shared: Option<Rc<Shared>>,
@@ -299,19 +305,29 @@ impl Input {
 }
 
 impl App {
-    /// An app showing the default world (`n = 8`, the prototype's default seed for that size).
-    pub fn new(attributes: WindowAttributes) -> Self {
+    /// An app showing the default world (`n = 8`, the prototype's default seed for that size),
+    /// keeping its match in `storage`. A saved match found there is offered as CONTINUE; the
+    /// title screen shows the default world either way.
+    pub fn new(attributes: WindowAttributes, storage: Box<dyn Storage>) -> Self {
         let motion = ReducedMotion::new();
         let campaign = Level::campaign();
+        let mut autosave = Autosave::new(storage);
+        let resumable = autosave.restore();
+        let mut menu = Menu::new(level_entries(&campaign));
+        if resumable.is_some() {
+            menu.restored();
+        }
         Self {
             window: None,
             gpu: Rc::new(RefCell::new(None)),
             egui: None,
             hud: Hud::default(),
             settings: Settings::default(),
-            menu: Menu::new(level_entries(&campaign)),
+            menu,
             campaign,
             game: None,
+            resumable,
+            autosave,
             attributes,
             renderer: None,
             shared: None,
@@ -363,7 +379,14 @@ impl App {
     /// Plays [`crate::victory::scripted_victory`] and shows its victory screen: the web build's
     /// `?victory` opens the panel this way while the game has no match loop of its own. The planet
     /// on screen stays the one the app opened on.
+    ///
+    /// A saved match is left in storage but not offered: the panel closes the menu, which would
+    /// otherwise count as continuing it and put it on screen under a match it has nothing to do
+    /// with.
     pub fn show_scripted_victory(&mut self) {
+        if self.resumable.take().is_some() {
+            self.menu.ended();
+        }
         let (session, events) = crate::victory::scripted_victory();
         self.observe(&session, &events);
     }
@@ -623,9 +646,10 @@ impl App {
         }
     }
 
-    /// Puts a started match on screen: its world replaces the cached one of its size, which is
-    /// then shown, and the session is kept for CONTINUE.
+    /// Puts a started or resumed match on screen: its world replaces the cached one of its size,
+    /// which is then shown, and the session is kept for CONTINUE and replaces the save.
     fn install(&mut self, gpu: &Gpu, session: Session) {
+        self.autosave.begin(&session);
         let n = session.level().frequency;
         if let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref()) {
             let world = World::build(session.board().clone(), session.snapshot());
@@ -663,6 +687,8 @@ impl App {
     pub(crate) fn start_level(&mut self, gpu: &Gpu, choice: &LevelChoice) {
         match start_match(&self.campaign, choice) {
             Ok(session) => {
+                // A new match replaces the saved one, which can no longer be continued.
+                self.resumable = None;
                 self.victory = None;
                 self.close_replay(gpu);
                 self.install(gpu, session);
@@ -1202,7 +1228,9 @@ impl App {
         let Some(mut frame) = gpu.frame() else {
             // A swapchain image that was not ready (a timeout, or the surface reconfigured on the
             // first frame after a resume) skips this frame only: the loop asks for the next one.
-            // Without a surface at all it stops until the next resume attaches one.
+            // Without a surface at all it stops until the next resume attaches one. The taps,
+            // keys and computer turn applied above are saved all the same.
+            self.keep_saved();
             if gpu.has_surface() {
                 window.request_redraw();
             }
@@ -1332,6 +1360,14 @@ impl App {
             self.apply_victory_action(action);
         }
         self.apply_menu(gpu, menu_action);
+        // CONTINUE (or Escape) on the title screen opened the game: the saved match goes on
+        // screen, as a started one does.
+        if self.menu.screen() == Screen::Game
+            && let Some(session) = self.resumable.take()
+        {
+            self.close_replay(gpu);
+            self.install(gpu, session);
+        }
         self.apply_taps(gpu, true);
         // Sizes not yet shown are built in the background, one a frame and only once the opening
         // world is on screen, so the slider never waits on a size it has not seen. Like the
@@ -1345,14 +1381,32 @@ impl App {
         if !busy {
             self.warm_one(gpu);
         }
+        self.keep_saved();
         // The surf steps and a flick decays on a clock, so the loop runs continuously, as the
         // prototype's requestAnimationFrame does.
         window.request_redraw();
     }
 
-    /// Follows a lifecycle change: coming back re-reads the reduce-motion switch, which may have
-    /// been flipped meanwhile, and restarts the redraw loop the pause stopped.
+    /// Writes the match in play if it changed since it was last saved: run after every frame's
+    /// commands, and when the app is paused, which on Android and iOS can be the last moment
+    /// before the system kills it. A replay on screen is never saved: it plays its own session,
+    /// and the live one is saved again once the replay hands the scene back.
+    fn keep_saved(&mut self) {
+        if self.live.is_some() {
+            return;
+        }
+        if let Some(game) = &self.game {
+            self.autosave.track(game.session());
+        }
+    }
+
+    /// Follows a lifecycle change: going away saves the match, coming back re-reads the
+    /// reduce-motion switch, which may have been flipped meanwhile, and restarts the redraw loop
+    /// the pause stopped.
     fn transition(&mut self, change: Transition, event_loop: &ActiveEventLoop) {
+        if change == Transition::Paused {
+            self.keep_saved();
+        }
         if change == Transition::Resumed {
             self.motion.refresh(event_loop);
             if let Some(w) = &self.window {
@@ -1434,6 +1488,8 @@ impl ApplicationHandler for App {
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
         self.pacer.suspend();
+        // Android and iOS may kill a suspended app without another word.
+        self.keep_saved();
         // Android destroys the native window right after this returns.
         if SURFACE_DIES_ON_SUSPEND && let Some(gpu) = self.gpu.borrow_mut().as_mut() {
             gpu.release_surface();
@@ -1611,6 +1667,108 @@ impl ApplicationHandler for App {
 #[allow(clippy::pedantic)]
 mod tests {
     use super::*;
+    use crate::save::{MATCH_SLOT, MemoryStorage};
+
+    /// Red (human) and Yellow (passive AI) on 42 tiles.
+    const TINY: &str =
+        "CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER,5CY,4EY,6EY";
+
+    fn tiny() -> Session {
+        Session::start(Level::parse(TINY).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_saved_match_is_offered_as_continue_and_left_in_place_until_resumed() {
+        let mut saved = tiny();
+        saved
+            .apply(cl_rules::Command::BuildField { at: TileId(1) })
+            .unwrap();
+        let text = saved.recording().to_string();
+        let mut storage = MemoryStorage::default();
+        storage.store(MATCH_SLOT, &text).unwrap();
+        let app = App::new(WindowAttributes::default(), Box::new(storage.clone()));
+        assert!(app.menu.can_continue());
+        assert_eq!(app.menu.screen(), Screen::MainMenu);
+        assert!(app.game.is_none(), "on screen only once continued");
+        assert_eq!(
+            app.resumable.as_ref().map(Session::state),
+            Some(saved.state())
+        );
+        assert_eq!(storage.load(MATCH_SLOT), Ok(Some(text)));
+    }
+
+    #[test]
+    fn the_scripted_victory_leaves_a_save_in_storage_and_does_not_resume_it() {
+        let mut saved = tiny();
+        saved
+            .apply(cl_rules::Command::BuildField { at: TileId(1) })
+            .unwrap();
+        let text = saved.recording().to_string();
+        let mut storage = MemoryStorage::default();
+        storage.store(MATCH_SLOT, &text).unwrap();
+        let mut app = App::new(WindowAttributes::default(), Box::new(storage.clone()));
+        app.show_scripted_victory();
+        assert!(app.victory.is_some());
+        // The panel closed the menu; a resumable match would now be put on screen.
+        assert_eq!(app.menu.screen(), Screen::Game);
+        assert!(app.resumable.is_none());
+        assert!(!app.menu.can_continue());
+        assert_eq!(storage.load(MATCH_SLOT), Ok(Some(text)));
+    }
+
+    #[test]
+    fn a_corrupt_save_offers_nothing_and_is_discarded() {
+        let mut storage = MemoryStorage::default();
+        storage.store(MATCH_SLOT, "CLR1\nnot a level\n").unwrap();
+        let app = App::new(WindowAttributes::default(), Box::new(storage.clone()));
+        assert!(!app.menu.can_continue());
+        assert!(app.resumable.is_none());
+        assert_eq!(storage.load(MATCH_SLOT), Ok(None));
+        let empty = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
+        assert!(!empty.menu.can_continue(), "no save, no CONTINUE");
+    }
+
+    #[test]
+    fn the_match_in_play_is_saved_as_it_changes_but_not_under_a_replay() {
+        let storage = MemoryStorage::default();
+        let mut app = App::new(WindowAttributes::default(), Box::new(storage.clone()));
+        let session = tiny();
+        app.autosave.begin(&session);
+        app.game = Some(Game::new(session));
+        let saved = || storage.load(MATCH_SLOT).unwrap().unwrap();
+        let field = cl_rules::Command::BuildField { at: TileId(1) };
+        app.game
+            .as_mut()
+            .unwrap()
+            .session_mut()
+            .apply(field)
+            .unwrap();
+        app.keep_saved();
+        assert_eq!(
+            saved(),
+            app.game.as_ref().unwrap().session().recording().to_string()
+        );
+        // A replay holds the scene: nothing is written while it does.
+        app.live = Some(Live {
+            active: START_FREQUENCY,
+            worlds: BTreeMap::new(),
+        });
+        let before = saved();
+        app.game.as_mut().unwrap().session_mut().undo().unwrap();
+        app.keep_saved();
+        assert_eq!(saved(), before);
+        // Handed back, the live match is saved as it now stands.
+        app.live = None;
+        app.keep_saved();
+        assert_eq!(
+            saved(),
+            app.game.as_ref().unwrap().session().recording().to_string()
+        );
+        assert_ne!(saved(), before);
+    }
 
     fn moved(to: u32) -> Event {
         Event::UnitMoved {
@@ -1621,14 +1779,20 @@ mod tests {
 
     #[test]
     fn r_turn_04_watch_before_any_planet_drops_the_moves() {
-        let mut app = App::new(WindowAttributes::default());
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
         app.watch(&[moved(3)], false);
         assert!(!app.following());
     }
 
     #[test]
     fn r_turn_04_a_press_stops_the_follow_even_with_no_frame_before_the_release() {
-        let mut app = App::new(WindowAttributes::default());
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
         let sphere = cl_hexsphere::HexSphere::build(4);
         app.follow
             .watch(&[moved(40)], &sphere, false, app.trackball.orientation, 0.0);
@@ -1679,7 +1843,10 @@ mod tests {
 
     #[test]
     fn a_tap_on_the_planet_behind_a_menu_edits_nothing() {
-        let mut app = App::new(WindowAttributes::default());
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
         assert!(
             app.menu.screen().is_menu(),
             "the app opens on the main menu"
@@ -1696,7 +1863,10 @@ mod tests {
 
     #[test]
     fn r_stat_01_the_victory_screen_opens_when_the_match_is_decided() {
-        let mut app = App::new(WindowAttributes::default());
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
         let shown = |app: &App| app.victory.as_ref().map(|f| f.info.clone());
         assert_eq!(shown(&app), None, "no match has ended");
         let level = Level::parse(crate::victory::SCRIPTED_LEVEL).unwrap();
@@ -1734,7 +1904,10 @@ mod tests {
         let level =
             Level::parse("CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER")
                 .unwrap();
-        let mut app = App::new(WindowAttributes::default());
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
         // As `App::install` does for a level the menu started.
         app.game = Some(Game::start(level).unwrap());
         app.menu.started();
@@ -1779,7 +1952,10 @@ mod tests {
 
     #[test]
     fn r_stat_02_replay_on_the_victory_screen_opens_the_viewer_on_the_match() {
-        let mut app = App::new(WindowAttributes::default());
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
         app.show_scripted_victory();
         let (won, _) = crate::victory::scripted_victory();
         app.apply_victory_action(VictoryAction::Replay);
@@ -1805,7 +1981,10 @@ mod tests {
 
     #[test]
     fn a_tap_after_hud_input_waits_for_the_hud() {
-        let mut app = App::new(WindowAttributes::default());
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
         // Taps reach the planet only with the menus closed.
         app.menu.started();
         app.queue_tap(Some((1.0, 1.0)));

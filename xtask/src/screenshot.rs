@@ -1,7 +1,8 @@
 //! Visual regression: render `dist/` in headless Chromium on software WebGPU
 //! (`xtask/screenshot/shoot.mjs`) and compare every view with its baseline in `fixtures/baseline/`.
-//! `docs/testing.md` ("Visual regression") says what is pinned, how the tolerance was chosen and
-//! how baselines are updated.
+//! The same browser run then checks the web autosave (`xtask/screenshot/autosave.mjs`).
+//! `docs/testing.md` ("Visual regression", "Browser checks") says what is pinned, how the
+//! tolerance was chosen and how baselines are updated.
 
 use std::fs;
 use std::path::Path;
@@ -141,7 +142,7 @@ pub fn run(sh: &Shell, mode: Mode, dist: &Path) -> Result<()> {
     }
 }
 
-/// Serves `dist` on a free local port for as long as the capture script runs.
+/// Serves `dist` on a free local port for as long as the capture script and the autosave check run.
 fn render(sh: &Shell, dist: &Path, actual_dir: &Path) -> Result<()> {
     let server = Arc::new(
         tiny_http::Server::http(("127.0.0.1", 0))
@@ -160,7 +161,13 @@ fn render(sh: &Shell, dist: &Path, actual_dir: &Path) -> Result<()> {
     let url = format!("http://127.0.0.1:{port}/");
     println!("== screenshot: rendering {url}");
     let script = root().join("xtask/screenshot/shoot.mjs");
-    let shot = cmd!(sh, "node {script} --url {url} --out {actual_dir}").run();
+    let autosave = root().join("xtask/screenshot/autosave.mjs");
+    let shot = cmd!(sh, "node {script} --url {url} --out {actual_dir}")
+        .run()
+        .and_then(|()| {
+            println!("== screenshot: checking the autosave on {url}");
+            cmd!(sh, "node {autosave} --url {url}").run()
+        });
     server.unblock();
     serving
         .join()

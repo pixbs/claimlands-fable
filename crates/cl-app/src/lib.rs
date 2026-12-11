@@ -15,6 +15,7 @@ pub mod motion;
 pub mod planet;
 pub mod platform;
 pub mod sample;
+pub mod save;
 pub mod space;
 mod start;
 mod time;

@@ -81,6 +81,12 @@ A match (R-STAT-02) travels as text: what the replay viewer's COPY puts on the c
 reads back. `crates/cl-session/src/text.rs` writes and parses it; `Recording::parse` of the written
 text gives back the same recording for every recording (proptest). Status: decided (#44).
 
+The viewer edits a recording text in place only up to `cl_ui::replay::MAX_EDIT_BYTES` (12 KiB,
+about 900 commands): egui lays the whole text out whenever it changes or the panel opens, and that
+frame grows by about 0.25 ms a KiB. A longer text, up to the cap of a pasted recording, is kept
+whole behind a read-only summary (size, and the command and turn counts as far as it parses and
+replays) with COPY, CLEAR, PASTE and LOAD working on the whole text. Status: decided (#146).
+
 ```
 CLR1
 CL1;n=2;seed=0;players=2;human=R;ai=Y:h0,i0;tiles=0-6L,0-3N,0CR,1-3ER,5CY,4EY,6EY

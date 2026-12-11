@@ -94,6 +94,8 @@ pub struct Replay {
     /// order: the first is `(0, starting state)`, then each turn start at least [`KEYFRAME_GAP`]
     /// commands after the one kept before it. The last may sit at `len()`, after a final `EndTurn`.
     turn_starts: Vec<(usize, GameState)>,
+    /// Full rounds completed at the end of the recording, read off the load's replay.
+    turns: u32,
     position: usize,
     playing: bool,
     speed: Speed,
@@ -118,12 +120,14 @@ impl Replay {
                 turn_starts.push((index, state.clone()));
             }
         })?;
+        let turns = session.state.turn;
         let (_, start) = &turn_starts[0];
         session.rewind(start.clone(), &[]);
         Ok(Replay {
             recording,
             session,
             turn_starts,
+            turns,
             position: 0,
             playing: false,
             speed: Speed::DEFAULT,
@@ -160,6 +164,12 @@ impl Replay {
     /// Commands in the recording.
     pub fn len(&self) -> usize {
         self.recording.commands.len()
+    }
+
+    /// Full rounds completed at the end of the recording: the turn [`Self::state`] reads after
+    /// every command, known without seeking there.
+    pub fn turns(&self) -> u32 {
+        self.turns
     }
 
     /// Whether the recording has no commands at all.
@@ -621,6 +631,22 @@ mod tests {
             level: TINY.to_owned(),
             commands,
         }
+    }
+
+    #[test]
+    fn r_stat_02_turns_is_the_round_at_the_end_wherever_the_replay_stands() {
+        for rec in [match_recording(), empty_turns(0), empty_turns(200)] {
+            let len = rec.commands.len();
+            let mut replay = Replay::load(rec.clone()).unwrap();
+            let end = reference(&rec, len).turn;
+            assert_eq!(replay.turns(), end, "at the start");
+            replay.seek(len);
+            assert_eq!(replay.state().turn, end);
+            assert_eq!(replay.turns(), end, "at the end");
+            replay.seek(len / 2);
+            assert_eq!(replay.turns(), end, "half-way");
+        }
+        assert!(Replay::load(empty_turns(200)).unwrap().turns() > 0);
     }
 
     #[test]

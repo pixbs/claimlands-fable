@@ -21,8 +21,9 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 | `GameAction` | Field, town, recruit, upgrade, undo, end turn, in the bar's order | new |
 | `button_text`, `headline`, `status`, `treasury_text`, `tile_text`, `bar_rows`, `button_width`, `MIN_TOUCH`, `ACTION_H` | The game HUD's strings and layout, pure and tested | new |
 | `Hud::replay_ui(ctx, Option<&ReplayInfo>) -> Option<ReplayAction>`, `Hud::replay_open`, `ReplayPanel` | The replay viewer behind the `REPLAY` toggle, open only while the debug panels are, shown beside `≡` while the debug panels are open (the prototype has no such button, so the default screen keeps its look): start, step back, play/pause, step forward, end, scrubber, speed, the recording text box with COPY (through `egui::Context::copy_text`), PASTE, LOAD and SAMPLE. Apart from `HudAction`, which stays `Copy` while a replay action can carry a recording's text | done |
+| `ReplayPanel::set_text(text, Option<TextSummary>)`, `text`, `summary`, `summarised`, `TextSummary`, `replay::MAX_EDIT_BYTES`, `replay::summary_line`, `replay::kib` | The panel's buffer holds the whole recording text with what the app read of it (commands; turns when it replays). Up to `MAX_EDIT_BYTES` (12 KiB, measured so the frame that lays the box out stays within 4 ms in release) it is the editable box; past it a read-only summary (`RECORDING · 2708 KiB · 200000 COMMANDS · 3125 TURNS`) with COPY and CLEAR stands in, and COPY and LOAD take the whole text (#146) | done |
 | `Screen` | What the app shows: `MainMenu`, `LevelSelect`, `CustomLevel`, `Settings`, `Game`; new screens join as variants | done |
-| `Menu` | Menu view-model and drawing: `Menu::new(levels)`, transitions (`choose`, `back`, `pick`, `set_custom_text`, `paste`, `submit_custom`), the app's answers (`started`, `reject`, `close` for a screen shown over the match, `ended` when the match is over), `Menu::ui(ctx, pixel_scale) -> MenuAction` | done |
+| `Menu` | Menu view-model and drawing: `Menu::new(levels)`, transitions (`choose`, `back`, `pick`, `set_custom_text`, `paste`, `submit_custom`), the app's answers (`started`, `reject`, `close` for a screen shown over the match, `ended` when the match is over, `restored` for a saved match, which offers CONTINUE), `Menu::ui(ctx, pixel_scale) -> MenuAction` | done |
 | `MenuAction`, `LevelChoice` | What the app does next: start a campaign index or a pasted string, read the clipboard, change the pixel scale | done |
 | `LevelEntry`, `MainItem`, `menu::level_rows`, `menu::panel_rect`, `menu::pixel_scale_action`, `menu::elide` | Rows of the campaign list, main-menu entries, and the pure layout, settings and message helpers | done |
 | `menu::MAX_LEVEL_CHARS`, `menu::MAX_ERROR_CHARS` | The field holds at most 65 536 characters (a paste over it is refused with a message); an error over 160 characters loses its middle, keeping the field it names and the reason | done |
@@ -34,8 +35,14 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 - Pure presentation: no game logic, no rendering resources; the app supplies data and applies actions.
 - Every interactive control returns its effect through `HudAction`, `ReplayAction` for the
   replay window, or `MenuAction` for the menus; nothing mutates shared state. The HUD keeps whether the debug panels and the
-  replay window are open (both start closed) and the replay window's text box and last message.
-  COPY is the one control that acts directly, since it only hands egui the box's text.
+  replay window are open (both start closed) and the replay window's text buffer and last message.
+  COPY and CLEAR are the controls that act directly, since they only hand egui the buffer's text
+  or empty the buffer.
+- The replay panel never lays out more than `replay::MAX_EDIT_BYTES` of text: a longer buffer is
+  shown as its summary, kept whole for COPY and LOAD. A keyboard paste that would take the box past
+  the limit never reaches it: the panel returns `ReplayAction::Load` of the text it would make, so
+  it goes the PASTE button's way (the app's size refusal, then the summary). The summary is the app's word on the buffer:
+  `set_text` sets both together, and an edit in the box drops it.
 - The menu names a level but never parses one: the app validates it through `cl-level` and
   answers with `Menu::started` or `Menu::reject` (`docs/design/menus.md`).
 - One `Screen` value decides what is drawn; the HUD, the replay window and the victory screen are
@@ -81,6 +88,13 @@ and it is laid out headless on desktop and phone screens in both orientations: i
 gutters, each button takes a tap along its whole 40 px height and returns its action, the table and
 the space around the panel return none, the HUD under the scrim takes no tap, and a screen too short
 for it scrolls it. Visual review happens on the web preview (`?victory`).
+The replay panel's summary strings are unit tested, and driven headless it shows the box at exactly
+`MAX_EDIT_BYTES` and the summary one byte past it (with none of the text laid out), COPY of a
+summarised recording hands egui the exact text, LOAD carries it whole, CLEAR goes back to the box,
+typing past the limit drops the summary, and a keyboard paste into the focused box that would cross
+the limit becomes a LOAD of the spliced text (selection replaced, character offsets on non-ASCII
+text) while one that fits, or one with the box unfocused, does not. The frame budget at the recording cap is timed in
+`crates/cl-app/tests/replay_text.rs` (release only).
 
 ## Non-goals
 World visuals, input on the planet, wgpu integration (`cl-app` owns `egui-wgpu`/`egui-winit`).
