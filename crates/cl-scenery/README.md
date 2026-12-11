@@ -74,6 +74,8 @@ territory outline and the space pass, plus the capital castle of the approved su
   hex's corners land on the tile's corners.
 - Every castle face is wound outward and the pennant is emitted once per side, so the castles draw
   with the back-face-culled Lambert material; the reference's `DoubleSide` is not needed.
+- Stray forest bushes never root on a capital tile, where they would grow through a castle wall;
+  crowns rooted in the wood still spill over the border as in the prototype.
 - The availability star (#34) of a capital stands on the tile's axis, its centre
   `ceil(pole top) + 2 + 3` WP above the facet: two pixels of air over the pole, plus its radius.
 

@@ -79,4 +79,5 @@ pack and are decided here:
 | Banner colours | Red `#b44e36`, Yellow `#d7b543`, Green `#4c813a`, Blue `#4c92b2` (the reference viewer's choices); an unowned capital flies the blue | The prototype has no faction colours. |
 | Orientation | Plan `x` along the tile's first corner, `y` along the facet normal, `z = x × y`, then the plan's turn | Right-handed, so castles are not mirrored; the reference hex's corners fall on the tile's corners. |
 | Star anchor | On the tile axis, centre `ceil(pole top) + 5` WP above the facet | The pack's rule (2 WP clearance plus the 3-WP radius); the axis keeps the star centred over the castle as the plan turns. |
+| Forest next to a capital | Stray bushes never root on a capital tile; crowns rooted in the wood keep the prototype's spill over the hex border, as they do over villages | A castle fills its tile to 0.5 WP of the border, so a stray there grows through a wall. The prototype has no capitals, so its woods and fixtures are unchanged. |
 | Ground paint | Not drawn by the castle mesh | The pack paints the entrance path into its viewer's ground texture; the game's ground atlas already walks a capital tile bare like a village. |
