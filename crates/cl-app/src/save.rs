@@ -284,13 +284,16 @@ impl Autosave {
                 return None;
             }
         };
+        // Replaying runs before the first frame, so the log says what it cost.
+        let started = crate::time::now_ms();
         match resume(&text) {
             Ok(session) => {
                 let recording = session.recording();
                 log::info!(
-                    "autosave: a match to continue ({} commands, {} to move)",
+                    "autosave: a match to continue ({} commands, {} to move; read in {:.0} ms)",
                     recording.commands.len(),
-                    session.state().current.name()
+                    session.state().current.name(),
+                    crate::time::now_ms() - started
                 );
                 Some(session)
             }

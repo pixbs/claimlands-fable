@@ -23,6 +23,8 @@ const TINY =
 const COMMANDS = ['R field 1', 'R end', 'Y end'];
 /** The text the game writes for that match: `Recording`'s `Display`. */
 const CANONICAL = ['CLR1', TINY, ...COMMANDS].map((l) => `${l}\n`).join('');
+/** The log line of the app offering that match after a reload; the time it took varies. */
+const OFFERED = /^autosave: a match to continue \(3 commands, Red to move; read in \d+ ms\)$/;
 /** Give up on any one wait after this long. */
 const TIMEOUT_MS = 120_000;
 /** Animation frames after each key, so egui sees every press on a frame of its own. */
@@ -118,13 +120,13 @@ async function savesAndContinues(browser, url) {
   // form: proof the resumed match holds the same three commands on the same level.
   await game.save(`CLR1\r\n\r\n${TINY}\r\n${COMMANDS.join('\r\n')}\r\n`);
   await game.reload();
-  await game.waitForLog(/^autosave: a match to continue \(3 commands, Red to move\)$/);
+  await game.waitForLog(OFFERED);
   await game.keys(...CONTINUE);
   await game.waitForSave((s) => s === CANONICAL, 'the resumed match');
 
   // The resumed match survives another reload unchanged.
   await game.reload();
-  await game.waitForLog(/^autosave: a match to continue \(3 commands, Red to move\)$/);
+  await game.waitForLog(OFFERED);
   if ((await game.saved()) !== CANONICAL) throw new Error('a reload changed the save');
 
   // Saves that do not parse or replay are discarded, and the title screen offers no CONTINUE:

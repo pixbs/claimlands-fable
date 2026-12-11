@@ -105,7 +105,7 @@ console:
 | Check | Expects |
 |---|---|
 | New match | starting campaign level 1 saves its recording (tag and level line) at once |
-| Reload and CONTINUE | a three-command match written with CRLF line ends is offered after a reload (`autosave: a match to continue (3 commands, Red to move)`), and continuing it saves it back in the game's own form, so the resumed match holds those commands; another reload keeps it |
+| Reload and CONTINUE | a three-command match written with CRLF line ends is offered after a reload (`autosave: a match to continue (3 commands, Red to move; read in … ms)`), and continuing it saves it back in the game's own form, so the resumed match holds those commands; another reload keeps it |
 | Corrupt saves | a truncated level line, a damaged command and a refused command are each discarded with the reason in the log, the slot is emptied, and the title screen's first entry is CAMPAIGN again |
 | No storage | with the `localStorage` getter throwing `SecurityError` (site data blocked), and with `setItem` throwing `QuotaExceededError` (a full origin), a match starts and runs; the log says why nothing is saved, and nothing is thrown |
 
