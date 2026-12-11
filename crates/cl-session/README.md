@@ -24,6 +24,7 @@ at a chosen speed, and written to or read from text for the clipboard.
 | `MAX_COMMANDS` / `MAX_COMMAND_LINE_BYTES` | The one recording cap, 200 000 commands, on every path that reads a recording back (see "Recording cap"); the longest command line in bytes, `\r\n` included, so callers can bound the text |
 | `command_line(faction, &command)` | One command as its line of that text, for readouts |
 | `Replay::load(recording)` | Validates by replaying to the end, keeps a turn start at least every `KEYFRAME_GAP` commands, then sits paused at position 0 |
+| `Replay::turns()` | Full rounds completed at the end of the recording, kept from the load's replay so the viewer can summarise a recording without seeking to its end |
 | `Replay::step_forward` / `step_back` / `seek(n)` | Move one command or to any position in `0..=len()`; stepping pauses autoplay |
 | `Replay::play` / `pause` / `toggle` / `set_speed(Speed)` / `tick(now_us)` | Autoplay, driven by the caller's clock; a gap over `STALL_MICROS` (a hidden tab) counts as that long |
 | `Speed` | Autoplay rate as whole microseconds between commands; `PRESETS` from 0.5 to 8 a second |

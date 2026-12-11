@@ -33,7 +33,7 @@ no desktop binary. Local runs use the web build.
 | `victory` | `victory_info(&GameState)`, the screen's pure view model (every `Stats` field destructured, so a new one fails to compile until shown); `decides(&events)`; `scripted_victory()`, a real R-VIC-01 win on `SCRIPTED_LEVEL`; `asks_for_scripted_victory(query)` | new |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
-| `Viewer` | Replay viewer glue (opened from the debug panels' `REPLAY` toggle): `ReplayAction`s to `cl_session::Replay`, the `ReplayInfo` readout, autoplay on the frame clock, and each move of the replay handed to the scene once | done |
+| `Viewer` | Replay viewer glue (opened from the debug panels' `REPLAY` toggle): `ReplayAction`s to `cl_session::Replay`, the `ReplayInfo` readout, autoplay on the frame clock, and each move of the replay handed to the scene once. A loaded or pasted text goes into the panel's buffer with its command count when it parses and its turn count (`Replay::turns`) when it replays, for the summary of a recording too long to edit (#146) | done |
 | Replay scene update | A move of the replay goes through `Dirty::between` and `Planet::update` on the world built for its size, so a step either way rebuilds only what it touched; a recording on another seed replaces that size's world and is shown, as "New continents" does | done |
 | `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
 | Clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
@@ -203,8 +203,12 @@ the campaign is refused, a valid pasted string starts, and an invalid one yields
 message without the session's prefix. The paste shortcut is unit tested for Ctrl, Cmd, the Paste
 key, a non-Latin layout and the combinations that must not paste.
 The replay glue (`viewer.rs`) is unit tested without a GPU: loading and its errors, every control,
-autoplay on frame times, that each move is handed to the scene once, and the clipboard round trip
-through the paste slot. The sample match is tested to replay and to build for both sides.
+autoplay on frame times, that each move is handed to the scene once, the clipboard round trip
+through the paste slot, and the summary each load leaves in the panel. The sample match is tested
+to replay and to build for both sides. `tests/replay_text.rs` pastes the longest recording at the
+cap through the viewer and times the replay panel's frames against a 4 ms budget, and re-measures
+the editable box at its limit; it runs only in release
+(`cargo test --release -p cl-app --test replay_text -- --nocapture`).
 The camera follow is unit tested (`r_turn_04_*`): which events are followed and which are not, that
 `aim` lands every tile of a sphere on the sub-camera point along the shortest arc, the antipodal
 and zero-length cases, that a glide stays on one great circle, the pause, reduced motion, the turn
