@@ -47,7 +47,8 @@ the same identifiers.
 
 ## Testing
 Unit tests per rule id on `GraphBoard::flower()` and small graphs. `tests/invariants.rs` plays
-random games on small hex boards (sea, rim or wrap, two to four factions) from `legal_commands`,
+random games on small hex boards (sea, rim or wrap, two to four factions, a few stray units on
+unowned land as dissolutions leave them) from `legal_commands`,
 `EndTurn` and random probes, and after every command checks the invariants above with their rule
 ids (victory included: who wins by which rule, streaks, nothing accepted after the match):
 listed commands are accepted and accepted ones listed, refusals leave the state unchanged,
@@ -57,7 +58,7 @@ the events fold to the new state, and replaying the log reproduces every state a
 command, splits and merges included, and a move must conserve the gold and wheat of all
 treasuries except what a captured treasury without an heir loses. A second test plays 64 games
 from a fixed seed and asserts floors on what they reach (captures, capital captures, merges, new
-capitals, dissolutions, starvation, fed and unfed towns, forest growth, both victories), so a
+capitals, moves of stray units, dissolutions, starvation, fed and unfed towns, forest growth, both victories), so a
 generator that stops reaching a rule fails. `insta` snapshots of scripted games once the move
 rules land.
 

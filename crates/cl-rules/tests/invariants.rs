@@ -53,8 +53,8 @@ const STEPS: std::ops::RangeInclusive<usize> = 150..=300;
 
 /// Games per run: about 18 000 accepted commands, each preceded by a check that `apply` accepts
 /// every listed command. Measured on a 4-core container, with the fixed games of
-/// [`r_stat_02_fixed_games_reach_every_rule`] running beside it: 0.6 s under the `test` profile
-/// (`opt-level = 2`), which CI's `cargo nextest run` and `cargo xtask test` use; 3.2 s with
+/// [`r_stat_02_fixed_games_reach_every_rule`] running beside it: 0.9 s under the `test` profile
+/// (`opt-level = 2`), which CI's `cargo nextest run` and `cargo xtask test` use; 4.4 s with
 /// optimisation off. That keeps the test inside the 10 s budget of issue #32 even unoptimised or
 /// under coverage instrumentation; twice the games would come close to it unoptimised. What the
 /// games reach is measured and guarded by the fixed games.
@@ -101,7 +101,9 @@ struct Setup {
     factions: Vec<(Index, usize)>,
     /// Per tile: cover selector for land that is not a capital.
     covers: Vec<u8>,
-    /// Per tile: the kind of the unit standing there, if the tile is owned.
+    /// Per tile: the kind of the unit standing there. On owned land it belongs to the owner; on
+    /// unowned land, for about one tile in four, it is a stray of a faction in play, as a
+    /// dissolved territory leaves them (R-CAP-02), so that claims from outside a territory occur.
     units: Vec<Option<UnitKind>>,
     /// Per faction: starting gold and wheat.
     treasuries: Vec<(i64, i64)>,
@@ -171,7 +173,13 @@ impl Setup {
                 6 => Cover::Field,
                 _ => Cover::Town,
             };
-            if let (Some(owner), Some(kind)) = (tile.owner, self.units[k]) {
+            let stray = (self.covers[k] / 8) as usize;
+            let owner = match tile.owner {
+                Some(owner) => Some(owner),
+                None if stray % 4 == 0 => Some(placed[stray / 4 % placed.len()]),
+                None => None,
+            };
+            if let (Some(owner), Some(kind)) = (owner, self.units[k]) {
                 tile.unit = Some(cl_model::UnitView {
                     kind,
                     owner,
@@ -936,6 +944,8 @@ struct Tally {
     merged: u32,
     /// Capitals founded with a new treasury: split parts and capital-less claims (R-CAP-02/03).
     founded: u32,
+    /// Moves by a unit standing outside its faction's land (R-CAP-02 strays).
+    stray_moves: u32,
     /// Units taken by a move (R-UNIT-06/07).
     taken: u32,
     /// Rival capitals entered (R-CAP-01).
@@ -964,6 +974,7 @@ impl Tally {
         self.refused += o.refused;
         self.merged += o.merged;
         self.founded += o.founded;
+        self.stray_moves += o.stray_moves;
         self.taken += o.taken;
         self.capitals_captured += o.capitals_captured;
         self.dissolved += o.dissolved;
@@ -1005,6 +1016,11 @@ impl Tally {
                 } if before.tile(*tile).owner == Some(before.current) => self.merged += 1,
                 _ => {}
             }
+        }
+        if let Command::MoveUnit { from, .. } = cmd
+            && before.tile(from).owner != Some(before.current)
+        {
+            self.stray_moves += 1;
         }
         match cmd {
             Command::MoveUnit { to, .. }
@@ -1224,6 +1240,7 @@ fn r_stat_02_fixed_games_reach_every_rule() {
         ("refused", total.refused, 300),
         ("merged", total.merged, 80),
         ("founded", total.founded, 140),
+        ("stray_moves", total.stray_moves, 5),
         ("taken", total.taken, 100),
         ("capitals_captured", total.capitals_captured, 60),
         ("dissolved", total.dissolved, 10),
