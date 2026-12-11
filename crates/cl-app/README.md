@@ -27,6 +27,7 @@ no desktop binary. Local runs use the web build.
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
+| `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -82,6 +83,14 @@ no desktop binary. Local runs use the web build.
 
   Unit, turn, treasury and victory events dirty nothing here. The atmosphere and the cloud decks
   sit at fixed heights and are never rebuilt.
+- The camera follow (`follow.rs`) is a pure function of the events, the board and the orientation
+  it starts from, planned in `f64` with `cl_noise::js` and `libm`. It turns the planet like a drag
+  does and owns the orientation only while it plays: the human's own moves never feed it, a press
+  on the planet interrupts it, and its last frame lands exactly on the last stop. Its total time
+  per faction's turn is bounded by `TURN_BUDGET_MS`. It plans on the board of the planet on screen.
+  Who drives `App::watch` is the session loop (#33, #35); until then nothing calls it and the
+  planet behaves as before. That loop can hold the human's next turn while `App::following` is
+  true, so a turn that ends mid-glide does not hand the planet over mid-glide.
 - A frame is two passes into one target: the backdrop clears the colour and writes no depth, then
   the depth clear starts the planet, so nothing behind the planet can ever occlude it.
 - The halo belongs to the planet's pass rather than to the backdrop's: the trackball never reaches
@@ -90,6 +99,11 @@ no desktop binary. Local runs use the web build.
   two distances, which keeps it the same multiple of the atmosphere at every zoom.
 
 ## Testing
+The camera follow is unit tested (`r_turn_04_*`): which events are followed and which are not, that
+`aim` lands every tile of a sphere on the sub-camera point along the shortest arc, the antipodal
+and zero-length cases, that a glide stays on one great circle, the pause, reduced motion, the turn
+budget for one batch, for one command at a time and per faction, queueing mid-glide, interruption,
+late frames and a backwards clock, and that the same events give the same path.
 The clocks are unit tested by replaying frame times: the surf and flicker cadence at 60 and 120 Hz,
 the strict gate, the first-frame step, the drift rate, whole-texel offsets, the stall cap, the wrap,
 and reduced motion. The camera and trackball are unit tested: the zoom range and its wheel and

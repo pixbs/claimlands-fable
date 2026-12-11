@@ -103,9 +103,6 @@ impl Game {
     /// Lets the computer play one whole turn when it is on turn and the match goes on. Returns
     /// that turn's events; `None` when a human is up or the match is over.
     pub fn advance(&mut self) -> Option<Vec<Event>> {
-        if self.session.state().winner.is_some() {
-            return None;
-        }
         let events = self.session.play_ai()?;
         self.refresh();
         Some(events)

@@ -13,6 +13,7 @@ mod legal;
 mod movement;
 mod state;
 mod upkeep;
+mod victory;
 
 pub use apply::apply;
 pub use command::{Command, DeathCause, Event, RuleError};
@@ -574,6 +575,10 @@ mod tests {
     #[test]
     fn r_turn_02_territory_without_capital_skips_the_economy() {
         let (board, mut state) = two_player_flower();
+        // Green holds a capital on 6, so Yellow is not the last faction with one (R-VIC-01).
+        state.settings.factions.push(Faction::Green);
+        state.tile_mut(TileId(6)).owner = Some(Faction::Green);
+        state.tile_mut(TileId(6)).cover = Cover::Capital;
         state.tile_mut(TileId(0)).cover = Cover::None;
         place(&mut state, 1, UnitKind::Knight, Faction::Red, 0);
         let before = state.treasuries.clone();
@@ -655,5 +660,76 @@ mod tests {
                 dead as u32
             );
         }
+    }
+
+    /// Sum of the gold that `EndTurn` events credited to `capital`'s treasury (spending and
+    /// upkeep, which are negative, excluded).
+    fn credited_gold(events: &[Event], capital: TileId) -> i64 {
+        events
+            .iter()
+            .filter_map(|e| match *e {
+                Event::TreasuryChanged {
+                    capital: c, gold, ..
+                } if c == capital && gold > 0 => Some(gold),
+                _ => None,
+            })
+            .sum()
+    }
+
+    #[test]
+    fn r_stat_01_all_time_gold_counts_income_and_town_gold_once() {
+        let (board, mut state) = two_player_flower();
+        state.tile_mut(TileId(1)).cover = Cover::Town;
+        state.tile_mut(TileId(4)).cover = Cover::Town;
+        set_treasury(&mut state, 0, 20, 20);
+        set_treasury(&mut state, 5, 20, 20);
+        place(&mut state, 2, UnitKind::Knight, Faction::Red, 0);
+        let mut credited = std::collections::BTreeMap::new();
+        for _ in 0..6 {
+            // Spending never lowers all-time gold.
+            apply(&mut state, &board, Command::BuildField { at: TileId(3) }).ok();
+            let ending = state.current;
+            let capital = if ending == Faction::Red { 0 } else { 5 };
+            let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+            *credited.entry(ending).or_insert(0) += credited_gold(&events, TileId(capital));
+        }
+        // Per round: capital 1 gold + fed town 2 gold, for each faction, over three rounds.
+        assert_eq!(credited[&Faction::Red], 9);
+        assert_eq!(credited[&Faction::Yellow], 9);
+        assert_eq!(state.stats.all_time_gold, credited);
+        assert_eq!(state.stats.turns, 3);
+        assert_eq!(state.turn, 3);
+    }
+
+    #[test]
+    fn r_stat_01_starvation_is_a_loss_and_nobody_s_kill() {
+        let (board, mut state) = two_player_flower();
+        set_treasury(&mut state, 0, 0, 0);
+        place(&mut state, 1, UnitKind::Knight, Faction::Red, 0);
+        place(&mut state, 2, UnitKind::Knight, Faction::Red, 0);
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        // Income is 1 gold and 3 wheat: one knight starves, the other is paid.
+        assert_eq!(state.stats.lost.get(&Faction::Red), Some(&1));
+        assert!(state.stats.killed.is_empty());
+        assert_eq!(state.stats.lost.get(&Faction::Yellow), None);
+        // Yellow's turn does not touch Red's count; Red's next turn pays again without loss.
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert_eq!(state.stats.lost.get(&Faction::Red), Some(&1));
+        assert!(state.stats.killed.is_empty());
+    }
+
+    #[test]
+    fn r_stat_01_turns_count_completed_rounds_only() {
+        let (board, mut state) = two_player_flower();
+        assert_eq!(state.stats.turns, 0);
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert_eq!(state.stats.turns, 0);
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert_eq!(state.stats.turns, 1);
+        // A refused command changes no statistic.
+        let before = state.stats.clone();
+        assert!(apply(&mut state, &board, Command::BuildTown { at: TileId(5) }).is_err());
+        assert_eq!(state.stats, before);
     }
 }
