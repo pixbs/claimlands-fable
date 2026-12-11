@@ -614,11 +614,11 @@ impl Planet {
         }
     }
 
-    /// Draws the planet: opaque solids first — the units and their stars right after the cover they
-    /// stand on — then the territory outline and the surf (the prototype's `renderOrder` 1), then the cloud decks low to high, as the prototype's
-    /// `renderOrder` asks. The decks are the outermost shells and each writes
-    /// depth, so what separates them is the depth buffer; the order only settles ties between
-    /// decks.
+    /// Draws the planet: opaque solids first — the units and their stars right after the cover
+    /// they stand on — then the territory outline and the surf (the prototype's `renderOrder` 1),
+    /// then the cloud decks low to high, as the prototype's `renderOrder` asks. The decks are the
+    /// outermost shells and each writes depth, so what separates them is the depth buffer; the
+    /// order only settles ties between decks.
     ///
     /// `layers` hides what the debug panel switched off, as the prototype's `visible = false` does.
     pub fn draw(&self, renderer: &Renderer, pass: &mut wgpu::RenderPass<'_>, layers: Layers) {
