@@ -1085,10 +1085,12 @@ impl ApplicationHandler for App {
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } => {
-                if self.game.is_some() && event.state == ElementState::Pressed && !event.repeat {
-                    if let Some(intent) = key_intent(&event.logical_key, self.modifiers) {
-                        self.keys.push(intent);
-                    }
+                if self.game.is_some()
+                    && event.state == ElementState::Pressed
+                    && !event.repeat
+                    && let Some(intent) = key_intent(&event.logical_key, self.modifiers)
+                {
+                    self.keys.push(intent);
                 }
             }
             WindowEvent::RedrawRequested => self.redraw(),
