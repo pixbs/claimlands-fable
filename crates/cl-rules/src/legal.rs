@@ -591,6 +591,17 @@ mod tests {
         for id in &capitals {
             prop_assert_eq!(state.tile(*id).owner, Some(state.current));
         }
+        // The snapshot's stars are exactly the availability (R-UI-01, R-UI-02).
+        let snap = state.snapshot(board, 2, 0);
+        for (id, tile) in state.ids().zip(&snap.tiles) {
+            prop_assert_eq!(tile.can_build, available.capitals.contains(&id), "{:?}", id);
+            prop_assert_eq!(
+                tile.unit.is_some_and(|u| u.can_act),
+                available.units.contains(&id),
+                "{:?}",
+                id
+            );
+        }
         Ok(())
     }
 
