@@ -311,7 +311,14 @@ impl App {
     /// Plays [`crate::victory::scripted_victory`] and shows its victory screen: the web build's
     /// `?victory` opens the panel this way while the game has no match loop of its own. The planet
     /// on screen stays the one the app opened on.
+    ///
+    /// A saved match is left in storage but not offered: the panel closes the menu, which would
+    /// otherwise count as continuing it and put it on screen under a match it has nothing to do
+    /// with.
     pub fn show_scripted_victory(&mut self) {
+        if self.resumable.take().is_some() {
+            self.menu.ended();
+        }
         let (session, events) = crate::victory::scripted_victory();
         self.observe(&session, &events);
     }
@@ -1412,6 +1419,25 @@ mod tests {
             app.resumable.as_ref().map(Session::state),
             Some(saved.state())
         );
+        assert_eq!(storage.load(MATCH_SLOT), Ok(Some(text)));
+    }
+
+    #[test]
+    fn the_scripted_victory_leaves_a_save_in_storage_and_does_not_resume_it() {
+        let mut saved = tiny();
+        saved
+            .apply(cl_rules::Command::BuildField { at: TileId(1) })
+            .unwrap();
+        let text = saved.recording().to_string();
+        let mut storage = MemoryStorage::default();
+        storage.store(MATCH_SLOT, &text).unwrap();
+        let mut app = App::new(WindowAttributes::default(), Box::new(storage.clone()));
+        app.show_scripted_victory();
+        assert!(app.victory.is_some());
+        // The panel closed the menu; a resumable match would now be put on screen.
+        assert_eq!(app.menu.screen(), Screen::Game);
+        assert!(app.resumable.is_none());
+        assert!(!app.menu.can_continue());
         assert_eq!(storage.load(MATCH_SLOT), Ok(Some(text)));
     }
 
