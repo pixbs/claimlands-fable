@@ -137,42 +137,77 @@ jobs:
       - name: debug gpu
         if: always()
         run: |
-          npx --prefix xtask/screenshot playwright install chromium >/dev/null
-          pip install -q pillow
-          mkdir -p /tmp/red && cd /tmp/red
-          cat > index.html <<'HTML'
-          <html><body style="margin:0;background:#030209"><canvas id=c width=200 height=100></canvas><script type=module>
-          const a=await navigator.gpu.requestAdapter(); const d=await a.requestDevice();
-          const ctx=document.getElementById('c').getContext('webgpu'); ctx.configure({device:d,format:navigator.gpu.getPreferredCanvasFormat()});
-          function f(){const e=d.createCommandEncoder(); const p=e.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),loadOp:'clear',clearValue:{r:1,g:0,b:0,a:1},storeOp:'store'}]}); p.end(); d.queue.submit([e.finish()]); requestAnimationFrame(f);} f();
-          </script></body></html>
-          HTML
-          (python3 -m http.server 8799 --bind 127.0.0.1 >/dev/null 2>&1 &)
-          sleep 1
+          (cargo xtask serve --port 8766 >/dev/null 2>&1 &)
+          sleep 5
+          cat > /tmp/grab.js <<'JS'
+          (() => {
+            const state = { device: null, config: null, want: null };
+            window.__capture = () => new Promise((resolve, reject) => { state.want = { resolve, reject }; });
+            const configure = GPUCanvasContext.prototype.configure;
+            GPUCanvasContext.prototype.configure = function (cfg) {
+              state.device = cfg.device; state.config = cfg;
+              return configure.call(this, { ...cfg, usage: (cfg.usage ?? GPUTextureUsage.RENDER_ATTACHMENT) | GPUTextureUsage.COPY_SRC });
+            };
+            const current = GPUCanvasContext.prototype.getCurrentTexture;
+            GPUCanvasContext.prototype.getCurrentTexture = function () {
+              const tex = current.call(this);
+              if (state.want) {
+                const want = state.want; state.want = null;
+                queueMicrotask(() => {
+                  try {
+                    const w = tex.width, h = tex.height, row = Math.ceil(w * 4 / 256) * 256;
+                    const buf = state.device.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+                    const enc = state.device.createCommandEncoder();
+                    enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: row }, [w, h]);
+                    state.device.queue.submit([enc.finish()]);
+                    state.device.queue.onSubmittedWorkDone().then(() => buf.mapAsync(GPUMapMode.READ)).then(() => {
+                      const src = new Uint8Array(buf.getMappedRange()); const out = new Uint8Array(w * h * 4);
+                      const bgra = tex.format.startsWith('bgra');
+                      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+                        const s = y * row + x * 4, d = (y * w + x) * 4;
+                        out[d] = src[s + (bgra ? 2 : 0)]; out[d + 1] = src[s + 1]; out[d + 2] = src[s + (bgra ? 0 : 2)]; out[d + 3] = src[s + 3];
+                      }
+                      buf.unmap();
+                      want.resolve({ w, h, format: tex.format, alphaMode: state.config.alphaMode ?? 'opaque', rgba: Array.from(out.slice(0, 64)), sum: out.reduce((a, b) => a + b, 0) });
+                    }, want.reject);
+                  } catch (e) { want.reject(e); }
+                });
+              }
+              return tex;
+            };
+          })();
+          
+          JS
           cd "$GITHUB_WORKSPACE/xtask/screenshot"
           cat > /tmp/matrix.cjs <<'JS'
           const {chromium}=require(process.cwd()+'/node_modules/playwright');
+          const fs=require('fs');
           const W=['--enable-unsafe-webgpu','--use-webgpu-adapter=swiftshader'];
           const V={
+           none:[...W],
            angle_vulkan:[...W,'--enable-features=Vulkan','--use-vulkan=swiftshader','--use-angle=vulkan'],
-           angle_vulkan_nosurf:[...W,'--enable-features=Vulkan','--use-vulkan=swiftshader','--use-angle=vulkan','--disable-vulkan-surface'],
+           angle_vulkan_nosurf:[...W,'--enable-features=Vulkan','--use-vulkan=swiftshader','--use-angle=vulkan','--disable-vulkan-surface','--ignore-gpu-blocklist'],
            angle_ss:[...W,'--use-angle=swiftshader'],
-           angle_ss_unsafe:[...W,'--use-angle=swiftshader','--enable-unsafe-swiftshader'],
-           gl_angle_ss:[...W,'--use-gl=angle','--use-angle=swiftshader-webgl','--enable-unsafe-swiftshader'],
-           plain:['--enable-unsafe-webgpu'],
-           vk_ignore:[...W,'--enable-features=Vulkan','--use-vulkan=swiftshader','--use-angle=vulkan','--ignore-gpu-blocklist','--enable-gpu'],
+           gl_egl:[...W,'--use-gl=egl'],
+           vk_only:[...W,'--enable-features=Vulkan','--use-vulkan=swiftshader'],
           };
-          (async()=>{for (const ch of [undefined,'chromium']) for (const [k,args] of Object.entries(V)) {
-            try { const b=await chromium.launch({channel:ch,args}); const p=await b.newPage({viewport:{width:400,height:200}});
-            await p.goto('http://127.0.0.1:8799/'); await p.waitForTimeout(2000);
-            await p.screenshot({path:`/tmp/m-${ch}-${k}.png`}); console.log('ok',ch,k,b.version()); await b.close(); } catch(e){console.log('err',ch,k,e.message.split('\n')[0]);}
+          (async()=>{for (const [k,args] of Object.entries(V)) {
+            try { const b=await chromium.launch({args}); const c=await b.newContext({viewport:{width:400,height:200}});
+            await c.addInitScript({content:fs.readFileSync('/tmp/grab.js','utf8')});
+            const p=await c.newPage(); const logs=[]; p.on('console',m=>logs.push(m.type()+':'+m.text().slice(0,120)));
+            await p.goto('http://127.0.0.1:8766/'); await p.waitForTimeout(6000);
+            let r; try { r=await Promise.race([p.evaluate(()=>window.__capture()), new Promise((_,j)=>setTimeout(()=>j(new Error('timeout')),15000))]); r=JSON.stringify({w:r.w,h:r.h,f:r.format,a:r.alphaMode,px:r.rgba.slice(0,4),sum:r.sum}); } catch(e){ r='ERR '+e.message.split('\n')[0]; }
+            await p.screenshot({path:`/tmp/m-${k}.png`});
+            console.log('RES',k,r,'|',logs.join(' ; ')); await b.close(); } catch(e){console.log('RES',k,'launch err',e.message.split('\n')[0]);}
           }})();
           JS
           node /tmp/matrix.cjs
+          pip install -q pillow
           python3 -c "
           import glob
           from PIL import Image
-          for f in sorted(glob.glob('/tmp/m-*.png')): print(f, Image.open(f).convert('RGBA').getpixel((5,5)))"
+          for f in sorted(glob.glob('/tmp/m-*.png')):
+            im=Image.open(f).convert('RGBA'); print('SHOT', f, im.getpixel((200,100)), len(set(im.getdata())))"
       - name: debug dump
         if: always()
         run: for f in target/screenshot/actual/*.png; do echo "BEGIN $f"; base64 -w 0 "$f"; echo; echo "END $f"; done
