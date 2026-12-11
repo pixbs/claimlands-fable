@@ -6,15 +6,16 @@ use std::rc::Rc;
 
 use cl_hexsphere::HexSphere;
 use cl_model::WorldSnapshot;
-use cl_session::{MAX_COMMANDS, Recording, Replay, Speed, command_line};
+use cl_session::{Recording, Replay, Speed, command_line};
 use cl_ui::{ReplayAction, ReplayInfo, ReplayPanel};
 
 /// Microseconds in a millisecond, for handing the frame clock to [`Replay::tick`].
 const MICROS_PER_MS: f64 = 1000.0;
 
-/// Largest clipboard text PASTE takes, in bytes: twice a recording of [`MAX_COMMANDS`] long
-/// moves on the largest planet, room for what a clipboard adds. Anything bigger is not a
-/// recording, and putting it in the text box would stall every frame that lays the box out.
+/// Largest clipboard text PASTE takes, in bytes: about twice a recording of
+/// [`cl_session::MAX_COMMANDS`] long moves on the largest planet, room for what a clipboard adds.
+/// Anything bigger is not a recording, and putting it in the text box would stall every frame
+/// that lays the box out.
 pub const MAX_PASTE_BYTES: usize = 1 << 20;
 
 /// Where the clipboard answers: the text a read found, or why a read or a write failed, as a
