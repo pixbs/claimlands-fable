@@ -17,6 +17,7 @@ cl-hexsphere = { workspace = true }
 cl-worldgen = { workspace = true }
 cl-pixelart = { workspace = true }
 cl-scenery = { workspace = true }
+cl-rules = { workspace = true }
 cl-render = { workspace = true }
 cl-ui = { workspace = true }
 winit = { workspace = true }
@@ -27,10 +28,15 @@ egui-wgpu = { workspace = true }
 egui-winit = { workspace = true }
 log = { workspace = true }
 
+[dev-dependencies]
+cl-level = { workspace = true }
+cl-session = { workspace = true }
+proptest = { workspace = true }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
-web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlCanvasElement", "CssStyleDeclaration", "Performance"] }
+web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlCanvasElement", "CssStyleDeclaration", "MediaQueryList", "Performance"] }
 console_error_panic_hook = { workspace = true }
 console_log = { workspace = true }
 

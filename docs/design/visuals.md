@@ -48,6 +48,16 @@ constant of the prototype) and in the crate that ports them; tests compare the t
 | Idle drift (optional) | 0.0009 rad per frame |
 | Reduced motion | drift, flicker and surf stop; see-through still follows zoom |
 
+The stepped clocks (surf, flicker) fire on the first frame *strictly more* than their period after
+the previous step, and the next period counts from that frame — the prototype's
+`now - at > PERIOD` gate, not a free-running `floor(t / period)`. At 60 Hz that is a surf step every
+ninth frame and a flicker step every seventh. The drift adds `0.0016 × min(0.1 s, dt)` turns a frame
+and shows `round(phase × 928) / 928` as the sky's texture offset (`cl_app::clocks`).
+
+Reduced motion is read once at start-up. The web reads `prefers-reduced-motion: reduce`, as the
+prototype does. Android and iOS read no system setting yet and always animate; following their
+reduce-motion switches, and pausing while backgrounded, is issue #45.
+
 ## Fidelity checks
 
 - Fixtures: every texture as PNG, every mesh as exact `f32` hashes (`docs/testing.md`).

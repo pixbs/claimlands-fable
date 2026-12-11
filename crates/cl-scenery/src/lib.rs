@@ -7,6 +7,7 @@ mod castle;
 mod fields;
 mod forest;
 mod houses;
+mod pick;
 mod poly;
 mod shells;
 mod space;
@@ -46,6 +47,7 @@ pub use houses::{
     RIDGE_CAP_PX, ROOF_LIP, ROOF_OVER, STRIPE_ODDS, STRIPE_PX, VERGE_ODDS, VERGE_PX, WALL_MAX,
     WALL_MIN, WIN_PX, build_houses,
 };
+pub use pick::{Ray, pick};
 pub use poly::{
     Poly, clip_half, clip_to_hull, dedupe, hull_at, mitre_offset, parcel_split, poly_area,
     poly_thickness, trim_convex,

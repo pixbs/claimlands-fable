@@ -47,7 +47,12 @@ case "${1:-}" in
     ;;
   commits)
     range="$2"
-    for sha in $(git rev-list "$range" 2>/dev/null); do
+    # An unlistable range must fail, not pass as "no commits".
+    if ! shas="$(git rev-list "$range")"; then
+      echo "policy: commits: cannot list the commits in '$range'"
+      exit 1
+    fi
+    for sha in $shas; do
       short="$(git rev-parse --short "$sha")"
       scan "commit $short message" "$(git log -1 --format=%B "$sha")"
       scan "commit $short author" "$(git log -1 --format='%an <%ae>' "$sha")"
