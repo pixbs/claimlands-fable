@@ -50,7 +50,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "cl-noise",
         ],
     ),
-    ("xtask", &[]),
+    ("xtask", &["cl-model", "cl-level"]),
 ];
 
 /// External crates the engine-free core must never pull in.
