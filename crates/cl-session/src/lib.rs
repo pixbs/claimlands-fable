@@ -197,7 +197,8 @@ impl Session {
 
     /// What the view reads.
     pub fn snapshot(&self) -> WorldSnapshot {
-        self.state.snapshot(self.level.frequency, self.level.seed)
+        self.state
+            .snapshot(&self.sphere, self.level.frequency, self.level.seed)
     }
 
     /// The match so far.

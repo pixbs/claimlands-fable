@@ -238,19 +238,12 @@ impl GameState {
             .collect()
     }
 
-    /// What the view needs; `frequency` and `seed` come from the level.
-    pub fn snapshot(&self, frequency: u8, seed: u32) -> WorldSnapshot {
-        let can_build: BTreeMap<TileId, bool> = self
-            .treasuries
-            .iter()
-            .map(|(&id, t)| {
-                (
-                    id,
-                    t.gold
-                        >= crate::constants::FIELD_BASE_COST.min(crate::constants::PAWN_BASE_COST),
-                )
-            })
-            .collect();
+    /// What the view needs; `frequency` and `seed` come from the level. The availability stars
+    /// are exact: `can_act` marks a unit with a legal move or upgrade (R-UI-01) and `can_build`
+    /// a capital whose territory has a legal recruit or build (R-UI-02), both from
+    /// [`crate::availability`].
+    pub fn snapshot(&self, board: &dyn Board, frequency: u8, seed: u32) -> WorldSnapshot {
+        let available = crate::availability(self, board);
         WorldSnapshot {
             frequency,
             seed,
@@ -265,11 +258,9 @@ impl GameState {
                         unit: t.unit.map(|u| UnitView {
                             kind: u.kind,
                             owner: u.owner,
-                            can_act: !u.acted && u.owner == self.current,
+                            can_act: available.units.contains(&id),
                         }),
-                        can_build: t.cover == Cover::Capital
-                            && t.owner == Some(self.current)
-                            && can_build.get(&id).copied().unwrap_or(false),
+                        can_build: available.capitals.contains(&id),
                     }
                 })
                 .collect(),

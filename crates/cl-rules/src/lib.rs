@@ -7,12 +7,14 @@ mod apply;
 mod command;
 pub mod constants;
 mod feeding;
+mod legal;
 mod movement;
 mod state;
 mod upkeep;
 
 pub use apply::apply;
 pub use command::{Command, DeathCause, Event, RuleError};
+pub use legal::{Availability, availability, legal_commands};
 pub use movement::reachable;
 pub use state::{
     GameState, Settings, Stats, Territory, Tile, Treasury, Unit, VictoryRule, territories,
@@ -272,7 +274,7 @@ mod tests {
     fn snapshot_marks_actionable_units_and_capitals() {
         let (board, mut state) = two_player_flower();
         apply(&mut state, &board, Command::RecruitPawn { at: TileId(1) }).unwrap();
-        let snap = state.snapshot(2, 0);
+        let snap = state.snapshot(&board, 2, 0);
         assert!(
             snap.tiles.iter().all(|t| t.validate().is_ok()),
             "the flower is not a sphere, so only per-tile rules apply"

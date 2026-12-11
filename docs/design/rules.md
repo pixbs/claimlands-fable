@@ -78,5 +78,5 @@ names each number after it. Status: **done** (implemented and tested), **open** 
 
 | Id | Rule | Status |
 |---|---|---|
-| R-UI-01 | A unit with a move or upgrade left shows a rotating star. | `can_act` in snapshot done; star mesh done (`cl-scenery::build_stars`); drawing in the app open |
-| R-UI-02 | A capital whose territory can afford any action shows the same star. | `can_build` done (cheapest action); star mesh done (`cl-scenery::build_stars`); drawing in the app open |
+| R-UI-01 | A unit with a move or upgrade left shows a rotating star. "Left" means legal now: the unit is the subject of at least one `MoveUnit` or `Upgrade` in `legal_commands`, so a unit that has not acted but is boxed in and cannot afford its upgrade shows none. | `can_act` in snapshot done, decided (legal, not merely unused; `cl_rules::availability`); star mesh done (`cl-scenery::build_stars`); drawing in the app open |
+| R-UI-02 | A capital whose territory can afford any action shows the same star. "Action" means a legal `RecruitPawn`, `BuildField` or `BuildTown` in the territory (cost, free tile and empty tile all count); upgrades belong to the unit's star (R-UI-01). | `can_build` done, decided (recruit or build, exact; `cl_rules::availability`); star mesh done (`cl-scenery::build_stars`); drawing in the app open |
