@@ -21,7 +21,7 @@ game must look exactly like it, and `fixtures/` pins the numbers it produces.
 | `crates/cl-render` | wgpu: pixel-scaled target, blit, materials | model, noise |
 | `crates/cl-ui` | egui HUD, menus, debug panel, theme | model |
 | `crates/cl-app` | winit shell, input, scene sync, platform entry points (web, Android, iOS) | everything |
-| `xtask` | `cargo xtask …`: checks, lints, web bundle, mobile builds, issue picking, scaffolding | — |
+| `xtask` | `cargo xtask …`: checks, lints, web bundle, mobile builds, level editor, issue picking, scaffolding | model, level |
 | `platforms/` | web page shell, Android Gradle project, iOS project spec | — |
 | `reference/` | the frozen prototype and the Node harness that extracts fixtures from it | — |
 | `fixtures/` | golden values extracted from the prototype; tests replay them | — |
@@ -39,6 +39,7 @@ Core crates never depend on wgpu, winit, egui, web-sys or `rand`.
 | `cargo xtask test` / `fmt` / `clippy` / `lint-repo` | the individual gates |
 | `cargo xtask web` then `cargo xtask serve` | build the web game into `dist/` and open http://localhost:8080 (prototype at `/reference/`) |
 | `cargo xtask fixtures` | regenerate `fixtures/` from the prototype (only after changing the harness) |
+| `cargo xtask level new\|set\|check\|show` | write, edit and inspect level strings (`docs/design/level-format.md`) |
 | `cargo xtask next` / `cargo xtask take [N]` | list or claim available issues (below) |
 | `cargo xtask new-crate cl-x` / `new-adr "title"` | scaffolding with the required sections |
 | `cargo xtask android` / `ios` | mobile builds (CI runs them on `main` and nightly) |
