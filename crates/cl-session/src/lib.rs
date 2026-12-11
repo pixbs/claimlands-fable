@@ -12,7 +12,10 @@ mod replay;
 mod text;
 
 pub use replay::{KEYFRAME_GAP, Replay, STALL_MICROS, Speed};
-pub use text::{MAX_COMMANDS, RECORDING_TAG, RecordingError, RecordingErrorKind, command_line};
+pub use text::{
+    MAX_COMMAND_LINE_BYTES, MAX_COMMANDS, RECORDING_TAG, RecordingError, RecordingErrorKind,
+    command_line,
+};
 
 /// Most commands an AI faction issues in one turn before the session ends the turn for it, so an
 /// AI turn ends whatever the policy does. Every command but `EndTurn` spends gold or a unit's
@@ -52,6 +55,13 @@ pub enum SessionError {
         expected: Faction,
         /// Faction the recording gives the command to.
         found: Faction,
+    },
+    /// The recording holds more than [`MAX_COMMANDS`] commands, the cap
+    /// [`Recording::parse`] applies to text too.
+    #[error("replay: the recording holds {len} commands, at most {MAX_COMMANDS}")]
+    TooLong {
+        /// Commands in the recording.
+        len: usize,
     },
     /// A recorded command was refused on replay.
     #[error("replay: command {index} ({command:?}) refused: {error}")]
@@ -119,7 +129,8 @@ impl Session {
         })
     }
 
-    /// Replays a recording; fails on the first refused command.
+    /// Replays a recording; fails on the first refused command, or before any when it holds more
+    /// than [`MAX_COMMANDS`].
     pub fn replay(recording: &Recording) -> Result<Session, SessionError> {
         let level = Level::parse(&recording.level)?;
         let mut session = Session::start(level)?;
@@ -128,12 +139,18 @@ impl Session {
     }
 
     /// Applies recorded commands in order, checking each is its faction's turn, and hands
-    /// `turn_started` the index of the next command and the state after every `EndTurn`.
+    /// `turn_started` the index of the next command and the state after every `EndTurn`. More
+    /// than [`MAX_COMMANDS`] are refused before the first is applied.
     fn apply_recorded(
         &mut self,
         commands: &[(Faction, Command)],
         mut turn_started: impl FnMut(usize, &GameState),
     ) -> Result<(), SessionError> {
+        if commands.len() > MAX_COMMANDS {
+            return Err(SessionError::TooLong {
+                len: commands.len(),
+            });
+        }
         for (index, &(faction, command)) in commands.iter().enumerate() {
             if self.state.current != faction {
                 return Err(SessionError::OutOfTurn {
@@ -334,6 +351,8 @@ mod tests {
         let mut s = tiny();
         s.apply(Command::BuildField { at: TileId(1) }).unwrap();
         s.apply(Command::EndTurn).unwrap();
+        // The turn is over: its commands can no longer be taken back.
+        assert!(!s.can_undo());
         assert_eq!(
             s.current_player(),
             PlayerKind::Ai(Profile {

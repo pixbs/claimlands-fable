@@ -1,7 +1,7 @@
 //! The winit application: window, asynchronous GPU start-up, resize, redraw and the egui layer.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -13,19 +13,19 @@ use cl_render::{Gpu, Renderer, SceneUniform};
 use cl_rules::Event;
 use cl_session::{Recording, Session};
 use cl_ui::{
-    Hud, HudAction, HudInfo, LevelChoice, MatchInfo, Menu, MenuAction, Screen, Settings,
-    VictoryAction, VictoryInfo,
+    GameAction, Hud, HudAction, HudInfo, LevelChoice, MatchInfo, Menu, MenuAction, Screen,
+    Settings, VictoryAction, VictoryInfo,
 };
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::ModifiersState;
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-use crate::camera::{Camera, TAP_SLOP, Trackball, ndc, spread};
+use crate::camera::{Camera, TAP_SLOP, Trackball, planet_ray, spread};
 use crate::dirty::Dirty;
 use crate::follow::Follow;
-use crate::game::Game;
+use crate::game::{Game, Played};
 use crate::lifecycle::{Pacer, Transition};
 use crate::planet::{Layers, Planet, Shared, StarPose};
 use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
@@ -79,6 +79,38 @@ fn startup_size(at_creation: (u32, u32), now: (u32, u32)) -> (u32, u32) {
         now
     } else {
         at_creation
+    }
+}
+
+/// The match's keys: `Enter` ends the turn; `Backspace` or `Ctrl`/`Cmd`+`Z` undoes; `R`, `F`, `T`,
+/// `U` recruit, build a field, build a town and upgrade on the selected tile. Each is a game
+/// button's [`GameAction`], so it goes through [`Game::act`] and is off exactly when that button
+/// is. `Escape` is the menu's (it opens the main menu over the match), and any other combination
+/// with `Ctrl`, `Cmd` or `Alt` is not the match's. A key egui takes, for a focused field or button,
+/// never gets here.
+fn key_action(key: &Key, modifiers: ModifiersState) -> Option<GameAction> {
+    let chord = modifiers.control_key() || modifiers.super_key();
+    if modifiers.alt_key() {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::Enter) if !chord => Some(GameAction::EndTurn),
+        Key::Named(NamedKey::Backspace) if !chord => Some(GameAction::Undo),
+        Key::Character(c) => {
+            let c = c.to_lowercase();
+            if chord {
+                return (c == "z").then_some(GameAction::Undo);
+            }
+            let action = match c.as_str() {
+                "r" => GameAction::Recruit,
+                "f" => GameAction::BuildField,
+                "t" => GameAction::BuildTown,
+                "u" => GameAction::Upgrade,
+                _ => return None,
+            };
+            Some(action)
+        }
+        _ => None,
     }
 }
 
@@ -143,6 +175,9 @@ pub struct App {
     /// The tile under the mouse, and the last tile tapped.
     hovered: Option<TileId>,
     picked: Option<TileId>,
+    /// What the keys pressed since the last frame ask of the match, applied in the frame that
+    /// follows, where the GPU is at hand.
+    keys: Vec<GameAction>,
     modifiers: ModifiersState,
     /// Where a read for the menu's PASTE lands.
     menu_paste: ClipboardSlot,
@@ -296,6 +331,7 @@ impl App {
             cursor_in: false,
             hovered: None,
             picked: None,
+            keys: Vec::new(),
             modifiers: ModifiersState::empty(),
             menu_paste: ClipboardSlot::default(),
             shortcut_paste: ClipboardSlot::default(),
@@ -379,12 +415,16 @@ impl App {
     }
 
     fn hud_info(&self, gpu: &Gpu) -> HudInfo {
-        let planet = self.planets.get(&self.active);
-        let world = planet.map(Planet::world);
+        let world = self.planets.get(&self.active).map(Planet::world);
+        // In a match the readout's tile is the selection, which a tap can also clear.
+        let picked = match &self.game {
+            Some(game) => game.selected(),
+            None => self.picked,
+        };
         HudInfo {
             readout: world.map(World::readout).unwrap_or_default(),
             tile: world
-                .zip(self.hovered.or(self.picked))
+                .zip(self.hovered.or(picked))
                 .and_then(|(w, t)| w.tile_line(t)),
             frequency: self.active,
             seed: world.map_or(0, |w| w.snapshot.seed),
@@ -516,10 +556,13 @@ impl App {
         self.active = n;
         self.hovered = None;
         self.picked = None;
-        let Some(planet) = self.planets.get(&n) else {
-            return;
-        };
-        let air = planet.air_radius;
+        if let Some(air) = self.planets.get(&n).map(|p| p.air_radius) {
+            self.fit_halo(gpu, air);
+        }
+    }
+
+    /// Sizes the halo to an atmosphere of radius `air`, building it the first time.
+    fn fit_halo(&mut self, gpu: &Gpu, air: f64) {
         let renderer = self
             .renderer
             .as_mut()
@@ -550,6 +593,10 @@ impl App {
         }
         self.show(gpu, n);
         self.game = Some(Game::new(session));
+        // Keys and moves queued for the match left behind mean nothing in this one, and a follow
+        // still turning would hold this match's first orders.
+        self.keys.clear();
+        self.follow.interrupt();
     }
 
     /// Does what the menu asked once the frame is out.
@@ -624,38 +671,40 @@ impl App {
         self.show(gpu, self.active);
     }
 
-    /// The ray under a logical-pixel position, in the planet's own frame.
-    fn planet_ray(&self, gpu: &Gpu, at: (f32, f32)) -> (glam::Vec3, glam::Vec3) {
+    /// The tile under a logical-pixel position, if any.
+    fn pick(&self, gpu: &Gpu, at: (f32, f32)) -> Option<TileId> {
+        let planet = self.planets.get(&self.active)?;
         let (tw, th) = gpu.target_extent();
         let size = self.window.as_ref().map_or((1.0, 1.0), |w| {
             let s = w.inner_size().to_logical::<f32>(w.scale_factor());
             (s.width, s.height)
         });
-        let ray = self.camera.ray(tw as f32 / th as f32, ndc(at, size));
-        self.trackball.to_planet(ray)
-    }
-
-    /// The tile under a logical-pixel position, if any.
-    fn pick(&self, gpu: &Gpu, at: (f32, f32)) -> Option<TileId> {
-        let planet = self.planets.get(&self.active)?;
-        let (origin, dir) = self.planet_ray(gpu, at);
+        let (origin, dir) = planet_ray(
+            &self.camera,
+            &self.trackball,
+            tw as f32 / th as f32,
+            size,
+            at,
+        );
         planet.world().pick(origin, dir)
     }
 
     /// The prototype's `endPointer` for a tap: the click mode's edit on the tile under it, which
-    /// then becomes the picked tile. A tap on space clears the pick. Applies the taps that came
-    /// before any HUD input (`after_hud` false), or those that came after it, before and after the
-    /// egui pass respectively.
+    /// then becomes the picked tile. A tap on space clears the pick. In a match the tap goes to
+    /// [`Game::tap`] instead: it selects, moves or deselects. Applies the taps that came before
+    /// any HUD input (`after_hud` false), or those that came after it, before and after the egui
+    /// pass respectively.
     fn apply_taps(&mut self, gpu: &Gpu, after_hud: bool) {
         let mode = self.settings.mode;
         for Tap { at, .. } in self.take_taps(after_hud) {
             let tile = self.pick(gpu, at);
             let paused = self.paused();
-            if let Some(game) = &mut self.game {
-                // In a match a tap selects: the HUD's buttons act on the selected tile. Over a
-                // replay the tile is the replay's, not the match's, so nothing is selected.
-                if !paused {
-                    game.select(tile);
+            if let Some(game) = self.game.as_mut() {
+                // Inert while the match is paused: under a menu or a replay the tile is not the match's.
+                // The press that began this tap already stopped the follow, so it never waits on
+                // that.
+                if !paused && let Some(Played::Command(_, events)) = game.tap(tile) {
+                    self.played(gpu, &events);
                 }
             } else if let Some(t) = tile {
                 self.edit(gpu, |s| crate::edits::tap(s, t, mode));
@@ -732,8 +781,51 @@ impl App {
         self.victory = self.game.as_ref().and_then(|g| Finished::of(g.session()));
     }
 
+    /// A game button or key: [`Game::act`], then the planet and the camera brought up to date.
+    /// Held while the camera still follows an opponent's moves, so the human's turn never starts
+    /// mid-glide (R-TURN-04), and inert while the match is paused (a menu or a replay on screen).
+    fn act(&mut self, gpu: &Gpu, action: GameAction) {
+        if self.follow.busy() || self.paused() {
+            return;
+        }
+        match self.game.as_mut().and_then(|g| g.act(action)) {
+            Some(Played::Command(_, events)) => self.played(gpu, &events),
+            // An undo has no events; the snapshots' difference is what it changed.
+            Some(Played::Undo(_)) => self.played(gpu, &[]),
+            None => {}
+        }
+    }
+
+    /// Lets the next computer opponent take its turn once the camera has followed the last one
+    /// (R-TURN-04), so each turn is watched on its own and the human's turn comes back only when
+    /// the planet is still. Held while the match is paused.
+    fn step_opponents(&mut self, gpu: &Gpu) {
+        if self.follow.busy() || self.paused() {
+            return;
+        }
+        if let Some(events) = self.game.as_mut().and_then(Game::advance) {
+            self.sync_game(gpu);
+            self.watch(&events, false);
+        }
+    }
+
+    /// Applies the keys pressed since the last frame.
+    fn apply_keys(&mut self, gpu: &Gpu) {
+        for action in std::mem::take(&mut self.keys) {
+            self.act(gpu, action);
+        }
+    }
+
+    /// After the human played: the planet brought up to the session, and the camera told, which
+    /// for the human's own commands only stops whatever it was following.
+    fn played(&mut self, gpu: &Gpu, events: &[Event]) {
+        self.sync_game(gpu);
+        self.watch(events, true);
+    }
+
     /// Brings the match's planet up to the session after a command, an undo or a computer turn,
-    /// rebuilding only the tiles [`Dirty::between`] finds changed.
+    /// rebuilding only the tiles [`Dirty::between`] finds changed. An undo has no events, so the
+    /// snapshots' difference is what every change goes by.
     fn sync_game(&mut self, gpu: &Gpu) {
         let Some(game) = &self.game else { return };
         let snapshot = game.session().snapshot();
@@ -896,14 +988,7 @@ impl App {
                 // The HUD hides the game panels over a replay; a press that raced the window
                 // opening must not act on a match the screen does not show.
                 HudAction::Game(_) if self.paused() => {}
-                HudAction::Game(a) => match self.game.as_mut().and_then(|g| g.act(a)) {
-                    Some(crate::game::Played::Command(_, events)) => {
-                        self.sync_game(gpu);
-                        self.watch(&events, true);
-                    }
-                    Some(crate::game::Played::Undo(_)) => self.sync_game(gpu),
-                    None => {}
-                },
+                HudAction::Game(a) => self.act(gpu, a),
                 // The world tools are the sandbox's; the HUD turns them off during a match, and a
                 // stray one must not swap the match's world for another.
                 HudAction::SetFrequency(_)
@@ -966,16 +1051,8 @@ impl App {
         let replay_info = self.viewer.info();
         self.show_match_victory();
         self.apply_taps(gpu, false);
-        // The computer plays one whole turn a frame, so a round of opponents never holds a frame,
-        // and only once the camera has finished following the turn before (R-TURN-04). The match
-        // stands still while a replay is on screen.
-        if !self.following()
-            && !self.paused()
-            && let Some(events) = self.game.as_mut().and_then(Game::advance)
-        {
-            self.sync_game(gpu);
-            self.watch(&events, false);
-        }
+        self.apply_keys(gpu);
+        self.step_opponents(gpu);
         let over_ui = self.over_hud(self.cursor);
         self.update_hover(gpu, over_ui);
         let info = self.hud_info(gpu);
@@ -1008,17 +1085,20 @@ impl App {
                 },
             );
         }
-        // The ring follows the mouse only, never the picked tile, as the prototype's does. In a
-        // match it rests on the selected tile, which the HUD's buttons act on.
-        let selected = self
-            .game
-            .as_ref()
-            .filter(|_| !self.paused())
-            .and_then(Game::selected);
+        let paused = self.paused();
         if let (Some(planet), Some(renderer)) =
             (self.planets.get_mut(&self.active), self.renderer.as_mut())
         {
-            planet.set_hover(renderer, &gpu.device, self.hovered.or(selected));
+            // The ring follows the mouse only, never the picked tile, as the prototype's does.
+            planet.set_hover(renderer, &gpu.device, self.hovered);
+            // In a match the selected tile and its unit's range are ringed; nothing is while a
+            // replay holds the scene.
+            let empty = BTreeSet::new();
+            let (selected, reach) = match &self.game {
+                Some(game) if !paused => (game.selected(), game.reach()),
+                _ => (None, &empty),
+            };
+            planet.set_marks(renderer, &gpu.device, selected, reach);
             planet.set_surf_frame(&gpu.queue, self.surf_frame);
             planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());
@@ -1469,6 +1549,16 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                if self.game.is_some()
+                    && event.state == ElementState::Pressed
+                    && !event.repeat
+                    && let Some(action) = key_action(&event.logical_key, self.modifiers)
+                {
+                    self.keys.push(action);
+                }
+            }
             WindowEvent::Occluded(occluded) => {
                 let change = self.pacer.occlude(occluded);
                 self.transition(change, event_loop);
@@ -1731,7 +1821,7 @@ mod tests {
         app.show_match_victory();
         assert!(app.victory.is_none(), "the match runs");
         let game = app.game.as_mut().unwrap();
-        game.act(cl_ui::GameAction::EndTurn).unwrap();
+        game.act(GameAction::EndTurn).unwrap();
         let (info, recording) = (
             crate::victory::victory_info(game.session().state()),
             game.session().recording(),
@@ -1824,6 +1914,52 @@ mod tests {
             }]
         );
         assert!(app.taps.is_empty());
+    }
+
+    #[test]
+    fn the_match_keys_map_to_the_game_buttons() {
+        let none = ModifiersState::empty();
+        let ch = |c: &str| Key::Character(c.into());
+        let act = Some;
+        // Escape opens the menu; it is not the match's.
+        assert_eq!(key_action(&Key::Named(NamedKey::Escape), none), None);
+        assert_eq!(
+            key_action(&Key::Named(NamedKey::Enter), none),
+            act(GameAction::EndTurn)
+        );
+        assert_eq!(
+            key_action(&Key::Named(NamedKey::Backspace), none),
+            act(GameAction::Undo)
+        );
+        assert_eq!(
+            key_action(&ch("z"), ModifiersState::CONTROL),
+            act(GameAction::Undo)
+        );
+        assert_eq!(
+            key_action(&ch("Z"), ModifiersState::SUPER),
+            act(GameAction::Undo)
+        );
+        for (c, action) in [
+            ("r", GameAction::Recruit),
+            ("F", GameAction::BuildField),
+            ("t", GameAction::BuildTown),
+            ("u", GameAction::Upgrade),
+        ] {
+            assert_eq!(key_action(&ch(c), none), act(action), "{c}");
+            // A browser or system shortcut is not the match's.
+            assert_eq!(
+                key_action(&ch(c), ModifiersState::CONTROL),
+                None,
+                "ctrl {c}"
+            );
+        }
+        assert_eq!(key_action(&ch("z"), none), None);
+        assert_eq!(key_action(&ch("z"), ModifiersState::ALT), None);
+        assert_eq!(
+            key_action(&Key::Named(NamedKey::Enter), ModifiersState::CONTROL),
+            None
+        );
+        assert_eq!(key_action(&Key::Named(NamedKey::Tab), none), None);
     }
 
     #[test]

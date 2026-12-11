@@ -15,6 +15,7 @@ no desktop binary. Local runs use the web build.
 | `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover, the capital castles, the territory outline, the units and the star placement. `World::update` runs only the planned builders and reports which parts it replaced | ported |
 | `Dirty`, `Build` | Tiles whose level, cover or owner changed, and whether the units or the availability flags did, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
 | `game::Game`, `game::command`, `game::derive` | One match: the `cl_session::Session`, the selected tile and the game HUD's `GameView`, whose buttons are on exactly when their command is in `cl_rules::legal_commands` (undo: `Session::can_undo`) and whose prices are `cl_rules::price`. `command` maps a `GameAction` to that same command; `Game::act` refuses a button that is off; `Game::advance` lets the computer play one turn. `App::start_level` hands each started session to `Game::new` | new |
+| `Game::tap`, `Game::reach`, `game::Played` | The planet's half of the input: a tap selects a tile, and with it the range of the human's unit standing there (the destinations of its legal `MoveUnit`s); a tap on the range moves the unit and the selection follows it; a tap on the selected tile or on space deselects. Undoing a move puts the selection back on the unit | new |
 | `edits` | The debug panel's edits as snapshot changes (`tap` per `ClickMode`, `clear_territory`, `clear_cover`); the app applies them through `Dirty::between` and `Planet::update` | ported |
 | `Shared`, `Layers` | The strips and the sky every world shares, built once; the `Air` / `Clouds` / `Edges` switches | ported |
 | World cache and prewarm | `rebuild(n)`, `warmWorlds`, `regenTerrain`: every size kept once built, the rest built one a frame in the background | ported |
@@ -41,8 +42,28 @@ no desktop binary. Local runs use the web build.
 | `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
 | Replay clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
 | `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
+| `World::rings`, `Planet::set_marks` | The selection ring and the range preview, one line list each | game |
+| `camera::planet_ray` | The tap's ray: from the camera's eye through the tapped point, carried into the planet's frame by the inverse of its orientation | ported |
 | Menu wiring | `cl_ui::Menu` drawn every frame, the HUD and the replay window only on `Screen::Game`; `App::start_level`, the one way a match starts, parses and starts a `LevelChoice` through `cl-level`/`cl-session` (`start.rs`), and the session's world replaces the cached world of its size; a replay on screen is closed first. While a menu is open the replay viewer counts as closed | done |
 | Paste shortcut | On the web Ctrl/Cmd+V reads the system clipboard through `platform::read_clipboard` and reaches egui as a paste (`clipboard.rs`); the menu's PASTE uses the same read | done |
+
+## Playing a match
+A match starts from the menu (`App::start_level`).
+Every human input goes through `Game`, and only two methods of it change the match: `Game::tap`
+for the planet and `Game::act(GameAction)` for the game buttons and the keys. Both apply a command
+only when it is in `cl_rules::legal_commands`. In the app, `App::act` holds button and key presses
+while the camera follows an opponent (`App::following`) and while the match is paused (a menu,
+the replay viewer or its world on screen), then brings the planet up to date and tells the camera.
+
+| Input | Effect |
+|---|---|
+| tap a tile | select it; on a unit of the human's with a move left, select the unit and ring its range |
+| tap a ringed tile | `MoveUnit` there; the selection follows the unit |
+| tap the selected tile, tap space | deselect |
+| `Escape` | the main menu, which pauses the match (#134) |
+| `R`, `F`, `T`, `U`, or the game buttons | `RecruitPawn`, `BuildField`, `BuildTown`, `Upgrade` on the selected tile |
+| `Backspace`, `Ctrl`/`Cmd`+`Z` | undo the last command of the turn (R-TURN-03) |
+| `Enter` | end the turn; the opponents then play one turn a frame, each once the camera has followed the one before, and the human is up again |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -70,13 +91,13 @@ no desktop binary. Local runs use the web build.
   position against the HUD's last layout (`cl_ui::covers`), not taken from egui-winit, whose answer
   uses egui's pointer from the last pass: a touch on a button has no hover before it and would
   otherwise also tap the tile under the button.
-- In a match a tap selects a tile and never paints it, the hover ring rests on the selected tile
-  when the pointer is elsewhere, and the debug panel's world tools are off (and ignored if they
-  arrive): the planet of the match's size is the match's world, brought up to date after every
+- In a match a tap selects a tile (or moves the selected unit) and never paints it, the selected
+  tile and its unit's range are ringed, and the debug panel's world tools are off (and ignored if
+  they arrive): the planet of the match's size is the match's world, brought up to date after every
   command, undo and computer turn through `Dirty::between`. The computer plays one whole turn a
-  frame. While a menu is open, or the replay viewer (or its world still on screen), the match
-  stands still: the computer does not play, a tap selects nothing, the ring leaves the selected
-  tile and the game HUD is hidden; CONTINUE, or closing the viewer, puts the match back.
+  frame. While a menu is open, or the replay viewer (or its world still on screen), the match is
+  inert: no tap, key or button reaches it, the computer does not play, no ring is drawn and the
+  game HUD is hidden; CONTINUE, or closing the viewer, puts the match back.
 - A finished match keeps its victory screen up whenever it is on screen: the screen opens on the
   frame after the deciding command, the human's or the computer's, and comes back when the replay
   its `REPLAY` opened is closed or the match is continued from the menu. `NEW MATCH` leaves the
@@ -95,7 +116,9 @@ no desktop binary. Local runs use the web build.
   live world is not touched. Closing the viewer (or the debug panels it rides with) pauses autoplay
   and puts back every world the replay drew on and the size that was on show; opening it again
   shows the replay where it was left.
-- PASTE refuses a clipboard over `MAX_PASTE_BYTES` before it reaches the text box.
+- PASTE refuses a clipboard over `MAX_PASTE_BYTES` before it reaches the text box. The limit is
+  derived from `cl_session::MAX_COMMANDS` (#140): every recording the game writes fits, even with
+  `\r\n` line ends (tested at exactly the cap with the longest command lines).
 - The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the clocks step and
   a flick decays with time.
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
@@ -168,9 +191,15 @@ no desktop binary. Local runs use the web build.
   does and owns the orientation only while it plays: the human's own moves never feed it, a press
   on the planet interrupts it, and its last frame lands exactly on the last stop. Its total time
   per faction's turn is bounded by `TURN_BUDGET_MS`. It plans on the board of the planet on screen.
-  Who drives `App::watch` is the session loop (#33, #35); until then nothing calls it and the
-  planet behaves as before. That loop can hold the human's next turn while `App::following` is
-  true, so a turn that ends mid-glide does not hand the planet over mid-glide.
+  The match drives `App::watch`: every order and every opponent turn hands it their events, and the
+  human's next turn is held while `App::following` is true, so a turn that ends mid-glide does not
+  hand the planet over mid-glide.
+- Every human command goes through `Game::tap` or `Game::act`, which apply a command only when it
+  is in `cl_rules::legal_commands` for the state at hand; the range preview is exactly the selected
+  unit's legal `MoveUnit` destinations. An input that plays nothing changes nothing.
+- An opponent's turn is played only while the camera is not following, and the human's orders are
+  held while it is, so a turn never starts mid-glide. A press on the planet still stops the follow
+  at once (R-TURN-04), so a tap is never held.
 - A frame is two passes into one target: the backdrop clears the colour and writes no depth, then
   the depth clear starts the planet, so nothing behind the planet can ever occlude it.
 - The halo belongs to the planet's pass rather than to the backdrop's: the trackball never reaches
@@ -225,8 +254,15 @@ raised around it, and a property test over random batches of level, cover and ow
 them near one coast so that a village's bare earth, a moved coastline and a re-cut zone overlap. The debug edits are
 tested through `Dirty::between` and `World::update` against `World::build` (claim, cover, sinking
 and raising, the clears, capitals left alone, sea refused), and picking by a ray onto every tile.
-Tap detection, the order of taps against HUD input, the prewarm order and the reroll seeds are unit
-tested in the app. The victory view model is tested with a distinct value per `Stats` field and
+Tap detection, the order of taps against HUD input, the match's keys, the prewarm order and the
+reroll seeds are unit tested in the app. Picking is tested by turning a tile under the screen's
+centre and off to one side and tapping where it lands. `tests/human_turn.rs` drives `Game` on real
+sessions: selection and its territory, recruit, move by tap, fields and towns, upgrade, undo of each
+step (R-TURN-03), end turn through the opponent and back (R-TURN-02), nothing outside the legal list
+applied, a property test over random taps, buttons and opponent turns (only legal commands applied,
+an input that plays nothing changes nothing, the range equals the legal moves, the recording
+replays), and a whole campaign match won against the tier-0 opponent through the same entry
+points. The rings are tested against the hover ring. The victory view model is tested with a distinct value per `Stats` field and
 faction, with factions missing from or added by the statistics, on a scripted R-VIC-01 win through
 `cl-session` and an R-VIC-02 win through `cl-rules`; the app opens the screen on the deciding
 events only, `NEW MATCH` closes it, and `REPLAY` opens the viewer on the match's recording at its

@@ -33,6 +33,8 @@ constant of the prototype) and in the crate that ports them; tests compare the t
 | halo | unlit radial gradient, transparent, no depth write, render order −1, linear filter | quad behind the planet scaled to the atmosphere |
 | territory border | unlit `#f2b45c`, double-sided, polygon offset −2/−2, render order 1 | ribbons inset one texel, lifted per cover |
 | hover ring | line loop `#58c2b0` | above the tile's cover |
+| selection ring (game) | line list `#58c2b0` | the hover ring's corners around the selected tile, so it stays ringed when the pointer leaves it; not in the prototype |
+| range rings (game) | line list `#ece4d4` | the hover ring's corners around every tile the selected unit can move to; not in the prototype |
 
 ## Clocks and interaction
 
@@ -45,6 +47,8 @@ constant of the prototype) and in the crate that ports them; tests compare the t
 | Drag | trackball in camera space, `0.0055` rad per pixel, inertia ×0.94 per frame |
 | Zoom | wheel ×1.09 per notch, pinch ratio, clamped to 1.35–6 |
 | Tap | under 6 px of movement picks the tile under the pointer (cliffs resolve to the tile above) |
+| Tap in a match | selects the tile (its territory in the readout) and, on a unit of the faction a human moves, the unit and its range; a tap on a ranged tile moves the unit there; a tap on the selected tile or on space deselects |
+| Keys in a match | `Enter` ends the turn, `Backspace` or `Ctrl`/`Cmd`+`Z` undoes, `R` `F` `T` `U` recruit, field, town and upgrade on the selection |
 | Idle drift (optional) | 0.0009 rad per frame |
 | Reduced motion | drift, flicker and surf stop; see-through still follows zoom; the camera follow jumps instead of gliding |
 | Camera follow (R-TURN-04) | the planet turns along the shortest arc that brings the acted tile to the sub-camera point; glide 250 ms + 650 ms × angle / π, smoothstep; 450 ms rest per stop; at most 8 s per turn, every glide and rest scaled by one factor when more is queued |
@@ -62,6 +66,13 @@ lights stay fixed and the HUD needs no new projection. A tile straight behind th
 shortest arc and comes round about the camera's up. A stop on the tile already under the camera
 only rests. Moves reported while a follow plays queue behind it; the turn's budget is shared by
 every command of that turn and reset by `TurnStarted`.
+
+The prototype has no units and no turns, so the selection and the range preview are decided here
+and kept minimal: rings like the hover ring, teal for the selected tile (the territory outline
+under it is already gold) and the HUD's text colour for the range, drawn as one line list each.
+The range is exactly the destinations of the unit's legal `MoveUnit` commands, so every
+ringed tile is a move the rules accept. While the camera follows an opponent the human's orders are
+held; the next opponent plays only once the follow of the one before has stopped.
 
 Reduced motion follows the system's switch. The web reads `prefers-reduced-motion: reduce`, as the
 prototype does, but every frame rather than once, so a change applies at once. Android reads

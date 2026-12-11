@@ -29,7 +29,9 @@ swapchain is sRGB the blit converts once so the hardware encode cancels it.
 ## Pipelines
 One shader, `src/scene.wgsl`, with two fragment entry points. Everything that varies per mesh is a
 uniform, so the pipeline set is one per distinct combination of cull, blend, depth, bias and
-topology — six for the whole prototype.
+topology — six for the whole prototype, and a seventh for the selection and range rings the game
+adds (`Topology::LineList`: many closed rings in one draw, where the hover ring's `LineStrip` holds
+one).
 
 | Stage | Formula |
 |---|---|

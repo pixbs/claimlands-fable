@@ -45,7 +45,9 @@ checks the allow-list in `xtask/src/lint.rs` on every PR.
 
 1. `cl-level` turns a level string into a `WorldSnapshot`; `cl-session` builds the `GameState`.
 2. A command (human input or `cl-ai`) goes through `cl-session::apply` → `cl-rules::apply`, which
-   validates, mutates and returns `Event`s.
+   validates, mutates and returns `Event`s. Human input reaches the session only through
+   `cl_app::game::Game` — `Game::tap` for the planet, `Game::act` for the game buttons and keys —
+   which applies nothing outside `cl_rules::legal_commands`.
 3. `cl-app` maps events to dirty regions: tile repaint (ground atlas), cover zone rebuild, border
    rebuild, camera focus. It asks `cl-scenery` for new `MeshData` and `cl-pixelart` for new texels
    only for what changed, mirroring the prototype's `refresh`, `repaint`, `refreshCover`,
