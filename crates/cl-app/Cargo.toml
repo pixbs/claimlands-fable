@@ -30,6 +30,7 @@ egui = { workspace = true }
 egui-wgpu = { workspace = true }
 egui-winit = { workspace = true }
 log = { workspace = true }
+libm = { workspace = true }
 
 [dev-dependencies]
 cl-level = { workspace = true }
