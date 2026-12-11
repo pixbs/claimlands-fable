@@ -159,7 +159,7 @@ async function playsWithoutStorage(browser, url, how, script) {
   const game = await open(context, url);
   await game.load();
   await game.keys(...START_FIRST_LEVEL);
-  await game.waitForLog(new RegExp(`^autosave: the match is not saved: .*${how}`));
+  await game.waitForLog(new RegExp(`^autosave: the match is not saved and will not resume after a restart: .*${how}`));
   // Still running: frames keep coming and nothing was thrown.
   await frames(game.page, 10);
   game.check();

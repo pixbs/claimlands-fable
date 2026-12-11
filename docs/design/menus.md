@@ -83,7 +83,7 @@ match first drops it.
 
 | Platform | Storage (`cl-app` `save`) |
 |---|---|
-| web | `localStorage`, key `claimlands.match`. A disabled or full storage (private modes, blocked site data, the 5 MB quota) is logged and the game plays on unsaved |
+| web | `localStorage`, key `claimlands.match`. A disabled or full storage (private modes, blocked site data, the 5 MB quota, which WebKit counts in UTF-16, about 2.5 M characters) is logged once and the game plays on unsaved; an older save is removed rather than offered as the match |
 | Android | `match.clr` in the app's internal data path |
 | iOS | `match.clr` in `Library/Application Support` of the app's sandbox |
 

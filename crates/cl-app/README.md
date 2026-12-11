@@ -26,7 +26,7 @@ no desktop binary. Local runs use the web build.
 | `App::new(attributes, storage)` | The app on a platform's `save::Storage`: a saved match found there is offered as CONTINUE | done |
 | `save::Storage`, `StorageError`, `MATCH_SLOT` | The storage seam: `load`, `store` and `clear` of one named text slot | done |
 | `save::{WebStorage, FileStorage, MemoryStorage}` | `localStorage` with its errors returned, never thrown (wasm); one file per slot with atomic writes (native); slots in memory shared between clones (tests, and a platform with no data directory) | done |
-| `save::Autosave`, `save::resume` | The match in play kept in `MATCH_SLOT` as its `CLR1` recording: `restore` at start-up (discarding with a logged reason a save that does not parse, replay, or is decided), `begin` for a new or resumed match, `track` whenever the session may have changed, which writes only when `Session::revision` moved and clears the slot on victory | done |
+| `save::Autosave`, `save::resume` | The match in play kept in `MATCH_SLOT` as its `CLR1` recording: `restore` at start-up (discarding with a logged reason a save that does not parse, replay, or is decided), `begin` for a new or resumed match, `track` whenever the session may have changed, which writes only when `Session::revision` moved and clears the slot on victory; a refused write empties the slot (no older save comes back as the match) and is logged once until a write succeeds | done |
 | Tap picking and the hover ring | prototype section 6 through `cl_scenery::pick`; `setRing` as `Planet::set_hover`, a teal line strip around the hovered tile | ported |
 | `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion; and the availability stars' `StarClock` (`Tick::spin`) | ported |
 | `Pacer`, `Transition`, `Frame` | the pause while backgrounded or hidden: suspend, resume and occlusion; the clocks advance only on drawn frames, and `Frame::shown_ms` is the frame time with the pauses taken out, for the camera follow | done |
@@ -191,9 +191,10 @@ The autosave is unit tested in `save.rs`: the storage contract on `MemoryStorage
 `FileStorage` in a temporary directory (empty slots, overwrites, clears, refused slot names), a
 write interrupted before its rename and one that cannot create its temporary file (both keep the
 previous save), a file that is not UTF-8, a write after each change and only then, a decided match
-clearing the slot, corrupt and truncated saves discarded, and a storage that refuses everything.
-`app.rs` tests that a save is offered as CONTINUE without being put on screen, that a corrupt one is
-discarded, and that a replay on screen holds the writes back. `tests/autosave.rs` is the property
+clearing the slot, a refused write (a full storage) dropping the older save while the match plays
+on, corrupt and truncated saves discarded, and a storage that refuses everything. `app.rs` tests
+that a save is offered as CONTINUE without being put on screen, that a corrupt one is discarded,
+that the scripted victory panel does not resume one, and that a replay on screen holds the writes back. `tests/autosave.rs` is the property
 test: random matches on every campaign level, saved and restored after every command, undo and end
 of turn, give the same state, recording, players, turn and snapshot, and keep playing the same.
 The web storage runs in headless Chromium (`docs/testing.md`, "Browser checks").

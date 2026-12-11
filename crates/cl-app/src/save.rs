@@ -253,13 +253,19 @@ pub fn resume(text: &str) -> Result<Session, String> {
 /// app is backgrounded or suspended — and it writes only when [`Session::revision`] moved since
 /// its last write: after an accepted command, an undo or an end of turn, the computer opponents'
 /// included. A decided match clears the slot instead, since there is nothing left to continue.
-/// Failures are logged and never stop the game; a failed write is tried again on the next change.
+/// Failures never stop the game or touch the match in memory. A refused write (a full
+/// `localStorage`, storage disabled, a disk error) removes the older save, which would otherwise
+/// be offered after a restart as if it were the match, logs one warning that the match will not
+/// resume, and is tried again on the next change; the first write that succeeds after it is logged
+/// too.
 pub struct Autosave {
     storage: Box<dyn Storage>,
     /// The revision of the session last written, `None` before the first write of a session.
     written: Option<u64>,
     /// The session outgrew what a save can hold, and the log said so.
     too_long: bool,
+    /// The last write was refused, and the log said so.
+    refused: bool,
 }
 
 impl Autosave {
@@ -269,6 +275,7 @@ impl Autosave {
             storage,
             written: None,
             too_long: false,
+            refused: false,
         }
     }
 
@@ -320,9 +327,13 @@ impl Autosave {
         }
         // Set before writing, so a failing storage is tried once per change, not once per frame.
         self.written = Some(revision);
-        let result = if session.state().winner.is_some() {
-            self.storage.clear(MATCH_SLOT)
-        } else {
+        if session.state().winner.is_some() {
+            if let Err(e) = self.storage.clear(MATCH_SLOT) {
+                log::warn!("autosave: the finished match is not cleared: {e}");
+            }
+            return;
+        }
+        let result = {
             let recording = session.recording();
             // TODO(#140): a match this long is written but cannot be parsed back, so it will not
             // resume until the cap is decided.
@@ -334,8 +345,23 @@ impl Autosave {
             }
             self.storage.store(MATCH_SLOT, &recording.to_string())
         };
-        if let Err(e) = result {
-            log::warn!("autosave: the match is not saved: {e}");
+        match result {
+            Ok(()) if self.refused => {
+                self.refused = false;
+                log::info!("autosave: the match is saved again");
+            }
+            Ok(()) => {}
+            Err(e) => {
+                // A save left from before the refusal holds an older point of this match: it must
+                // not come back as if it were the match.
+                let _ = self.storage.clear(MATCH_SLOT);
+                if !self.refused {
+                    self.refused = true;
+                    log::warn!(
+                        "autosave: the match is not saved and will not resume after a restart: {e}"
+                    );
+                }
+            }
         }
     }
 
@@ -648,6 +674,59 @@ mod tests {
         );
         assert!(!dir.join("match.clr").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A storage whose writes fail while `full` is set, as a `localStorage` over its quota does;
+    /// reads and clears work.
+    #[derive(Clone, Default)]
+    struct Full {
+        inner: MemoryStorage,
+        full: Rc<RefCell<bool>>,
+    }
+
+    impl Storage for Full {
+        fn load(&self, slot: &str) -> Result<Option<String>, StorageError> {
+            self.inner.load(slot)
+        }
+        fn store(&mut self, slot: &str, text: &str) -> Result<(), StorageError> {
+            if *self.full.borrow() {
+                return Err(StorageError("QuotaExceededError: full".into()));
+            }
+            self.inner.store(slot, text)
+        }
+        fn clear(&mut self, slot: &str) -> Result<(), StorageError> {
+            self.inner.clear(slot)
+        }
+    }
+
+    #[test]
+    fn a_refused_write_drops_the_older_save_and_keeps_the_match() {
+        let storage = Full::default();
+        let mut autosave = Autosave::new(Box::new(storage.clone()));
+        let mut s = tiny();
+        autosave.begin(&s);
+        assert!(storage.load(MATCH_SLOT).unwrap().is_some());
+        *storage.full.borrow_mut() = true;
+        s.apply(Command::BuildField { at: TileId(1) }).unwrap();
+        let before = s.state().clone();
+        autosave.track(&s);
+        assert!(autosave.refused, "the refusal is noted, and logged once");
+        assert_eq!(
+            storage.load(MATCH_SLOT),
+            Ok(None),
+            "the older save is not offered as the match"
+        );
+        assert_eq!(s.state(), &before, "the match in memory is untouched");
+        s.undo().unwrap();
+        autosave.track(&s);
+        assert!(autosave.refused);
+        // Room again: the next change is saved, whole.
+        *storage.full.borrow_mut() = false;
+        s.apply(Command::BuildField { at: TileId(1) }).unwrap();
+        autosave.track(&s);
+        assert!(!autosave.refused);
+        let back = Autosave::new(Box::new(storage.clone())).restore().unwrap();
+        assert_eq!(back.recording(), s.recording());
     }
 
     #[test]
