@@ -24,6 +24,7 @@ the same identifiers.
 - `apply` is transactional: on `Err` the state is unchanged (checked by tests that compare before and after).
 - Every owned tile belongs to exactly one territory; a territory with tiles has exactly one capital once R-CAP-02 lands.
 - Sea tiles never carry cover, owner or unit.
+- `EndTurn` runs the economy per territory of the ending faction in rule order: income (R-ECO-01..03), then upkeep with starvation (R-UNIT-02/03), so units eat before towns (R-ECO-05). Events follow that order: income `TreasuryChanged`, `UnitDied { cause: Starved }` per starved unit, upkeep `TreasuryChanged`, then `TurnStarted`.
 - Determinism: same state + same command → same events and state on every platform (`cl_noise::Mulberry32` is the only randomness).
 
 ## Testing
