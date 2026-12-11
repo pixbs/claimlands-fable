@@ -11,7 +11,7 @@
 //! numbers, so stars never disturb generation.
 
 use cl_hexsphere::Frames;
-use cl_model::{Cover, MeshData, TileState, WorldSnapshot, hex_rgb};
+use cl_model::{Cover, MeshData, TileId, TileState, WorldSnapshot, hex_rgb};
 use cl_noise::js;
 use cl_noise::vec::{V3, add, cross, mul, norm, sub};
 
@@ -95,14 +95,119 @@ pub fn star_lift(tile: &TileState, pawn: PawnLook, castle_top: Option<f64>) -> O
     top.map(|top| top.ceil() + UNIT_CLEARANCE_WP + STAR_RADIUS_WP)
 }
 
-/// Every star of a snapshot as one mesh, oriented for one frame.
+/// Where the stars of one snapshot stand, worked out once per change of the snapshot so that the
+/// per-frame turn ([`StarPlaces::pose`]) only rotates and copies.
 ///
-/// `mount` is the camera's orientation as a quaternion `[x, y, z, w]` expressed in the frame the
-/// mesh is drawn in — the planet's, so the app passes the inverse of the planet's rotation times
-/// the camera's. `seconds` is the [`StarClock`]. `capitals` are the castles built for the same
-/// snapshot, whose real pole tops the capital stars clear; `None` falls back to the castle bound. The mesh is flat-shaded, vertex-coloured, closed
-/// and wound outward for a back-face-culled Lambert material, with one `face_tile` entry per
-/// triangle. Empty when no tile shows a star.
+/// The placement depends on the snapshot's availability flags, its units and covers, the frames and
+/// the castles; the pose on the camera and the clock alone. An app rebuilds this when a rule event
+/// touches a unit, a cover, an owner or the availability, and poses it every frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StarPlaces {
+    /// One `(tile, centre)` per star, in tile order; the centre is in planet space.
+    centres: Vec<(TileId, V3)>,
+    /// World pixels to planet units.
+    px: f64,
+    /// The star in its own frame, built once.
+    model: Vec<Tri>,
+}
+
+impl StarPlaces {
+    /// The stars of `snapshot`: one over each tile whose [`star_lift`] is `Some`. `capitals` are the
+    /// castles built for the same snapshot, whose real pole tops the capital stars clear; `None`
+    /// falls back to the castle bound.
+    ///
+    /// # Panics
+    /// When `frames` and `snapshot` disagree on the tile count.
+    pub fn place(
+        snapshot: &WorldSnapshot,
+        frames: &Frames,
+        look: &UnitLook,
+        capitals: Option<&Capitals>,
+    ) -> Self {
+        assert_eq!(
+            frames.tiles.len(),
+            snapshot.tiles.len(),
+            "one frame per tile"
+        );
+        let centres = snapshot
+            .ids()
+            .zip(&snapshot.tiles)
+            .filter_map(|(id, tile)| {
+                let castle_top = capitals.and_then(|c| c.top(id));
+                let lift = star_lift(tile, look.pawn, castle_top)?;
+                let stand = Stand::on(frames, id);
+                Some((id, add(stand.g, mul(stand.up, lift * frames.px))))
+            })
+            .collect();
+        Self {
+            centres,
+            px: frames.px,
+            model: star(),
+        }
+    }
+
+    /// The tiles that show a star, in tile order.
+    pub fn tiles(&self) -> impl Iterator<Item = TileId> + '_ {
+        self.centres.iter().map(|&(id, _)| id)
+    }
+
+    /// Number of stars.
+    pub fn len(&self) -> usize {
+        self.centres.len()
+    }
+
+    /// `true` when no tile shows a star.
+    pub fn is_empty(&self) -> bool {
+        self.centres.is_empty()
+    }
+
+    /// Vertices of the posed mesh: the same for every pose, so a mesh uploaded once can be
+    /// rewritten in place every frame.
+    pub fn vertex_count(&self) -> usize {
+        self.centres.len() * self.model.len() * 3
+    }
+
+    /// Writes every star, oriented for one frame, into `mesh`, replacing what it held but keeping
+    /// its allocations, so posing every frame into the same mesh allocates nothing after the first.
+    ///
+    /// `mount` is the camera's orientation as a quaternion `[x, y, z, w]` expressed in the frame
+    /// the mesh is drawn in — the planet's, so the app passes the inverse of the planet's rotation
+    /// times the camera's. `seconds` is the [`StarClock`]. The mesh is flat-shaded,
+    /// vertex-coloured, closed and wound outward for a back-face-culled Lambert material, with one
+    /// `face_tile` entry per triangle and no uvs.
+    ///
+    /// # Panics
+    /// When `mount` is not a finite non-zero quaternion.
+    pub fn pose(&self, mount: [f64; 4], seconds: f64, mesh: &mut MeshData) {
+        let spin = star_spin(seconds);
+        // The whole turn, mount after spin, as the images of the star's three axes.
+        let basis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let [mx, my, mz] = basis.map(|a| rotate(mount, a));
+        let [ax, ay, az] = basis.map(|a| {
+            let r = rot_y(a, spin);
+            add(mul(mx, r[0]), add(mul(my, r[1]), mul(mz, r[2])))
+        });
+        let turn = |v: V3| add(mul(ax, v[0]), add(mul(ay, v[1]), mul(az, v[2])));
+        mesh.positions.clear();
+        mesh.normals.clear();
+        mesh.uvs.clear();
+        mesh.colors.clear();
+        mesh.face_tile.clear();
+        for &(id, centre) in &self.centres {
+            for t in &self.model {
+                let n = turn(t.n);
+                for p in t.p {
+                    mesh.push_vertex(add(centre, mul(turn(p), self.px)), n);
+                    mesh.colors.extend(t.c.map(|v| v as f32));
+                }
+                mesh.face_tile.push(id);
+            }
+        }
+    }
+}
+
+/// Every star of a snapshot as one mesh, oriented for one frame: [`StarPlaces::place`] then
+/// [`StarPlaces::pose`] into a new mesh. Empty when no tile shows a star.
 ///
 /// # Panics
 /// When `frames` and `snapshot` disagree on the tile count, or `mount` is not a finite non-zero
@@ -115,38 +220,8 @@ pub fn build_stars(
     mount: [f64; 4],
     seconds: f64,
 ) -> MeshData {
-    assert_eq!(
-        frames.tiles.len(),
-        snapshot.tiles.len(),
-        "one frame per tile"
-    );
-    let spin = star_spin(seconds);
-    // The whole turn, mount after spin, as the images of the star's three axes.
-    let basis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let [mx, my, mz] = basis.map(|a| rotate(mount, a));
-    let [ax, ay, az] = basis.map(|a| {
-        let r = rot_y(a, spin);
-        add(mul(mx, r[0]), add(mul(my, r[1]), mul(mz, r[2])))
-    });
-    let turn = |v: V3| add(mul(ax, v[0]), add(mul(ay, v[1]), mul(az, v[2])));
-    let model = star();
     let mut mesh = MeshData::default();
-    for (id, tile) in snapshot.ids().zip(&snapshot.tiles) {
-        let castle_top = capitals.and_then(|c| c.top(id));
-        let Some(lift) = star_lift(tile, look.pawn, castle_top) else {
-            continue;
-        };
-        let stand = Stand::on(frames, id);
-        let centre = add(stand.g, mul(stand.up, lift * frames.px));
-        for t in &model {
-            let n = turn(t.n);
-            for p in t.p {
-                mesh.push_vertex(add(centre, mul(turn(p), frames.px)), n);
-                mesh.colors.extend(t.c.map(|v| v as f32));
-            }
-            mesh.face_tile.push(id);
-        }
-    }
+    StarPlaces::place(snapshot, frames, look, capitals).pose(mount, seconds, &mut mesh);
     mesh
 }
 
@@ -565,6 +640,39 @@ mod tests {
         snapshot.seed = 987_654;
         let b = build_stars(&snapshot, &frames, &look, None, IDENTITY, 2.5);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn posing_into_a_used_mesh_replaces_it_and_matches_a_fresh_build() {
+        let (sphere, mut snapshot) = land(4);
+        snapshot.tiles[3].unit = unit(UnitKind::Pawn, true);
+        snapshot.tiles[9].unit = unit(UnitKind::Warrior, false);
+        snapshot.tiles[12] = capital(true);
+        let frames = compute_tile_frames(&sphere, &snapshot.levels());
+        let look = UnitLook::default();
+        let places = StarPlaces::place(&snapshot, &frames, &look, None);
+        assert_eq!(places.tiles().collect::<Vec<_>>(), [TileId(3), TileId(12)]);
+        assert_eq!(places.len(), 2);
+        assert!(!places.is_empty());
+        let mount = [0.1, -0.4, 0.2, 0.9];
+        // A mesh left over from another pose, and from something else entirely.
+        let mut mesh = build_stars(&snapshot, &frames, &look, None, IDENTITY, 1.0);
+        mesh.uvs.extend([0.5, 0.5]);
+        let capacity = mesh.positions.capacity();
+        places.pose(mount, 5.25, &mut mesh);
+        assert_eq!(
+            mesh,
+            build_stars(&snapshot, &frames, &look, None, mount, 5.25)
+        );
+        assert_eq!(mesh.vertex_count(), places.vertex_count());
+        assert_eq!(mesh.positions.capacity(), capacity, "no reallocation");
+        mesh.validate().unwrap();
+        // No star anywhere: an empty mesh, however full it was.
+        let none = StarPlaces::place(&land(4).1, &frames, &look, None);
+        assert!(none.is_empty());
+        none.pose(mount, 0.0, &mut mesh);
+        assert!(mesh.is_empty() && mesh.face_tile.is_empty() && mesh.colors.is_empty());
+        assert_eq!(none.vertex_count(), 0);
     }
 
     #[test]

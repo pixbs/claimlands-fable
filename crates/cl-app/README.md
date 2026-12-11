@@ -11,8 +11,9 @@ no desktop binary. Local runs use the web build.
 |---|---|---|
 | `App` (`winit::application::ApplicationHandler`) | Window, GPU init (async on the web), resize, redraw, input, egui events | ported |
 | `Planet` | The ported builders assembled once and drawn every frame, the cloud decks and the territory outline included; `Planet::update` re-uploads only what a change rebuilt | ported |
-| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover, the capital castles and the territory outline. `World::update` runs only the planned builders and reports which parts it replaced | ported |
-| `Dirty`, `Build` | Tiles whose level, cover or owner changed, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
+| Units and availability stars: `World::units`, `World::stars` (`cl_scenery::StarPlaces`), `Planet::set_stars`, `StarPose`, `Camera::orientation`, `Trackball::rotation_to_planet` | The unit figures in the decided look (`UnitLook::default()`: pawn A, the four faction tints), and one star over each unit that can act and each capital that can build (R-UI-01, R-UI-02), turned for the camera every frame | ported |
+| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain (tinted where claimed), cover, the capital castles, the territory outline, the units and the star placement. `World::update` runs only the planned builders and reports which parts it replaced | ported |
+| `Dirty`, `Build` | Tiles whose level, cover or owner changed, and whether the units or the availability flags did, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported |
 | `game::Game`, `game::command`, `game::derive`, `game::opening` | One match: the `cl_session::Session`, the selected tile and the game HUD's `GameView`, whose buttons are on exactly when their command is in `cl_rules::legal_commands` (undo: `Session::can_undo`) and whose prices are `cl_rules::price`. `command` maps a `GameAction` to that same command; `Game::act` refuses a button that is off; `Game::advance` lets the computer play one turn. The HUD's play button starts the first campaign level until the menu (#40) offers a choice | new |
 | `edits` | The debug panel's edits as snapshot changes (`tap` per `ClickMode`, `clear_territory`, `clear_cover`); the app applies them through `Dirty::between` and `Planet::update` | ported |
 | `Shared`, `Layers` | The strips and the sky every world shares, built once; the `Air` / `Clouds` / `Edges` switches | ported |
@@ -23,7 +24,7 @@ no desktop binary. Local runs use the web build.
 | `android_main` | `GameActivity` entry via `android-activity` | compiled by `mobile.yml` |
 | `claimlands_main` | iOS entry called from the Xcode project's `main.m` | compiled by `mobile.yml` |
 | Tap picking and the hover ring | prototype section 6 through `cl_scenery::pick`; `setRing` as `Planet::set_hover`, a teal line strip around the hovered tile | ported |
-| `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion | ported |
+| `Clocks`, `Stepper`, `Surf`, `Drift`, `Tick` | section 8: surf every 140 ms, star flicker every 110 ms, cloud drift in whole texels, reduced motion; and the availability stars' `StarClock` (`Tick::spin`) | ported |
 | `Pacer`, `Transition`, `Frame` | the pause while backgrounded or hidden: suspend, resume and occlusion; the clocks advance only on drawn frames, and `Frame::shown_ms` is the frame time with the pauses taken out, for the camera follow | done |
 | Reduced motion per platform (`platform::ReducedMotion`) | `prefers-reduced-motion` on the web, *Remove animations* on Android, *Reduce Motion* on iOS | done |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
@@ -84,7 +85,8 @@ no desktop binary. Local runs use the web build.
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
   `now_ms`, once per frame, so their output is a function of the frame times alone. Stepped clocks
   fire on the first frame strictly past their period and count the next period from that frame,
-  as the prototype's do. Reduced motion holds drift, flicker and surf still.
+  as the prototype's do. Reduced motion holds drift, flicker, surf and the
+  availability stars' turn still; the stars keep the angle they had.
 - The reduce-motion switch is the system's: `prefers-reduced-motion: reduce` on the web, read every
   frame from a `MediaQueryList` the browser keeps current; on Android an animator duration scale of
   0 (*Remove animations*), read through JNI; on iOS `UIAccessibilityIsReduceMotionEnabled()`. Android
@@ -123,8 +125,28 @@ no desktop binary. Local runs use the web build.
   snapshot before and after: a capital appearing, vanishing or changing level rebuilds them, an
   owner change only recolours the banners in place.
 
-  Unit, turn, treasury and victory events dirty nothing here. The atmosphere and the cloud decks
-  sit at fixed heights and are never rebuilt.
+  Units and the availability stars, which the prototype does not have either, run last:
+
+  | Change | Rebuilt |
+  |---|---|
+  | level, cover or owner; `UnitCreated`, `UnitUpgraded`, `UnitMoved`, `UnitDied` | `build_units`, then `StarPlaces::place` |
+  | `TurnStarted`, `TreasuryChanged` (who can act, which capital can afford something) | `StarPlaces::place` |
+
+  The stars are placed after the castles, whose pole tops the capital stars clear, and again
+  whenever the castles are rebuilt. Like the castles, they also follow the snapshot itself: a
+  treasury change can flip `can_build` or `can_act` on tiles no event names, so any tile whose
+  unit, cover or availability flag differs places them again whatever the plan says. `Dirty::between` tells a unit that came, went, moved, changed
+  rank or changed hands (units and stars) from a change of `can_act` or `can_build` alone (stars).
+  Hungry towns and victory dirty nothing here. The atmosphere and the cloud decks sit at fixed
+  heights and are never rebuilt.
+- The units and the stars are drawn like the castles: flat vertex colour through the
+  back-face-culled Lambert material, in the same pass, depth test and model matrix, right after the
+  cover, so the planet's limb, the clouds and the see-through hole cover them exactly as they cover
+  a castle. The star mesh is posed every frame for the camera's orientation in the planet's frame
+  (`Trackball::rotation_to_planet` of `Camera::orientation`) and the star clock: posed into one
+  CPU mesh that keeps its allocations and rewritten into the uploaded buffer in place
+  (`Renderer::rewrite_mesh`), and skipped when neither the mount nor the clock moved. Only a new
+  placement uploads a new buffer.
 - The camera follow (`follow.rs`) is a pure function of the events, the board and the orientation
   it starts from, planned in `f64` with `cl_noise::js` and `libm`. It turns the planet like a drag
   does and owns the orientation only while it plays: the human's own moves never feed it, a press
@@ -157,11 +179,16 @@ back moves the sky by at most the cap and steps once, and reduced motion switche
 mid-game; the platform reads of the switch are reviewed on device. The camera and trackball are
 unit tested: the zoom range and its wheel and pinch ratios, the basis `spinBy` reads out of the camera, that the planet stays inside the depth
 range across the whole zoom range, and that a flick decays to a stop without the orientation
-drifting off unit length. `Dirty` is unit tested per `Event` variant and per batch. `World` is
+drifting off unit length, and that a rotation brought into the planet's frame turns back with the
+planet. The star clock is tested to turn with frame time, wrap each period, ignore a clock that
+stood still, and hold under reduced motion. `Dirty` is unit tested per `Event` variant and per
+batch, and `Dirty::between` on unit and availability changes. `World` is
 tested against `World::build` of the same snapshot: each cover kind, sinking and raising a tile,
 rule events from a `cl-session` match, an undo through `Dirty::between`, a claim retinting only its
 own tile and a terrain rebuild keeping every claim's tint, a capital built, captured (banner only)
-and razed, a village whose neighbours are sunk and
+and razed, units and stars of four factions (every unit drawn, the stars exactly on the tiles that
+`can_act` or `can_build`), a move, an upgrade, a recruit and a turn handed on, 600 steps of a
+seeded random match through the rules with only events to go on, a village whose neighbours are sunk and
 raised around it, and a property test over random batches of level, cover and owner edits, half of
 them near one coast so that a village's bare earth, a moved coastline and a re-cut zone overlap. The debug edits are
 tested through `Dirty::between` and `World::update` against `World::build` (claim, cover, sinking
