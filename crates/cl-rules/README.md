@@ -38,6 +38,7 @@ the same identifiers.
 - At most one `Victory` is ever emitted; once `state.winner` is set it never changes and `apply` refuses every command with `RuleError::GameOver`, the state unchanged (property test over random boards).
 - `majority_streak` changes only at its own faction's `EndTurn` (R-VIC-02).
 - Determinism: same state + same command → same events and state on every platform (`cl_noise::Mulberry32` is the only randomness).
+- Forest growth (R-FOR-03) runs in the `EndTurn` that completes a round, draws from `state.rng` in tile-id order, and only ever turns bare land without a unit into forest.
 
 ## Testing
 Unit tests per rule id on `GraphBoard::flower()` and small graphs. `tests/invariants.rs` plays

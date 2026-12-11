@@ -9,6 +9,7 @@ mod capture;
 mod command;
 pub mod constants;
 mod feeding;
+mod forest;
 mod legal;
 mod movement;
 mod state;

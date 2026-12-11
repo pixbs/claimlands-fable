@@ -5,26 +5,33 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use cl_level::{CampaignLevel, Level};
 use cl_model::TileId;
 use cl_model::world::{MAX_FREQUENCY, MIN_FREQUENCY};
 use cl_noise::Mulberry32;
 use cl_render::{Gpu, Renderer, SceneUniform};
 use cl_rules::Event;
-use cl_ui::{Hud, HudAction, HudInfo, Settings};
+use cl_session::{Recording, Session};
+use cl_ui::{
+    Hud, HudAction, HudInfo, LevelChoice, Menu, MenuAction, Screen, Settings, VictoryAction,
+    VictoryInfo,
+};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::camera::{Camera, TAP_SLOP, Trackball, ndc, spread};
 use crate::dirty::Dirty;
 use crate::follow::Follow;
 use crate::lifecycle::{Pacer, Transition};
-use crate::planet::{Layers, Planet, Shared};
+use crate::planet::{Layers, Planet, Shared, StarPose};
 use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
 use crate::space::Backdrop;
+use crate::start::{level_entries, start_match};
 use crate::time::now_ms;
-use crate::viewer::Viewer;
+use crate::viewer::{ClipboardSlot, Viewer};
 use crate::world::World;
 
 /// The prototype's clear colour behind the space pass ([`cl_scenery::SKY_RIM`]), as raw 0–1 values.
@@ -87,6 +94,11 @@ pub struct App {
     egui: Option<EguiLayer>,
     hud: Hud,
     settings: Settings,
+    menu: Menu,
+    /// The campaign, parsed once: the menu lists it and a pick starts from it.
+    campaign: Vec<CampaignLevel>,
+    /// The match in play, kept while the menu is open so CONTINUE can resume it.
+    session: Option<Session>,
     attributes: WindowAttributes,
     renderer: Option<Renderer>,
     shared: Option<Rc<Shared>>,
@@ -123,6 +135,15 @@ pub struct App {
     /// The tile under the mouse, and the last tile tapped.
     hovered: Option<TileId>,
     picked: Option<TileId>,
+    modifiers: ModifiersState,
+    /// Where a read for the menu's PASTE lands.
+    menu_paste: ClipboardSlot,
+    /// Where a read for the paste shortcut lands, to be typed into the focused field.
+    shortcut_paste: ClipboardSlot,
+    /// The victory screen of the match that just ended, with that match's recording, on show until
+    /// the player leaves it. It opens by itself when the match reports its winner; the game HUD
+    /// (#33) must keep it reachable once the player can close it.
+    victory: Option<Finished>,
     /// The replay viewer: the loaded recording, its autoplay and its clipboard traffic.
     viewer: Viewer,
     /// The worlds a replay on screen replaced, put back when the viewer closes; `None` while no
@@ -136,6 +157,14 @@ struct Live {
     active: u8,
     /// Each size the replay drew on, with the world it had then; `None` for a size not built yet.
     worlds: BTreeMap<u8, Option<cl_model::WorldSnapshot>>,
+}
+
+/// A decided match as the victory screen shows it.
+struct Finished {
+    /// What the screen draws.
+    info: VictoryInfo,
+    /// The whole match, for `REPLAY`.
+    recording: Recording,
 }
 
 /// A tap waiting for the next frame.
@@ -204,12 +233,16 @@ impl App {
     /// An app showing the default world (`n = 8`, the prototype's default seed for that size).
     pub fn new(attributes: WindowAttributes) -> Self {
         let motion = ReducedMotion::new();
+        let campaign = Level::campaign();
         Self {
             window: None,
             gpu: Rc::new(RefCell::new(None)),
             egui: None,
             hud: Hud::default(),
             settings: Settings::default(),
+            menu: Menu::new(level_entries(&campaign)),
+            campaign,
+            session: None,
             attributes,
             renderer: None,
             shared: None,
@@ -235,8 +268,59 @@ impl App {
             cursor_in: false,
             hovered: None,
             picked: None,
+            modifiers: ModifiersState::empty(),
+            menu_paste: ClipboardSlot::default(),
+            shortcut_paste: ClipboardSlot::default(),
             viewer: Viewer::default(),
             live: None,
+            victory: None,
+        }
+    }
+
+    /// Takes the events of a command `session` applied. The command that decides the match
+    /// (R-VIC-01/02) opens the victory screen on the session's statistics and recording.
+    pub fn observe(&mut self, session: &Session, events: &[Event]) {
+        if crate::victory::decides(events) {
+            self.victory = crate::victory::victory_info(session.state()).map(|info| Finished {
+                info,
+                recording: session.recording(),
+            });
+            if self.victory.is_some() {
+                // The screen is drawn over the match, like the HUD, so a menu in front gives way.
+                self.menu.close();
+            }
+        }
+    }
+
+    /// Plays [`crate::victory::scripted_victory`] and shows its victory screen: the web build's
+    /// `?victory` opens the panel this way while the game has no match loop of its own. The planet
+    /// on screen stays the one the app opened on.
+    pub fn show_scripted_victory(&mut self) {
+        let (session, events) = crate::victory::scripted_victory();
+        self.observe(&session, &events);
+    }
+
+    /// Carries out what the victory screen asked for. Both buttons leave the screen.
+    fn apply_victory_action(&mut self, action: VictoryAction) {
+        let Some(finished) = self.victory.take() else {
+            return;
+        };
+        match action {
+            // The replay viewer lives behind the debug panels; it loads the match through its own
+            // text form, as a pasted recording would, and opens on its first command.
+            VictoryAction::Replay => {
+                self.hud.debug = true;
+                self.hud.replay.open = true;
+                self.viewer.act(
+                    cl_ui::ReplayAction::Load(finished.recording.to_string()),
+                    &mut self.hud.replay,
+                );
+            }
+            // The decided match is over: the main menu sets up the next, without CONTINUE.
+            VictoryAction::NewMatch => {
+                self.session = None;
+                self.menu.ended();
+            }
         }
     }
 
@@ -284,7 +368,7 @@ impl App {
         }
         let ctx = egui::Context::default();
         cl_ui::theme::apply(&ctx);
-        let state = egui_winit::State::new(
+        let mut state = egui_winit::State::new(
             ctx.clone(),
             egui::ViewportId::ROOT,
             window,
@@ -292,6 +376,10 @@ impl App {
             None,
             None,
         );
+        // The window reports its focus once, when it is created, and the GPU start-up that comes
+        // before this layer exists swallows that event. Without it egui takes the window to be
+        // unfocused and draws no keyboard focus, so the menu would look dead to the keyboard.
+        state.egui_input_mut().focused = window.has_focus();
         let renderer = egui_wgpu::Renderer::new(
             &gpu.device,
             gpu.surface_format(),
@@ -414,6 +502,77 @@ impl App {
         }
     }
 
+    /// Puts a started match on screen: its world replaces the cached one of its size, which is
+    /// then shown, and the session is kept for CONTINUE.
+    fn install(&mut self, gpu: &Gpu, session: Session) {
+        let n = session.level().frequency;
+        if let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref()) {
+            let world = World::build(session.board().clone(), session.snapshot());
+            let planet = Planet::new(renderer, &gpu.device, &gpu.queue, Rc::clone(shared), world);
+            self.planets.insert(n, planet);
+        }
+        self.show(gpu, n);
+        self.session = Some(session);
+    }
+
+    /// Does what the menu asked once the frame is out.
+    fn apply_menu(&mut self, gpu: &mut Gpu, action: MenuAction) {
+        match action {
+            MenuAction::None => {}
+            MenuAction::SetPixelScale(s) => {
+                self.apply_actions(gpu, vec![HudAction::SetPixelScale(s)])
+            }
+            MenuAction::Paste => {
+                if let Some(egui) = self.egui.as_mut() {
+                    crate::platform::read_clipboard(&mut egui.state, &self.menu_paste);
+                }
+            }
+            MenuAction::Start(choice) => self.start_level(gpu, &choice),
+        }
+    }
+
+    /// The one way a match starts: builds the session for `choice` through `cl-level` and
+    /// `cl-session`, puts its world on screen and closes the menu, or shows on the menu why the
+    /// level was refused. A replay on screen is closed first and its worlds put back, so neither
+    /// its playback nor its later restore can overwrite the new match's world.
+    pub(crate) fn start_level(&mut self, gpu: &Gpu, choice: &LevelChoice) {
+        match start_match(&self.campaign, choice) {
+            Ok(session) => {
+                self.victory = None;
+                self.close_replay(gpu);
+                self.install(gpu, session);
+                self.menu.started();
+            }
+            Err(message) => self.menu.reject(message),
+        }
+    }
+
+    /// Closes the replay window, as its toggle does, and hands the scene back to the live world
+    /// now rather than on the next frame.
+    fn close_replay(&mut self, gpu: &Gpu) {
+        self.hud.replay.open = false;
+        self.viewer.pause();
+        if self.live.is_some() {
+            self.leave_replay(gpu);
+            self.viewer.reshow();
+        }
+    }
+
+    /// Hands finished clipboard reads on: the shortcut's to egui as a paste into the focused
+    /// field, the menu's PASTE to the level-string field.
+    fn deliver_pasted(&mut self, input: &mut egui::RawInput) {
+        match self.shortcut_paste.borrow_mut().take() {
+            Some(Ok(text)) => input.events.push(egui::Event::Paste(text)),
+            Some(Err(e)) => log::warn!("{e}"),
+            None => {}
+        }
+        match self.menu_paste.borrow_mut().take() {
+            Some(Ok(text)) => self.menu.paste(&text),
+            Some(Err(e)) => self.menu.reject(e),
+            None => {}
+        }
+    }
+
     /// The prototype's `regenTerrain`: the current size regrown from a new seed. Its edits do not
     /// survive.
     fn reroll(&mut self, gpu: &Gpu) {
@@ -472,8 +631,12 @@ impl App {
         now
     }
 
-    /// Queues a tap for the next frame, noting whether HUD input came before it.
+    /// Queues a tap for the next frame, noting whether HUD input came before it. While a menu is
+    /// open the planet behind it can still be spun, but a tap edits nothing.
     fn queue_tap(&mut self, tap: Option<(f32, f32)>) {
+        if self.menu.screen().is_menu() {
+            return;
+        }
         if let Some(at) = tap {
             self.taps.push(Tap {
                 at,
@@ -683,7 +846,9 @@ impl App {
         self.ensure_egui(&window, gpu);
         self.ensure_scene(gpu);
         self.viewer.poll_clipboard(&mut self.hud.replay);
-        if self.hud.replay_open() {
+        // A menu hides the replay window, and a hidden viewer counts as closed: the live world is
+        // what the menu is drawn over, and what a level started from it replaces.
+        if self.hud.replay_open() && self.menu.screen() == Screen::Game {
             // Autoplay runs on the clock that stands still while the app is paused, as the follow
             // does, so a replay left playing in a hidden tab resumes where it stood.
             self.viewer.tick(paced.shown_ms);
@@ -740,6 +905,20 @@ impl App {
             planet.set_sky_offset(&gpu.queue, tick.sky);
             planet.set_model(&gpu.queue, self.trackball.model());
             planet.set_camera_distance(&gpu.queue, self.camera.distance());
+            // The stars face the camera from the planet's frame and turn on the star clock.
+            let mount = self
+                .trackball
+                .rotation_to_planet(self.camera.orientation())
+                .to_array()
+                .map(f64::from);
+            planet.set_stars(
+                renderer,
+                &gpu.queue,
+                StarPose {
+                    mount,
+                    seconds: tick.spin,
+                },
+            );
         }
         if let Some(halo) = &mut self.halo {
             // No model matrix from the trackball: the halo belongs to the scene, not the planet.
@@ -793,14 +972,38 @@ impl App {
         }
         frame.blit();
 
+        let mut raw_input = self
+            .egui
+            .as_mut()
+            .expect("created above")
+            .state
+            .take_egui_input(&window);
+        if crate::clipboard::INTERCEPT_SHORTCUT {
+            // Text egui-winit pastes comes from its in-game fallback clipboard, not the system's;
+            // the shortcut asked the system clipboard instead (`window_event`).
+            raw_input
+                .events
+                .retain(|e| !matches!(e, egui::Event::Paste(_)));
+        }
+        self.deliver_pasted(&mut raw_input);
         let egui = self.egui.as_mut().expect("created above");
-        let raw_input = egui.state.take_egui_input(&window);
-        let hud = &mut self.hud;
+        let (hud, menu) = (&mut self.hud, &mut self.menu);
+        let victory = self.victory.as_ref();
         let mut actions = Vec::new();
+        let mut menu_action = MenuAction::None;
         let mut replay_action = None;
+        let mut victory_action = None;
         let output = egui.ctx.run_ui(raw_input, |ctx| {
-            actions = hud.ui(ctx, &info);
-            replay_action = hud.replay_ui(ctx, replay_info.as_ref());
+            if menu.screen() == Screen::Game {
+                actions = hud.ui(ctx, &info);
+                replay_action = hud.replay_ui(ctx, replay_info.as_ref());
+                victory_action = victory.and_then(|v| cl_ui::victory_ui(ctx, &v.info));
+            }
+            // The victory screen is left only by its own buttons: its scrim covers the MENU
+            // button, and Escape must not hide it either.
+            if victory.is_none() {
+                menu_action = menu.ui(ctx, info.settings.pixel_scale);
+            }
         });
         self.hud_input = false;
         for command in &output.platform_output.commands {
@@ -862,6 +1065,10 @@ impl App {
         if let Some(action) = replay_action {
             self.replay_action(action);
         }
+        if let Some(action) = victory_action {
+            self.apply_victory_action(action);
+        }
+        self.apply_menu(gpu, menu_action);
         self.apply_taps(gpu, true);
         // Sizes not yet shown are built in the background, one a frame and only once the opening
         // world is on screen, so the slider never waits on a size it has not seen. Like the
@@ -971,6 +1178,27 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match &event {
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event: key, .. }
+                if crate::clipboard::INTERCEPT_SHORTCUT
+                    && key.state == ElementState::Pressed
+                    && crate::clipboard::is_paste_shortcut(
+                        &key.logical_key,
+                        key.physical_key,
+                        self.modifiers,
+                    )
+                    && self
+                        .egui
+                        .as_ref()
+                        .is_some_and(|e| e.ctx.egui_wants_keyboard_input()) =>
+            {
+                if let Some(egui) = self.egui.as_mut() {
+                    crate::platform::read_clipboard(&mut egui.state, &self.shortcut_paste);
+                }
+            }
+            _ => {}
+        }
         if let (Some(window), Some(egui)) = (self.window.as_ref(), self.egui.as_mut()) {
             let response = egui.state.on_window_event(window, &event);
             // egui asks for a repaint after every event, `RedrawRequested` included, so honouring
@@ -1177,8 +1405,87 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_on_the_planet_behind_a_menu_edits_nothing() {
+        let mut app = App::new(WindowAttributes::default());
+        assert!(
+            app.menu.screen().is_menu(),
+            "the app opens on the main menu"
+        );
+        app.queue_tap(Some((1.0, 1.0)));
+        assert!(app.taps.is_empty());
+        app.menu.started();
+        app.queue_tap(Some((1.0, 1.0)));
+        assert_eq!(app.taps.len(), 1, "in a match the tap is queued");
+        app.menu.back();
+        app.queue_tap(Some((2.0, 2.0)));
+        assert_eq!(app.taps.len(), 1, "the paused menu takes no taps either");
+    }
+
+    #[test]
+    fn r_stat_01_the_victory_screen_opens_when_the_match_is_decided() {
+        let mut app = App::new(WindowAttributes::default());
+        let shown = |app: &App| app.victory.as_ref().map(|f| f.info.clone());
+        assert_eq!(shown(&app), None, "no match has ended");
+        let level = Level::parse(crate::victory::SCRIPTED_LEVEL).unwrap();
+        let mut session = Session::start(level).unwrap();
+        // An ordinary turn leaves the screen closed.
+        let events = session.apply(cl_rules::Command::EndTurn).unwrap();
+        app.observe(&session, &events);
+        assert_eq!(shown(&app), None);
+        // The deciding `EndTurn` opens it on the final state, with the match's recording.
+        let (won, events) = crate::victory::scripted_victory();
+        app.observe(&won, &events);
+        assert_eq!(shown(&app), crate::victory::victory_info(won.state()));
+        assert!(shown(&app).is_some());
+        assert_eq!(app.victory.as_ref().unwrap().recording, won.recording());
+        assert_eq!(
+            app.menu.screen(),
+            Screen::Game,
+            "the screen shows over the match, not behind a menu"
+        );
+        // A new match leaves the screen for the main menu, where the ended match cannot be
+        // continued.
+        app.apply_victory_action(VictoryAction::NewMatch);
+        assert_eq!(shown(&app), None);
+        assert!(!app.hud.debug, "a new match opens no panel");
+        assert_eq!(app.menu.screen(), Screen::MainMenu);
+        assert!(!app.menu.can_continue());
+        assert!(app.session.is_none());
+        app.show_scripted_victory();
+        assert_eq!(shown(&app), crate::victory::victory_info(won.state()));
+    }
+
+    #[test]
+    fn r_stat_02_replay_on_the_victory_screen_opens_the_viewer_on_the_match() {
+        let mut app = App::new(WindowAttributes::default());
+        app.show_scripted_victory();
+        let (won, _) = crate::victory::scripted_victory();
+        app.apply_victory_action(VictoryAction::Replay);
+        assert!(app.victory.is_none(), "the viewer replaces the screen");
+        assert!(app.hud.replay_open(), "the viewer window is on screen");
+        let replay = app.viewer.replay().expect("the match is loaded");
+        assert_eq!(replay.recording(), &won.recording());
+        assert_eq!(replay.len(), won.recording().commands.len());
+        assert_eq!(
+            replay.position(),
+            0,
+            "the viewer starts at the first command"
+        );
+        assert_eq!(
+            app.menu.screen(),
+            Screen::Game,
+            "the viewer is drawn in play"
+        );
+        // Without a screen on show, a stray action does nothing.
+        app.apply_victory_action(VictoryAction::Replay);
+        assert_eq!(app.viewer.replay().unwrap().position(), 0);
+    }
+
+    #[test]
     fn a_tap_after_hud_input_waits_for_the_hud() {
         let mut app = App::new(WindowAttributes::default());
+        // Taps reach the planet only with the menus closed.
+        app.menu.started();
         app.queue_tap(Some((1.0, 1.0)));
         app.queue_tap(None);
         // A click the HUD took, then a tap: the tap must see what the click changed.
