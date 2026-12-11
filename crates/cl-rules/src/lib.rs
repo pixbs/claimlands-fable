@@ -8,6 +8,7 @@ mod command;
 pub mod constants;
 mod feeding;
 mod state;
+mod upkeep;
 
 pub use apply::apply;
 pub use command::{Command, DeathCause, Event, RuleError};
@@ -277,5 +278,341 @@ mod tests {
         assert!(snap.tiles[1].unit.unwrap().can_act);
         assert!(snap.tiles[0].can_build);
         assert!(!snap.tiles[5].can_build, "not yellow's turn");
+    }
+
+    fn place(state: &mut GameState, at: u32, kind: UnitKind, owner: Faction, born: u32) {
+        state.tile_mut(TileId(at)).unit = Some(Unit {
+            kind,
+            owner,
+            born,
+            acted: false,
+        });
+    }
+
+    fn set_treasury(state: &mut GameState, capital: u32, gold: i64, wheat: i64) {
+        state
+            .treasuries
+            .insert(TileId(capital), Treasury { gold, wheat });
+    }
+
+    #[test]
+    fn r_unit_02_upkeep_per_unit_kind() {
+        let (board, mut state) = two_player_flower();
+        place(&mut state, 1, UnitKind::Pawn, Faction::Red, 0);
+        place(&mut state, 2, UnitKind::Warrior, Faction::Red, 0);
+        place(&mut state, 3, UnitKind::Knight, Faction::Red, 0);
+        set_treasury(&mut state, 0, 3, 6);
+        let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+        // income: capital +1 gold +1 wheat, three empty tiles +3 wheat
+        // upkeep: pawn 1 + warrior 2 + knight 2 wheat, knight 1 gold
+        assert_eq!(
+            events,
+            vec![
+                Event::TreasuryChanged {
+                    capital: TileId(0),
+                    gold: 1,
+                    wheat: 4
+                },
+                Event::TreasuryChanged {
+                    capital: TileId(0),
+                    gold: -1,
+                    wheat: -5
+                },
+                Event::TurnStarted {
+                    faction: Faction::Yellow,
+                    turn: 0
+                },
+            ]
+        );
+        assert_eq!(state.treasuries[&TileId(0)], Treasury { gold: 3, wheat: 5 });
+        assert!((1..=3).all(|i| state.tile(TileId(i)).unit.is_some()));
+        assert_eq!(state.stats.lost.get(&Faction::Red), None);
+    }
+
+    #[test]
+    fn r_unit_02_exact_wheat_pays_without_losses() {
+        let (board, mut state) = two_player_flower();
+        for i in 0..=3 {
+            place(&mut state, i, UnitKind::Warrior, Faction::Red, 0);
+        }
+        // 4 wheat of income + 4 in store = the 8 the warriors eat
+        set_treasury(&mut state, 0, 0, 4);
+        let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert!(!events.iter().any(|e| matches!(e, Event::UnitDied { .. })));
+        assert_eq!(state.treasuries[&TileId(0)], Treasury { gold: 1, wheat: 0 });
+    }
+
+    #[test]
+    fn r_unit_02_only_the_ending_faction_pays() {
+        let (board, mut state) = two_player_flower();
+        place(&mut state, 4, UnitKind::Knight, Faction::Yellow, 0);
+        set_treasury(&mut state, 5, 0, 0);
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert_eq!(state.treasuries[&TileId(5)], Treasury { gold: 0, wheat: 0 });
+        assert!(
+            state.tile(TileId(4)).unit.is_some(),
+            "red's turn end spares yellow"
+        );
+        // yellow: capital +1/+1, two empty tiles +2 wheat (the knight stands on one); knight 1 gold 2 wheat
+        apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert_eq!(state.treasuries[&TileId(5)], Treasury { gold: 0, wheat: 1 });
+        assert!(state.tile(TileId(4)).unit.is_some());
+    }
+
+    #[test]
+    fn r_unit_03_mixed_army_with_a_deficit_of_three_wheat() {
+        let (board, mut state) = two_player_flower();
+        place(&mut state, 0, UnitKind::Pawn, Faction::Red, 0);
+        place(&mut state, 1, UnitKind::Warrior, Faction::Red, 1);
+        place(&mut state, 2, UnitKind::Warrior, Faction::Red, 0);
+        place(&mut state, 3, UnitKind::Knight, Faction::Red, 2);
+        state.stats.lost.insert(Faction::Red, 1);
+        // income 1 gold 4 wheat; the army eats 7 wheat and 1 gold: 3 wheat short
+        set_treasury(&mut state, 0, 0, 0);
+        let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert_eq!(
+            events,
+            vec![
+                Event::TreasuryChanged {
+                    capital: TileId(0),
+                    gold: 1,
+                    wheat: 4
+                },
+                Event::UnitDied {
+                    tile: TileId(3),
+                    kind: UnitKind::Knight,
+                    cause: DeathCause::Starved
+                },
+                Event::UnitDied {
+                    tile: TileId(2),
+                    kind: UnitKind::Warrior,
+                    cause: DeathCause::Starved
+                },
+                Event::TreasuryChanged {
+                    capital: TileId(0),
+                    gold: 0,
+                    wheat: -3
+                },
+                Event::TurnStarted {
+                    faction: Faction::Yellow,
+                    turn: 0
+                },
+            ],
+            "the knight dies first, then the older warrior; the bill falls to 3 wheat"
+        );
+        assert_eq!(state.tile(TileId(3)).unit, None);
+        assert_eq!(state.tile(TileId(2)).unit, None);
+        assert_eq!(state.tile(TileId(1)).unit.unwrap().kind, UnitKind::Warrior);
+        assert_eq!(state.tile(TileId(0)).unit.unwrap().kind, UnitKind::Pawn);
+        assert_eq!(state.treasuries[&TileId(0)], Treasury { gold: 1, wheat: 1 });
+        assert_eq!(
+            state.stats.lost[&Faction::Red],
+            3,
+            "added to earlier losses"
+        );
+        assert_eq!(state.stats.lost.get(&Faction::Yellow), None);
+    }
+
+    #[test]
+    fn r_unit_03_knight_gold_shortfall_kills_the_oldest_knight() {
+        let (board, mut state) = two_player_flower();
+        place(&mut state, 1, UnitKind::Knight, Faction::Red, 3);
+        place(&mut state, 2, UnitKind::Knight, Faction::Red, 1);
+        place(&mut state, 3, UnitKind::Pawn, Faction::Red, 0);
+        // plenty of wheat, but income leaves 1 gold for two knights
+        set_treasury(&mut state, 0, 0, 50);
+        let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+        let died: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, Event::UnitDied { .. }))
+            .collect();
+        assert_eq!(
+            died,
+            vec![&Event::UnitDied {
+                tile: TileId(2),
+                kind: UnitKind::Knight,
+                cause: DeathCause::Starved
+            }]
+        );
+        assert_eq!(
+            state.treasuries[&TileId(0)],
+            Treasury {
+                gold: 0,
+                wheat: 50 + 4 - 3
+            }
+        );
+        assert_eq!(state.stats.lost[&Faction::Red], 1);
+    }
+
+    #[test]
+    fn r_unit_03_units_born_together_starve_in_tile_order() {
+        let (board, mut state) = two_player_flower();
+        for i in 0..=3 {
+            place(&mut state, i, UnitKind::Warrior, Faction::Red, 4);
+        }
+        // income 4 wheat, store 1: 5 wheat for 8 eaten; two warriors must go
+        set_treasury(&mut state, 0, 0, 1);
+        let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+        let died: Vec<TileId> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::UnitDied { tile, .. } => Some(*tile),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(died, vec![TileId(0), TileId(1)]);
+        assert_eq!(state.treasuries[&TileId(0)].wheat, 1);
+    }
+
+    #[test]
+    fn r_eco_05_units_eat_before_towns() {
+        let (board, mut state) = two_player_flower();
+        state.tile_mut(TileId(2)).cover = Cover::Town;
+        state.tile_mut(TileId(3)).cover = Cover::Town;
+        place(&mut state, 1, UnitKind::Warrior, Faction::Red, 0);
+        place(&mut state, 2, UnitKind::Warrior, Faction::Red, 0);
+        // income: capital 1 + one empty tile 1 = 2 wheat; store 2: exactly the 4 the warriors eat
+        set_treasury(&mut state, 0, 0, 2);
+        let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::UnitDied { .. })),
+            "towns never take wheat the units need"
+        );
+        assert_eq!(state.treasuries[&TileId(0)].wheat, 0);
+    }
+
+    #[test]
+    fn r_eco_05_starvation_then_towns_eat_the_remaining_wheat() {
+        let (board, mut state) = two_player_flower();
+        state.tile_mut(TileId(2)).cover = Cover::Town;
+        state.tile_mut(TileId(3)).cover = Cover::Town;
+        place(&mut state, 1, UnitKind::Knight, Faction::Red, 0);
+        place(&mut state, 2, UnitKind::Knight, Faction::Red, 1);
+        place(&mut state, 3, UnitKind::Pawn, Faction::Red, 0);
+        // income: capital 1 gold 1 wheat, tile 1 one wheat -> 1 gold, 8 wheat.
+        // upkeep: two knights need 2 gold, so the older knight starves; the rest eat 1 gold, 3 wheat.
+        // feeding: 5 wheat left feeds town 2 (+2 gold, -3 wheat); town 3 goes hungry.
+        // Fed first, both towns would eat 6 of the 8 wheat and starve the units instead.
+        set_treasury(&mut state, 0, 0, 6);
+        let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert_eq!(
+            events,
+            vec![
+                Event::TreasuryChanged {
+                    capital: TileId(0),
+                    gold: 1,
+                    wheat: 2
+                },
+                Event::UnitDied {
+                    tile: TileId(1),
+                    kind: UnitKind::Knight,
+                    cause: DeathCause::Starved
+                },
+                Event::TreasuryChanged {
+                    capital: TileId(0),
+                    gold: -1,
+                    wheat: -3
+                },
+                Event::TreasuryChanged {
+                    capital: TileId(0),
+                    gold: 2,
+                    wheat: -3
+                },
+                Event::TownUnfed { tile: TileId(3) },
+                Event::TurnStarted {
+                    faction: Faction::Yellow,
+                    turn: 0
+                },
+            ]
+        );
+        assert_eq!(state.treasuries[&TileId(0)], Treasury { gold: 2, wheat: 2 });
+        assert_eq!(state.stats.lost[&Faction::Red], 1);
+        assert_eq!(state.stats.all_time_gold[&Faction::Red], 3);
+    }
+
+    #[test]
+    fn r_turn_02_territory_without_capital_skips_the_economy() {
+        let (board, mut state) = two_player_flower();
+        state.tile_mut(TileId(0)).cover = Cover::None;
+        place(&mut state, 1, UnitKind::Knight, Faction::Red, 0);
+        let before = state.treasuries.clone();
+        let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+        assert!(
+            events
+                .iter()
+                .all(|e| matches!(e, Event::TurnStarted { .. })),
+            "no income, upkeep or starvation without a treasury: {events:?}"
+        );
+        assert_eq!(state.treasuries, before);
+        assert!(state.tile(TileId(1)).unit.is_some());
+    }
+
+    proptest::proptest! {
+        /// R-UNIT-02 / R-UNIT-03 for any army and store: the dead are exactly the shortest prefix
+        /// of the starvation order whose survivors the treasury can pay, the treasury never goes
+        /// negative, and `Stats.lost` counts every death.
+        #[test]
+        fn r_unit_03_starvation_is_the_minimal_prefix(
+            army in proptest::collection::vec(proptest::option::of((0u8..3, 0u32..4)), 4),
+            gold in 0i64..6,
+            wheat in 0i64..12,
+        ) {
+            let (board, mut state) = two_player_flower();
+            let kinds = [UnitKind::Pawn, UnitKind::Warrior, UnitKind::Knight];
+            for (i, slot) in army.iter().enumerate() {
+                if let Some((k, born)) = slot {
+                    place(&mut state, i as u32, kinds[*k as usize], Faction::Red, *born);
+                }
+            }
+            set_treasury(&mut state, 0, gold, wheat);
+            let start = state.clone();
+            let events = apply(&mut state, &board, Command::EndTurn).unwrap();
+
+            let bill = |units: &[(UnitKind, u32, u32)]| {
+                units.iter().fold((0i64, 0i64), |(g, w), (k, _, _)| match k {
+                    UnitKind::Pawn => (g, w + 1),
+                    UnitKind::Warrior => (g, w + 2),
+                    UnitKind::Knight => (g + 1, w + 2),
+                })
+            };
+            let rank = |k: UnitKind| match k {
+                UnitKind::Knight => 0,
+                UnitKind::Warrior => 1,
+                UnitKind::Pawn => 2,
+            };
+            let mut order: Vec<(UnitKind, u32, u32)> = (0..4u32)
+                .filter_map(|i| start.tile(TileId(i)).unit.map(|u| (u.kind, u.born, i)))
+                .collect();
+            order.sort_by_key(|&(k, born, id)| (rank(k), born, id));
+            // income: capital 1 gold 1 wheat, every other tile is empty land: 1 wheat
+            let (have_g, have_w) = (gold + 1, wheat + 4);
+            let fits = |units: &[(UnitKind, u32, u32)]| {
+                let (g, w) = bill(units);
+                g <= have_g && w <= have_w
+            };
+            let dead = (0..=order.len()).find(|&n| fits(&order[n..])).unwrap();
+
+            let died: Vec<TileId> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::UnitDied { tile, cause: DeathCause::Starved, .. } => Some(*tile),
+                    _ => None,
+                })
+                .collect();
+            let expected: Vec<TileId> = order[..dead].iter().map(|&(_, _, id)| TileId(id)).collect();
+            proptest::prop_assert_eq!(&died, &expected);
+            for &(_, _, id) in &order[dead..] {
+                proptest::prop_assert!(state.tile(TileId(id)).unit.is_some());
+            }
+            let (g, w) = bill(&order[dead..]);
+            proptest::prop_assert_eq!(
+                state.treasuries[&TileId(0)],
+                Treasury { gold: have_g - g, wheat: have_w - w }
+            );
+            proptest::prop_assert_eq!(
+                state.stats.lost.get(&Faction::Red).copied().unwrap_or(0),
+                dead as u32
+            );
+        }
     }
 }

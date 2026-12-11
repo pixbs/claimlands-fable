@@ -2,18 +2,20 @@
 //! their own pass before the planet.
 //!
 //! The stars are snapped to the render-pixel lattice, so the whole thing belongs to one target size
-//! and is rebuilt whenever that size changes — which is what the prototype's `resize` does. The
-//! clock that steps their flicker arrives with the other animation clocks (#19).
+//! and is rebuilt whenever that size changes — which is what the prototype's `resize` does. Their
+//! flicker rewrites the star colours in place when [`crate::clocks::Clocks`] says it is time.
 
 use cl_render::{
     DrawUniform, FLAG_SCREEN, FLAG_VERTEX_COLOR, Material, MaterialDesc, Mesh, Renderer,
 };
-use cl_scenery::build_space;
+use cl_scenery::{Space, build_space, step_stars};
 
 /// The space pass: the two meshes of the backdrop and the one material both are drawn with.
 pub struct Backdrop {
     /// Render target size the stars were snapped to.
     size: (u32, u32),
+    /// The backdrop on the CPU: the star colours the flicker rewrites, and which stars flicker.
+    space: Space,
     vignette: Mesh,
     stars: Mesh,
     material: Material,
@@ -27,6 +29,7 @@ impl Backdrop {
             size: (w, h),
             vignette: renderer.upload_mesh(device, &space.vignette),
             stars: renderer.upload_mesh(device, &space.stars),
+            space,
             material: renderer.material(
                 device,
                 MaterialDesc::space(),
@@ -46,8 +49,18 @@ impl Backdrop {
             return;
         }
         self.size = (w, h);
-        // Only the stars follow the lattice; the vignette is the same plane at every size.
-        self.stars = renderer.upload_mesh(device, &build_space(w, h).stars);
+        // Only the stars follow the lattice; the vignette is the same plane at every size. The new
+        // stars start at their built brightness and pick up the flicker at its next step, as the
+        // prototype's do after `buildSpace`.
+        self.space = build_space(w, h);
+        self.stars = renderer.upload_mesh(device, &self.space.stars);
+    }
+
+    /// Steps the flickering stars to the moment `t` (milliseconds, the frame's own time) and
+    /// rewrites their colours on the GPU.
+    pub fn flicker(&mut self, renderer: &Renderer, queue: &wgpu::Queue, t: f64) {
+        step_stars(&mut self.space.stars.colors, &self.space.list, t);
+        renderer.rewrite_mesh(queue, &self.stars, &self.space.stars);
     }
 
     /// Draws the vignette, then the stars over it.

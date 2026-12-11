@@ -3,6 +3,7 @@
 
 mod app;
 pub mod camera;
+pub mod clocks;
 pub mod dirty;
 pub mod glow;
 pub mod planet;
@@ -13,6 +14,7 @@ pub mod world;
 
 pub use app::App;
 pub use camera::{Camera, Trackball};
+pub use clocks::{Clocks, Drift, Stepper, Surf, Tick};
 pub use dirty::{Build, Dirty};
 pub use glow::{Halo, Placement, placement};
 pub use planet::Planet;

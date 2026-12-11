@@ -51,6 +51,16 @@ pub const CLOUD_F0: f64 = 3.4;
 /// depend on how fast the player moved the slider. 928 puts one texel on one world pixel at the
 /// default size. A multiple of four, so the dither wraps without a seam where the sky joins itself.
 pub const CLOUD_TEX_W: u32 = 928;
+/// How fast the sky drifts, in turns per second: one lap in about ten minutes.
+pub const CLOUD_DRIFT: f64 = 0.0016;
+
+/// The horizontal texture offset of the sky at drift `phase` (turns, `0..1`): the phase snapped to
+/// whole texels, so the sky drifts in world pixels like everything else instead of sliding
+/// between them. Prototype `stepSky`: `Math.round(cloudPhase * W) / W`.
+pub fn drift_offset(phase: f64) -> f64 {
+    let w = f64::from(CLOUD_TEX_W);
+    round(phase * w) / w
+}
 
 /// Ordered 4×4 dither, in the prototype's order: `BAYER4[(y & 3) * 4 + (x & 3)]` is the rank of a
 /// texel.
@@ -172,6 +182,25 @@ mod tests {
         assert_eq!(sky_height(CLOUD_TEX_W), 296);
         assert_eq!(CLOUD_TEX_W % 4, 0);
         assert_eq!(sky_height(CLOUD_TEX_W) % 4, 0);
+    }
+
+    #[test]
+    fn drift_moves_the_sky_in_whole_texels() {
+        let w = f64::from(CLOUD_TEX_W);
+        assert_eq!(drift_offset(0.0), 0.0);
+        // Under half a texel stays put; half a texel rounds up, as `Math.round` does.
+        assert_eq!(drift_offset(0.49 / w), 0.0);
+        assert_eq!(drift_offset(0.5 / w), 1.0 / w);
+        assert_eq!(drift_offset(3.4 / w), 3.0 / w);
+        // A whole lap comes back to the seam's other side, which the repeat wrap makes the same.
+        assert_eq!(drift_offset(1.0), 1.0);
+        for k in 0..2000 {
+            let texels = drift_offset(f64::from(k) / 1999.0) * w;
+            assert!(
+                (texels - round(texels)).abs() < 1e-9,
+                "phase step {k} lands between texels: {texels}"
+            );
+        }
     }
 
     #[test]
