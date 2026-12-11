@@ -90,10 +90,6 @@ pub struct Edits {
 
 /// Runs one `level` subcommand and prints its result.
 pub fn run(cmd: LevelCmd) -> Result<()> {
-    let rejected = |e: LevelError| {
-        let field = e.field().to_owned();
-        anyhow::Error::new(e).context(format!("level rejected: field `{field}`"))
-    };
     match cmd {
         LevelCmd::New { edits } => {
             println!("{}", new(&edits).map_err(rejected)?);
@@ -122,6 +118,16 @@ pub fn run(cmd: LevelCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A rejected level as the command reports it: the field first, then the parser's message. An empty
+/// field has no text to name, so only its message, which gives the position, is shown.
+fn rejected(e: LevelError) -> anyhow::Error {
+    let context = match e.field() {
+        "" => "level rejected".to_owned(),
+        field => format!("level rejected: field `{field}`"),
+    };
+    anyhow::Error::new(e).context(context)
 }
 
 /// The level string itself, or stdin when the argument is `-`.
@@ -704,6 +710,26 @@ mod tests {
         assert_eq!(err.field(), "tiles", "{err}");
         assert!(err.to_string().contains("tile #3"), "{err}");
         assert_eq!(check("CL2;n=8").unwrap_err().field(), "version");
+    }
+
+    #[test]
+    fn rejections_read_well_for_empty_pieces() {
+        let report = |text: &str| format!("{:#}", rejected(check(text).unwrap_err()));
+        assert_eq!(
+            report("CL1;n=8;;seed=1"),
+            "level rejected: field 2 after CL1 is empty: ';' separates fields and cannot repeat \
+             or end the level"
+        );
+        assert!(
+            report("CL1;n=8;tiles=1L,,2L")
+                .starts_with("level rejected: field `tiles`: tiles=\"1L,,2L\": entry 2 is empty"),
+            "{}",
+            report("CL1;n=8;tiles=1L,,2L")
+        );
+        assert_eq!(
+            report("CL1;n=8;tiles=12LL"),
+            "level rejected: field `tiles`: tiles: entry \"12LL\": terrain given twice"
+        );
     }
 
     #[test]
