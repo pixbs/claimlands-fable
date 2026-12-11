@@ -17,6 +17,10 @@
 //!
 //! One invariant is checked only in part until split and merge land (TODO(#29), see
 //! [`unsettles_capitals`]): every territory has exactly one capital.
+//!
+//! The property test draws new games on every run. [`r_stat_02_fixed_games_reach_every_rule`]
+//! plays a fixed set through the same checks and asserts that they reach every rule the
+//! invariants guard, so the checks cannot pass on games that never get anywhere.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -29,6 +33,8 @@ use cl_rules::{
 };
 use proptest::prelude::*;
 use proptest::sample::Index;
+use proptest::strategy::ValueTree;
+use proptest::test_runner::FileFailurePersistence;
 
 /// Widest and tallest board side. 6 × 6 = 36 tiles is large enough for territories to touch,
 /// split and surround one another, and small enough that a game reaches every rule within a few
@@ -538,20 +544,34 @@ fn check_step(
                 }
             }
         }
-        // R-VIC-02: a streak changes only at its own faction's EndTurn, by one or back to none.
+        // R-VIC-02: a streak changes only at its own faction's EndTurn: it grows by one when the
+        // faction ends the turn with a capital and at least `percent` of the land (in integers;
+        // no land, no majority), and is removed otherwise. The share is recomputed here from the
+        // tiles, independently of `cl_rules`.
+        let VictoryRule::Majority { percent, .. } = after.settings.victory;
+        let land = after.tiles.iter().filter(|t| t.terrain.is_land()).count() as u64;
+        let owned = after
+            .tiles
+            .iter()
+            .filter(|t| t.terrain.is_land() && t.owner == Some(mover))
+            .count() as u64;
+        let holds = land > 0
+            && owned * 100 >= u64::from(percent) * land
+            && after.living_factions().contains(&mover);
         for f in Faction::ALL {
             let (was, is) = (
                 before.majority_streak.get(&f),
                 after.majority_streak.get(&f),
             );
             let ok = if f == mover {
-                is.is_none() || is.copied() == Some(was.copied().unwrap_or(0) + 1)
+                let grown = was.copied().unwrap_or(0).saturating_add(1);
+                is.copied() == holds.then_some(grown)
             } else {
                 was == is
             };
             if !ok {
                 out.push(format!(
-                    "[R-VIC-02] {mover:?}'s EndTurn moved the streak of {f:?} from {was:?} to {is:?}"
+                    "[R-VIC-02] {mover:?}'s EndTurn moved the streak of {f:?} from {was:?} to {is:?} (mover holds the majority: {holds})"
                 ));
             }
         }
@@ -794,9 +814,10 @@ fn fold(r: &mut Replayed, mover: Faction, event: Event) -> Result<(), String> {
 /// TODO(#29): R-CAP-03..05 are not implemented, so a claim that cuts a rival territory leaves a
 /// part without a capital, one that joins two territories of the mover leaves two capitals, and
 /// a unit that stands on unowned land (R-CAP-02 dissolution) founds a territory without one.
-/// This says whether the accepted `cmd` did any of those; from then on the game no longer
-/// checks the one-capital invariant. A capital capture is not one of them: R-CAP-01 resolves
-/// every part it leaves. Delete this function and the flag when #29 lands.
+/// This says whether the accepted `cmd` did any of those; from then on the game does not check
+/// the one-capital invariant until every territory holds exactly one capital again (see
+/// [`one_capital_each`]). A capital capture is not one of them: R-CAP-01 resolves every part it
+/// leaves. Delete this function, [`one_capital_each`] and the flag when #29 lands.
 fn unsettles_capitals(before: &GameState, board: &dyn Board, cmd: Command) -> bool {
     let Command::MoveUnit { to, .. } = cmd else {
         return false;
@@ -849,15 +870,142 @@ fn unsettles_capitals(before: &GameState, board: &dyn Board, cmd: Command) -> bo
     seen.len() != rest.len()
 }
 
+/// TODO(#29): whether every territory holds exactly one capital, the state in which the
+/// one-capital check of [`check_state`] can be armed again after an unsettling claim.
+fn one_capital_each(state: &GameState, board: &dyn Board) -> bool {
+    territories(state, board).iter().all(|t| {
+        t.tiles
+            .iter()
+            .filter(|id| state.tile(**id).cover == Cover::Capital)
+            .count()
+            == 1
+    })
+}
+
 // ---------------------------------------------------------------------------------------------
 // The driver.
 
+/// What a game reached, so a run can show that the invariants were checked on the states that
+/// matter and not only on quiet ones (see [`r_stat_02_fixed_games_reach_every_rule`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Tally {
+    /// Commands `apply` accepted.
+    accepted: u32,
+    /// Commands `apply` refused, the state unchanged.
+    refused: u32,
+    /// Accepted commands after which every territory was checked for exactly one capital.
+    capitals_checked: u32,
+    /// Units taken by a move (R-UNIT-06/07).
+    taken: u32,
+    /// Rival capitals entered (R-CAP-01).
+    capitals_captured: u32,
+    /// Territories that lost their capital and found no site for a new one (R-CAP-02).
+    dissolved: u32,
+    /// Units starved by upkeep (R-UNIT-03).
+    starved: u32,
+    /// Towns fed at an `EndTurn` (R-ECO-04).
+    towns_fed: u32,
+    /// Towns left unfed at an `EndTurn` (R-ECO-04).
+    towns_unfed: u32,
+    /// Games won by the last capital (R-VIC-01).
+    won_by_capitals: u32,
+    /// Games won by the land majority (R-VIC-02).
+    won_by_majority: u32,
+    /// Commands refused with `GameOver` once the match was over.
+    after_the_end: u32,
+}
+
+impl Tally {
+    fn add(&mut self, o: Tally) {
+        self.accepted += o.accepted;
+        self.refused += o.refused;
+        self.capitals_checked += o.capitals_checked;
+        self.taken += o.taken;
+        self.capitals_captured += o.capitals_captured;
+        self.dissolved += o.dissolved;
+        self.starved += o.starved;
+        self.towns_fed += o.towns_fed;
+        self.towns_unfed += o.towns_unfed;
+        self.won_by_capitals += o.won_by_capitals;
+        self.won_by_majority += o.won_by_majority;
+        self.after_the_end += o.after_the_end;
+    }
+
+    /// Counts what the accepted `cmd` did, from `before`, `after` and its `events`.
+    fn count(
+        &mut self,
+        before: &GameState,
+        after: &GameState,
+        board: &dyn Board,
+        cmd: Command,
+        events: &[Event],
+    ) {
+        self.accepted += 1;
+        for e in events {
+            match e {
+                Event::UnitDied {
+                    cause: DeathCause::Captured,
+                    ..
+                } => self.taken += 1,
+                Event::UnitDied {
+                    cause: DeathCause::Starved,
+                    ..
+                } => self.starved += 1,
+                Event::TownUnfed { .. } => self.towns_unfed += 1,
+                _ => {}
+            }
+        }
+        match cmd {
+            Command::MoveUnit { to, .. }
+                if before.tile(to).cover == Cover::Capital
+                    && before.tile(to).owner != Some(before.current) =>
+            {
+                self.capitals_captured += 1;
+                if !events
+                    .iter()
+                    .any(|e| matches!(e, Event::CapitalMoved { .. }))
+                {
+                    self.dissolved += 1;
+                }
+            }
+            Command::EndTurn => {
+                // Every town of a territory with a capital is fed or reported unfed; covers do
+                // not change at `EndTurn`.
+                let towns: u32 = territories(before, board)
+                    .iter()
+                    .filter(|t| t.owner == before.current && t.capital.is_some())
+                    .map(|t| {
+                        t.tiles
+                            .iter()
+                            .filter(|id| before.tile(**id).cover == Cover::Town)
+                            .count() as u32
+                    })
+                    .sum();
+                let unfed = events
+                    .iter()
+                    .filter(|e| matches!(e, Event::TownUnfed { .. }))
+                    .count() as u32;
+                self.towns_fed += towns.saturating_sub(unfed);
+                if let Some(w) = after.winner {
+                    if after.living_factions() == [w] {
+                        self.won_by_capitals += 1;
+                    } else {
+                        self.won_by_majority += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Plays `steps` from `setup` and checks every invariant after every step, then replays the
-/// log.
-fn play(setup: &Setup, steps: &[Step]) -> Result<(), TestCaseError> {
+/// log. Returns what the game reached.
+fn play(setup: &Setup, steps: &[Step]) -> Result<Tally, TestCaseError> {
     let (board, start) = setup.build();
     let report = |v: Vec<String>| v.join("\n  ");
     let mut settled = true;
+    let mut tally = Tally::default();
     let initial = check_state(&start, &board, settled);
     prop_assert!(initial.is_empty(), "start position:\n  {}", report(initial));
 
@@ -881,6 +1029,7 @@ fn play(setup: &Setup, steps: &[Step]) -> Result<(), TestCaseError> {
                 state == before,
                 "step {i}: {cmd:?} after the match changed the state"
             );
+            tally.after_the_end += 1;
             continue;
         }
         // Every listed command is accepted (R-UI-01/02 and the AI rely on it).
@@ -926,6 +1075,11 @@ fn play(setup: &Setup, steps: &[Step]) -> Result<(), TestCaseError> {
                     "step {i}, {cmd:?}:\n  {}",
                     report(broken)
                 );
+                tally.count(&before, &state, &board, cmd, &events);
+                tally.capitals_checked += u32::from(settled);
+                // TODO(#29): once play has resolved every unsettled territory (captured,
+                // dissolved or claimed away), the one-capital check is armed again.
+                settled = settled || one_capital_each(&state, &board);
                 log.push((cmd, events, state.clone()));
             }
             Err(e) => {
@@ -937,6 +1091,7 @@ fn play(setup: &Setup, steps: &[Step]) -> Result<(), TestCaseError> {
                     state == before,
                     "step {i}: refused {cmd:?} ({e}) changed the state"
                 );
+                tally.refused += 1;
             }
         }
     }
@@ -957,11 +1112,19 @@ fn play(setup: &Setup, steps: &[Step]) -> Result<(), TestCaseError> {
             "replayed command {i} ({cmd:?}) reached another state"
         );
     }
-    Ok(())
+    Ok(tally)
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(CASES))]
+    // Failing cases are saved beside the other cl-rules regressions and replayed first; the
+    // default location needs a `src/lib.rs` beside the test, which an integration test lacks.
+    #![proptest_config(ProptestConfig {
+        cases: CASES,
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+            "proptest-regressions/invariants.txt",
+        ))),
+        ..ProptestConfig::default()
+    })]
 
     /// R-STAT-02, R-TURN-01/02, R-CAP-01/02, R-UNIT-03/04/10, R-STAT-01 and `legal_commands`
     /// under random play: see the module documentation.
@@ -971,6 +1134,54 @@ proptest! {
         steps in prop::collection::vec(arb_step(), STEPS),
     ) {
         play(&setup, &steps)?;
+    }
+}
+
+/// Games of the fixed-seed coverage guard: enough that every counter below clears its floor by a
+/// wide margin, few enough to add well under a second to the run.
+const FIXED_GAMES: u32 = 48;
+
+/// The property test above draws fresh games on every run, so it can say nothing about what
+/// they reach. This plays [`FIXED_GAMES`] games from proptest's deterministic RNG through the
+/// same checks and asserts that they reach every rule the invariants guard, often: otherwise a
+/// change to the generators (or to the rules) could leave the checks passing on games that never
+/// capture, starve, feed a town or end. The floors are about a third of what the fixed games
+/// reach today, so they only trip when a generator really stops reaching a rule.
+#[test]
+fn r_stat_02_fixed_games_reach_every_rule() {
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let games = (arb_setup(), prop::collection::vec(arb_step(), STEPS));
+    let mut total = Tally::default();
+    for game in 0..FIXED_GAMES {
+        let (setup, steps) = games
+            .new_tree(&mut runner)
+            .expect("the generators never reject")
+            .current();
+        match play(&setup, &steps) {
+            Ok(tally) => total.add(tally),
+            Err(e) => panic!("fixed game {game} broke an invariant: {e}\n{setup:?}"),
+        }
+    }
+    println!("{total:#?}");
+    let floors = [
+        ("accepted", total.accepted, 2_000),
+        ("refused", total.refused, 300),
+        ("capitals_checked", total.capitals_checked, 1_000),
+        ("taken", total.taken, 100),
+        ("capitals_captured", total.capitals_captured, 60),
+        ("dissolved", total.dissolved, 10),
+        ("starved", total.starved, 40),
+        ("towns_fed", total.towns_fed, 300),
+        ("towns_unfed", total.towns_unfed, 300),
+        ("won_by_capitals", total.won_by_capitals, 1),
+        ("won_by_majority", total.won_by_majority, 4),
+        ("after_the_end", total.after_the_end, 300),
+    ];
+    for (name, reached, floor) in floors {
+        assert!(
+            reached >= floor,
+            "the fixed games reach {name} only {reached} times, under the floor {floor}: {total:#?}"
+        );
     }
 }
 

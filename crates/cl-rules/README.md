@@ -46,8 +46,13 @@ random games on small hex boards (sea, rim or wrap, two to four factions) from `
 ids (victory included: who wins by which rule, streaks, nothing accepted after the match):
 listed commands are accepted and accepted ones listed, refusals leave the state unchanged,
 the events fold to the new state, and replaying the log reproduces every state and event
-(R-STAT-02). Until split and merge land (#29) it checks one capital per territory only up to a
-game's first split or merge. `insta` snapshots of scripted games once the move rules land.
+(R-STAT-02). Each run draws new games; failing cases are saved in
+`proptest-regressions/invariants.txt` and replayed first. A second test plays 48 games from a fixed
+seed and asserts floors on what they reach (captures, capital captures, dissolutions, starvation,
+fed and unfed towns, both victories), so a generator that stops reaching a rule fails. Until split
+and merge land (#29) one capital per territory is not checked between a split or merge and the
+moment every territory holds one capital again. `insta` snapshots of scripted games once the move
+rules land.
 
 ## Non-goals
 Turn orchestration, undo, replays (`cl-session`), AI (`cl-ai`), level parsing (`cl-level`).
