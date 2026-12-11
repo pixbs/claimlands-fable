@@ -10,7 +10,9 @@ no desktop binary. Local runs use the web build.
 | Item | Role | Status |
 |---|---|---|
 | `App` (`winit::application::ApplicationHandler`) | Window, GPU init (async on the web), resize, redraw, input, egui events | ported |
-| `Planet` | The ported builders assembled once and drawn every frame, the cloud decks included | ported |
+| `Planet` | The ported builders assembled once and drawn every frame, the cloud decks included; `Planet::update` re-uploads only what a change rebuilt | ported |
+| `World`, `Rebuilt` | The CPU side of the planet: snapshot, frames, atlas, terrain and cover. `World::update` runs only the planned builders and reports which parts it replaced | ported |
+| `Dirty`, `Build` | Tiles whose level, cover or owner changed, from rule `Event`s, direct calls (sculpting has no event) or `Dirty::between` two snapshots (undo); `Dirty::plan` lists the prototype's routines for them | ported (tint and border run with #16) |
 | `Backdrop` | The space pass: vignette and stars, rebuilt when the target size changes, drawn before the depth clear | ported |
 | `Camera`, `Trackball` | fov 38°, distance 1.35–6 from 3.3; trackball spin, flick inertia, wheel and pinch | ported |
 | `start()` (wasm) | Installs panic and log hooks, appends the canvas, spawns the event loop | ported |
@@ -20,7 +22,7 @@ no desktop binary. Local runs use the web build.
 | Surf clock | section 8 | ported |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
-| Scene sync from `cl-session` events; star and cloud-drift clocks | sections 5, 8 | issues M1, M3 |
+| Star and cloud-drift clocks | sections 5, 8 | issues M1, M3 |
 
 ## Invariants
 - The frame is drawn only on `RedrawRequested`; nothing blocks the event loop on the web.
@@ -38,6 +40,17 @@ no desktop binary. Local runs use the web build.
 - The see-through hole tracks the camera's distance, not a clock, so it is set every frame beside
   the model rather than on the animation clocks. The camera stays on `+z`, so the opening always
   faces the viewer and only its width and depth change.
+- An update reaches the same state as a rebuild from scratch. The plan is the prototype's
+  (hex-planet.html 2617–2700), merged over a batch:
+
+  | Change | Routines, in order |
+  |---|---|
+  | owner | `paintTile` on the tile, `rebuildBorder` |
+  | cover | `ground.repaint` of the tile and its ring, `refreshCover`, `rebuildBorder` |
+  | level | `computeTileFrames`, `ground.refresh` around the tile, `buildMesh`, `paintTile` on every owned tile, `refreshCover`, `rebuildBorder` |
+
+  Unit, turn, treasury and victory events dirty nothing here. The atmosphere and the cloud decks
+  sit at fixed heights and are never rebuilt.
 - A frame is two passes into one target: the backdrop clears the colour and writes no depth, then
   the depth clear starts the planet, so nothing behind the planet can ever occlude it.
 - The halo belongs to the planet's pass rather than to the backdrop's: the trackball never reaches
@@ -48,8 +61,12 @@ no desktop binary. Local runs use the web build.
 ## Testing
 The camera and trackball are unit tested: the zoom range and its wheel and pinch ratios, the basis
 `spinBy` reads out of the camera, that the planet stays inside the depth range across the whole zoom
-range, and that a flick decays to a stop without the orientation drifting off unit length. The rest
-is reviewed on the preview against `/reference/`. Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI; behaviour is
+range, and that a flick decays to a stop without the orientation drifting off unit length. `Dirty` is
+unit tested per `Event` variant and per batch. `World` is tested against `World::build` of the
+same snapshot: each cover kind, sinking and raising a tile, rule events from a `cl-session` match,
+an undo through `Dirty::between`, and a property test over random batches of level, cover and
+owner edits. The GPU half of `Planet::update` and the rest are reviewed on the preview against
+`/reference/`. Compiles for `wasm32-unknown-unknown`, `aarch64-linux-android` and `aarch64-apple-ios` in CI; behaviour is
 reviewed on the web preview and, from M1, by the screenshot regression test.
 
 ## Non-goals
