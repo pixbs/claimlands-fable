@@ -11,7 +11,8 @@ const TEXT_ROWS: usize = 4;
 const TEXT_MAX_HEIGHT: f32 = 120.0;
 /// Width of the panel in points; the text box and the scrubber fill it.
 const PANEL_WIDTH: f32 = 360.0;
-/// Gap between the panel and the bottom edge of the screen, matching the HUD's corner margin.
+/// Gap between the panel and the screen's bottom-right corner, matching the HUD's corner margin;
+/// that corner keeps it clear of the debug controls on the bottom left.
 const MARGIN: f32 = 12.0;
 
 /// The loaded recording as the controls show it; the app fills it each frame.
@@ -100,7 +101,7 @@ impl ReplayPanel {
         egui::Window::new("replay")
             .title_bar(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -MARGIN))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-MARGIN, -MARGIN))
             .show(ctx, |ui| {
                 ui.set_width(PANEL_WIDTH);
                 ui.label(egui::RichText::new("REPLAY").size(11.0).color(theme::TEXT));

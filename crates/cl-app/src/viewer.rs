@@ -24,6 +24,8 @@ pub struct Viewer {
     /// The autoplay rate, kept across loads so the player sets it once.
     speed: Speed,
     pasted: ClipboardSlot,
+    /// The replay's world as last handed to the scene; `None` until a loaded recording is shown.
+    shown: Option<WorldSnapshot>,
 }
 
 /// `0.5/s`: an autoplay rate as the HUD labels it.
@@ -70,12 +72,18 @@ impl Viewer {
         })
     }
 
-    /// The world to show and its tiling when they differ from `shown`; `None` when the view is up
-    /// to date or nothing is loaded.
-    pub fn changed_world(&self, shown: &WorldSnapshot) -> Option<(HexSphere, WorldSnapshot)> {
+    /// The replay's world and its tiling when it changed since this last returned it, so the scene
+    /// follows the replay and is otherwise left alone: the size slider and the click modes can
+    /// still change what is on screen between two moves of the replay. `None` when nothing moved
+    /// or nothing is loaded.
+    pub fn take_change(&mut self) -> Option<(HexSphere, WorldSnapshot)> {
         let r = self.replay.as_ref()?;
         let world = r.snapshot();
-        (world != *shown).then(|| (r.session().board().clone(), world))
+        if self.shown.as_ref() == Some(&world) {
+            return None;
+        }
+        self.shown = Some(world.clone());
+        Some((r.session().board().clone(), world))
     }
 
     /// Picks up a finished clipboard read: the text goes into the box and is loaded.
@@ -146,6 +154,8 @@ impl Viewer {
                 panel.text = r.recording().to_string();
                 panel.message = Some(format!("loaded {} commands", r.len()));
                 self.replay = Some(r);
+                // A fresh load is shown even when its start looks like the last world shown.
+                self.shown = None;
             }
             Err(e) => panel.message = Some(e.to_string()),
         }
@@ -205,10 +215,12 @@ mod tests {
     #[test]
     fn r_stat_02_controls_drive_the_replay() {
         let (mut v, mut p) = loaded();
-        let shown = v.replay().unwrap().snapshot();
+        let (_, start) = v.take_change().expect("a load is shown");
+        assert_eq!(v.take_change(), None, "nothing moved since");
         v.act(ReplayAction::StepForward, &mut p);
         assert_eq!(v.info().unwrap().last.as_deref(), Some("R field 1"));
-        assert!(v.changed_world(&shown).is_some(), "the field shows");
+        let (_, field) = v.take_change().expect("the field shows");
+        assert_ne!(field, start);
         v.act(ReplayAction::ToEnd, &mut p);
         assert_eq!(v.info().unwrap().position, 3);
         v.act(ReplayAction::StepBack, &mut p);
@@ -217,7 +229,7 @@ mod tests {
         assert_eq!(v.info().unwrap().position, 1);
         v.act(ReplayAction::ToStart, &mut p);
         assert_eq!(v.info().unwrap().position, 0);
-        assert_eq!(v.changed_world(&shown), None);
+        assert_eq!(v.take_change().map(|(_, w)| w), Some(start));
         v.act(ReplayAction::SetSpeed(0), &mut p);
         v.act(ReplayAction::SetSpeed(99), &mut p);
         v.act(ReplayAction::TogglePlay, &mut p);
@@ -227,9 +239,11 @@ mod tests {
         v.tick(2000.0);
         let info = v.info().unwrap();
         assert_eq!((info.position, info.speed, info.playing), (1, 0, true));
-        // The rate outlives the recording it was set on.
+        // The rate outlives the recording it was set on, and a reload is shown again.
+        v.take_change();
         v.act(ReplayAction::Load(text()), &mut p);
         assert_eq!(v.info().unwrap().speed, 0);
+        assert!(v.take_change().is_some());
     }
 
     #[test]
@@ -269,6 +283,6 @@ mod tests {
             v.act(a, &mut p);
         }
         assert!(v.info().is_none());
-        assert_eq!(v.changed_world(&WorldSnapshot::new(2, 0)), None);
+        assert_eq!(v.take_change(), None);
     }
 }

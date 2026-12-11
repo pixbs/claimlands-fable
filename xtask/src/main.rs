@@ -2,7 +2,9 @@
 //! commands locally and in CI. `AGENTS.md` lists when to run which.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod level;
 mod lint;
+mod screenshot;
 mod tools;
 mod web;
 mod work;
@@ -55,6 +57,20 @@ enum Cmd {
         #[arg(long, default_value = "dist")]
         dir: PathBuf,
     },
+    /// Render `dist/` in headless Chromium (software WebGPU, fixed world, camera and clock) into
+    /// `target/screenshot/actual/`; `--check` compares with `fixtures/baseline/`.
+    Screenshot {
+        /// Compare with the baselines and fail above the tolerance in docs/testing.md; diffs go to
+        /// `target/screenshot/diff/`.
+        #[arg(long, conflicts_with = "update")]
+        check: bool,
+        /// Replace the baselines with this render (the PR then needs the `visual-change` label).
+        #[arg(long)]
+        update: bool,
+        /// Directory to serve.
+        #[arg(long, default_value = "dist")]
+        dir: PathBuf,
+    },
     /// Build the Android library (`cargo ndk`) and, when Gradle is available, the debug APK.
     Android {
         /// Release build.
@@ -81,6 +97,11 @@ enum Cmd {
         /// Branch slug; derived from the issue title when omitted.
         #[arg(long)]
         slug: Option<String>,
+    },
+    /// Write, edit, check and inspect level strings (`docs/design/level-format.md`).
+    Level {
+        #[command(subcommand)]
+        cmd: Box<level::LevelCmd>,
     },
     /// Scaffold a crate under `crates/` from the template.
     NewCrate {
@@ -122,11 +143,20 @@ fn main() -> Result<()> {
         }
         Cmd::Web { debug } => web::build(&sh, !debug),
         Cmd::Serve { port, dir } => web::serve(&dir, port),
+        Cmd::Screenshot { check, update, dir } => {
+            let mode = match (check, update) {
+                (true, _) => screenshot::Mode::Check,
+                (_, true) => screenshot::Mode::Update,
+                _ => screenshot::Mode::Render,
+            };
+            screenshot::run(&sh, mode, &dir)
+        }
         Cmd::Android { release } => tools::android(&sh, release),
         Cmd::Ios { release } => tools::ios(&sh, release),
         Cmd::Next => work::next(&sh),
         Cmd::Take { number } => work::take(&sh, number),
         Cmd::Worktree { number, slug } => work::worktree(&sh, number, slug),
+        Cmd::Level { cmd } => level::run(*cmd),
         Cmd::NewCrate { name } => tools::new_crate(&sh, &name),
         Cmd::NewAdr { title } => tools::new_adr(&sh, &title),
     }

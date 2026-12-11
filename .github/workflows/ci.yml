@@ -102,3 +102,69 @@ jobs:
           name: web-dist
           path: dist
           retention-days: 14
+
+  screenshot:
+    name: screenshot regression
+    needs: web
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: xtask/screenshot/package-lock.json
+      # The Playwright version pinned there fixes the Chromium build, and with it every pixel.
+      - run: npm ci --prefix xtask/screenshot
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('xtask/screenshot/package-lock.json') }}
+      - run: npx --prefix xtask/screenshot playwright install --with-deps chromium-headless-shell
+      - uses: actions/download-artifact@v7
+        with:
+          name: web-dist
+          path: dist
+      - name: compare with fixtures/baseline
+        run: cargo xtask screenshot --check
+      - name: summary
+        if: always()
+        run: |
+          if [ -f target/screenshot/summary.md ]; then
+            { echo "### screenshot regression"; cat target/screenshot/summary.md; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: upload baseline, actual and diff
+        id: upload
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshot
+          path: target/screenshot
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: comment
+        if: always() && github.event_name == 'pull_request' && steps.upload.outputs.artifact-url != ''
+        env:
+          RESULT: ${{ job.status }}
+          ARTIFACT: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          {
+            echo "### screenshot regression: $RESULT"
+            [ -f target/screenshot/summary.md ] && cat target/screenshot/summary.md
+            echo
+            echo "Baseline, actual and diff PNGs: $ARTIFACT"
+            echo
+            echo 'An intended change: run `cargo xtask screenshot --update` (or copy `actual/*.png` from the artifact into `fixtures/baseline/`), commit, and label the PR `visual-change` (docs/testing.md).'
+          } > screenshot-comment.md
+      - if: always() && github.event_name == 'pull_request' && steps.upload.outputs.artifact-url != ''
+        uses: marocchino/sticky-pull-request-comment@v3
+        with:
+          header: screenshot
+          path: screenshot-comment.md
