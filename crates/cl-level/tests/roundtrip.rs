@@ -297,7 +297,9 @@ proptest! {
     fn parse_never_panics_and_what_it_accepts_round_trips(text in level_text()) {
         if let Ok(level) = Level::parse(&text) {
             prop_assert!(!text.split(';').any(str::is_empty), "empty field accepted in {}", text);
-            prop_assert!(!text.contains(",,") && !text.contains("=,"), "empty entry accepted in {}", text);
+            let empty_piece = [",,", "=,", ":,", ",;"].iter().any(|p| text.contains(p))
+                || text.trim_end().ends_with(',');
+            prop_assert!(!empty_piece, "empty entry or property accepted in {}", text);
             let canonical = level.to_string();
             prop_assert_eq!(Level::parse(&canonical), Ok(level.clone()), "{}", canonical);
             prop_assert!(level.validate().is_ok());
