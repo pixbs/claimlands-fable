@@ -27,6 +27,7 @@ and the web bundle, so it is its own command rather than part of `check`.
 | `pixelart/` | PNGs of every texture the prototype draws, plus sampler settings | texel-exact |
 | `scenery/` | per builder: attribute lengths, `sha256` of the `f32` bytes, first 64 floats, a stride sample | exact hash |
 | `constants.json` | every top-level prototype constant | exact |
+| `designs/` | capital plans and castle parts from the approved design pack (`reference/harness/designs.mjs`) | exact |
 
 Rules: never edit fixtures by hand; regenerate with `cargo xtask fixtures` only when the harness
 changed; a fixture diff in a PR needs the `visual-change` label and a reason. The reference file is
@@ -84,9 +85,14 @@ cargo xtask screenshot --update
 
 Or download the `screenshot` artifact of the failing CI run and copy its `actual/*.png` into
 `fixtures/baseline/`. Commit the PNGs (GitHub shows the before and after side by side) and label the
-PR `visual-change`: `policy` fails a PR that touches `fixtures/baseline/` without that label. A PR
-that merges after another visual change re-renders on top of it, so after merging `main` run the
-update again rather than resolving PNG conflicts by hand.
+PR `visual-change`: `policy` fails a PR that touches `fixtures/baseline/` without that label.
+
+A PR that changes what the web build renders (scene, HUD, panels, default camera or world) updates
+the baselines in the same PR. Render them only after merging current `main` into the branch, and
+render again after every later merge of `main`: a baseline rendered on a branch that lacks another
+merged change does not match `main` once both land, even when each PR was green on its own. That is
+how #104 left `main` red: its baselines predated #106 (#123). Never resolve PNG conflicts by hand;
+take either side, merge, and re-render on top.
 
 ## Writing tests
 

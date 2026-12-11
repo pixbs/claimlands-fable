@@ -24,6 +24,8 @@ whole match as a `Recording` (level string + commands) that replays deterministi
 
 ## Testing
 Unit tests on tiny levels (`seed=0` plus explicit tiles) for undo, replay and AI turns.
+`tests/campaign.rs` starts every campaign level: one capital and starting treasury per faction, the
+human and AI players, one full round, and its replay.
 
 ## Non-goals
 Rendering, input, networking (multiplayer arrives later as another command source).

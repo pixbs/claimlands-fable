@@ -111,9 +111,9 @@ pub enum Event {
         /// Why.
         cause: DeathCause,
     },
-    /// A capital was founded or moved.
+    /// A capital was founded or moved (R-CAP-02); its treasury is now keyed by `to`.
     CapitalMoved {
-        /// Previous capital tile, if any.
+        /// Previous capital tile whose treasury moved along; `None` for a new treasury.
         from: Option<TileId>,
         /// New capital tile.
         to: TileId,
