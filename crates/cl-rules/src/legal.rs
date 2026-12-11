@@ -238,6 +238,51 @@ mod tests {
     }
 
     #[test]
+    fn legal_commands_include_takes_and_capital_captures() {
+        // Red owns 0 with a capital. Yellow owns 1–4: a town on 1, its capital on 2, a pawn on
+        // 3 and a warrior on 4. Tiles 5 and 6 are free unowned land.
+        let board = GraphBoard::flower();
+        let mut state = land(&board);
+        own(&mut state, Faction::Red, &[0]);
+        own(&mut state, Faction::Yellow, &[1, 2, 3, 4]);
+        capital(&mut state, 0, 0);
+        capital(&mut state, 2, 0);
+        state.tile_mut(TileId(1)).cover = Cover::Town;
+        put(&mut state, 3, UnitKind::Pawn, Faction::Yellow);
+        put(&mut state, 4, UnitKind::Warrior, Faction::Yellow);
+        let moves = |state: &GameState| -> Vec<Command> {
+            legal_commands(state, &board)
+                .into_iter()
+                .filter(|c| matches!(c, Command::MoveUnit { .. }))
+                .collect()
+        };
+
+        put(&mut state, 0, UnitKind::Pawn, Faction::Red);
+        assert_eq!(
+            moves(&state),
+            vec![mv(0, 5), mv(0, 6)],
+            "a pawn takes nothing"
+        );
+
+        // R-UNIT-06 and R-CAP-01: a warrior enters the town and the capital and takes the
+        // pawn, never the warrior.
+        state.tile_mut(TileId(0)).unit.as_mut().unwrap().kind = UnitKind::Warrior;
+        assert_eq!(
+            moves(&state),
+            vec![mv(0, 1), mv(0, 2), mv(0, 3), mv(0, 5), mv(0, 6)]
+        );
+        // R-UNIT-07: a knight takes any enemy unit.
+        state.tile_mut(TileId(0)).unit.as_mut().unwrap().kind = UnitKind::Knight;
+        assert_eq!(
+            moves(&state),
+            vec![mv(0, 1), mv(0, 2), mv(0, 3), mv(0, 4), mv(0, 5), mv(0, 6)]
+        );
+        for cmd in moves(&state) {
+            assert!(accepted(&state, &board, cmd), "{cmd:?}");
+        }
+    }
+
+    #[test]
     fn legal_commands_build_on_empty_tiles_only_while_affordable() {
         let board = GraphBoard::flower();
         let mut state = land(&board);
