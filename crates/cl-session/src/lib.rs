@@ -8,6 +8,12 @@ use cl_model::{Faction, WorldSnapshot};
 use cl_rules::{Command, Event, GameState, RuleError, Settings, VictoryRule, apply};
 use serde::{Deserialize, Serialize};
 
+mod replay;
+mod text;
+
+pub use replay::{KEYFRAME_GAP, Replay, STALL_MICROS, Speed};
+pub use text::{MAX_COMMANDS, RECORDING_TAG, RecordingError, RecordingErrorKind, command_line};
+
 /// Most commands an AI faction issues in one turn before the session ends the turn for it, so an
 /// AI turn ends whatever the policy does. Every command but `EndTurn` spends gold or a unit's
 /// action, so a turn is finite anyway; the cap keeps a very rich faction from stalling the app.
@@ -37,6 +43,16 @@ pub enum SessionError {
     /// The level line is invalid.
     #[error("level: {0}")]
     Level(#[from] LevelError),
+    /// A recorded command belongs to a faction whose turn it is not.
+    #[error("replay: command {index} is {}'s, but it is {}'s turn", found.name(), expected.name())]
+    OutOfTurn {
+        /// Position in the recording.
+        index: usize,
+        /// Faction whose turn it is.
+        expected: Faction,
+        /// Faction the recording gives the command to.
+        found: Faction,
+    },
     /// A recorded command was refused on replay.
     #[error("replay: command {index} ({command:?}) refused: {error}")]
     Replay {
@@ -104,23 +120,54 @@ impl Session {
     pub fn replay(recording: &Recording) -> Result<Session, SessionError> {
         let level = Level::parse(&recording.level)?;
         let mut session = Session::start(level)?;
-        for (index, &(faction, command)) in recording.commands.iter().enumerate() {
-            if session.state.current != faction {
-                return Err(SessionError::Replay {
+        session.apply_recorded(&recording.commands, |_, _| {})?;
+        Ok(session)
+    }
+
+    /// Applies recorded commands in order, checking each is its faction's turn, and hands
+    /// `turn_started` the index of the next command and the state after every `EndTurn`.
+    fn apply_recorded(
+        &mut self,
+        commands: &[(Faction, Command)],
+        mut turn_started: impl FnMut(usize, &GameState),
+    ) -> Result<(), SessionError> {
+        for (index, &(faction, command)) in commands.iter().enumerate() {
+            if self.state.current != faction {
+                return Err(SessionError::OutOfTurn {
                     index,
-                    command,
-                    error: RuleError::NotYetImplemented("R-TURN-01"),
+                    expected: self.state.current,
+                    found: faction,
                 });
             }
-            session
-                .apply(command)
-                .map_err(|error| SessionError::Replay {
-                    index,
-                    command,
-                    error,
-                })?;
+            self.apply(command).map_err(|error| SessionError::Replay {
+                index,
+                command,
+                error,
+            })?;
+            if command == Command::EndTurn {
+                turn_started(index + 1, &self.state);
+            }
         }
-        Ok(session)
+        Ok(())
+    }
+
+    /// Puts the match back at the start of a turn: `turn_start` is the state then and `log` every
+    /// command before it. What [`Session::undo`] does inside one turn, for any turn.
+    ///
+    /// `log` and the current log are prefixes of one match, so only the tail where they differ in
+    /// length is touched: a step across a turn boundary costs a state copy, not a log copy.
+    fn rewind(&mut self, turn_start: GameState, log: &[(Faction, Command)]) {
+        let shared = self.log.len().min(log.len());
+        debug_assert_eq!(
+            self.log[..shared],
+            log[..shared],
+            "rewinding within the same match"
+        );
+        self.log.truncate(shared);
+        self.log.extend_from_slice(&log[shared..]);
+        self.state = turn_start.clone();
+        self.turn_start = turn_start;
+        self.since_turn_start.clear();
     }
 
     /// The level the match runs on.

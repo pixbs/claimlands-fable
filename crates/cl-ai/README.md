@@ -39,11 +39,12 @@ reads the `GameState` and `Board` and returns the next `Command`. Policies only 
 Legality of every command a policy emits over scripted multi-turn duels and random positions;
 determinism across two runs and independence from earlier turns; ending the turn when only `EndTurn`
 is legal, when nothing scores above it, after the command cap, or once the match is over; hostility 0
-and 100; every legal command reachable for tier 1. For tier 2, one constructed position per scoring
-term in which that term decides (claims, towns, upkeep shortfall, threatened units, capital guard,
-idle units, captures by hostility, eliminating a rival), tie-breaking, and the equivalence property
-tests above. Whole matches on random levels and tier 2 against tier 1 run in
-`cl-session/tests/ai_match.rs` and `cl-session/tests/ai_strength.rs`.
+and 100. For tier 1, every legal command reachable, uniform picks and the attack rate checked by
+chi-square over thousands of draws, and distinct streams for every seat and turn. For tier 2, one
+constructed position per scoring term in which that term decides (claims, towns, upkeep shortfall,
+threatened units, capital guard, idle units, captures by hostility, eliminating a rival),
+tie-breaking, and the equivalence property tests above. Whole matches on random levels and tier 2
+against tier 1 run in `cl-session/tests/ai_match.rs` and `cl-session/tests/ai_strength.rs`.
 
 ## Non-goals
 Turn orchestration (`cl-session`), rule evaluation (`cl-rules`), difficulty curves of the campaign (level data).
