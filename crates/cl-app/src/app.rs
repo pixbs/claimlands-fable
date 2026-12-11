@@ -27,6 +27,7 @@ use crate::planet::{Layers, Planet, Shared};
 use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
 use crate::space::Backdrop;
 use crate::time::now_ms;
+use crate::viewer::Viewer;
 use crate::world::World;
 
 /// The prototype's clear colour behind the space pass ([`cl_scenery::SKY_RIM`]), as raw 0–1 values.
@@ -179,6 +180,19 @@ pub struct App {
     keys: Vec<Intent>,
     /// The modifier keys held now.
     modifiers: ModifiersState,
+    /// The replay viewer: the loaded recording, its autoplay and its clipboard traffic.
+    viewer: Viewer,
+    /// The worlds a replay on screen replaced, put back when the viewer closes; `None` while no
+    /// replay is on screen.
+    live: Option<Live>,
+}
+
+/// What the scene showed before a replay took it over.
+struct Live {
+    /// The size on show.
+    active: u8,
+    /// Each size the replay drew on, with the world it had then; `None` for a size not built yet.
+    worlds: BTreeMap<u8, Option<cl_model::WorldSnapshot>>,
 }
 
 /// A tap waiting for the next frame.
@@ -281,6 +295,8 @@ impl App {
             game: None,
             keys: Vec::new(),
             modifiers: ModifiersState::empty(),
+            viewer: Viewer::default(),
+            live: None,
         }
     }
 
@@ -488,6 +504,10 @@ impl App {
     /// The prototype's `regenTerrain`: the current size regrown from a new seed. Its edits do not
     /// survive.
     fn reroll(&mut self, gpu: &Gpu) {
+        // A replay on screen holds the world, as it does for edits.
+        if self.live.is_some() {
+            return;
+        }
         let seed = reroll_seed(&mut self.reroll);
         self.build(gpu, self.active, seed);
         self.show(gpu, self.active);
@@ -557,8 +577,12 @@ impl App {
         }
     }
 
-    /// Starts a match on the first campaign level, on a planet of its own.
+    /// Starts a match on the first campaign level, on a planet of its own. Not while a replay is
+    /// on screen: the replay holds the scene, as it does against edits, until its viewer closes.
     fn play(&mut self, gpu: &Gpu) {
+        if self.live.is_some() {
+            return;
+        }
         let Some(level) = Level::campaign().into_iter().next().map(|c| c.level) else {
             return;
         };
@@ -656,7 +680,13 @@ impl App {
 
     /// Runs `edit` on the snapshot of the world on show, then rebuilds and uploads what the
     /// tiles it changed reach.
+    ///
+    /// Nothing changes while a replay is on screen: the world shown is the recording's, and the
+    /// live world it replaced comes back untouched when the viewer closes.
     fn edit(&mut self, gpu: &Gpu, edit: impl FnOnce(&mut cl_model::WorldSnapshot)) {
+        if self.live.is_some() {
+            return;
+        }
         let (Some(renderer), Some(planet)) =
             (self.renderer.as_mut(), self.planets.get_mut(&self.active))
         else {
@@ -667,6 +697,115 @@ impl App {
         let dirty = Dirty::between(&planet.world().snapshot, &next);
         if !dirty.is_clean() {
             planet.update(renderer, &gpu.device, &gpu.queue, next, &dirty);
+        }
+    }
+
+    /// Brings the scene to the replay's world when the replay moved. On the world already built for
+    /// its size the change goes through [`Planet::update`] with the tiles [`Dirty::between`] finds,
+    /// the path an undo takes, so a step either way rebuilds only what it touched. A recording on
+    /// another world (seed) replaces that size's world, as "New continents" does, and is shown.
+    fn sync_replay(&mut self, gpu: &Gpu) {
+        let Some((sphere, snapshot)) = self.viewer.take_change() else {
+            return;
+        };
+        // The replay draws on the generated worlds' planets, which a match's planet would hide:
+        // a replay taking the scene ends the match, as the world edits do.
+        self.leave(gpu);
+        let n = snapshot.frequency;
+        let before = self.planets.get(&n).map(|p| p.world().snapshot.clone());
+        let live = self.live.get_or_insert_with(|| Live {
+            active: self.active,
+            worlds: BTreeMap::new(),
+        });
+        live.worlds.entry(n).or_insert(before);
+        let same_world = self
+            .planets
+            .get(&n)
+            .is_some_and(|p| p.world().snapshot.seed == snapshot.seed);
+        if !same_world {
+            let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref())
+            else {
+                return;
+            };
+            let planet = Planet::new(
+                renderer,
+                &gpu.device,
+                &gpu.queue,
+                Rc::clone(shared),
+                World::build(sphere, snapshot),
+            );
+            self.planets.insert(n, planet);
+            self.show(gpu, n);
+            return;
+        }
+        if n != self.active {
+            self.show(gpu, n);
+        }
+        let (Some(renderer), Some(planet)) = (self.renderer.as_mut(), self.planets.get_mut(&n))
+        else {
+            return;
+        };
+        let dirty = Dirty::between(&planet.world().snapshot, &snapshot);
+        if !dirty.is_clean() {
+            planet.update(renderer, &gpu.device, &gpu.queue, snapshot, &dirty);
+        }
+    }
+
+    /// Puts back what the replay replaced, once the viewer is closed: each world it drew on, by
+    /// the same [`Dirty::between`] path when the seed is the same and rebuilt when not, and the
+    /// size that was on show.
+    fn leave_replay(&mut self, gpu: &Gpu) {
+        let Some(live) = self.live.take() else {
+            return;
+        };
+        for (n, world) in live.worlds {
+            let Some(world) = world else {
+                // Built for the replay alone; the slider builds it afresh when it is asked for.
+                self.planets.remove(&n);
+                continue;
+            };
+            let Some(renderer) = self.renderer.as_mut() else {
+                return;
+            };
+            match self.planets.get_mut(&n) {
+                Some(planet) if planet.world().snapshot.seed == world.seed => {
+                    let dirty = Dirty::between(&planet.world().snapshot, &world);
+                    if !dirty.is_clean() {
+                        planet.update(renderer, &gpu.device, &gpu.queue, world, &dirty);
+                    }
+                }
+                current => {
+                    let sphere = match current {
+                        Some(planet) => planet.world().sphere.clone(),
+                        None => cl_hexsphere::HexSphere::build(n),
+                    };
+                    let Some(shared) = self.shared.as_ref() else {
+                        return;
+                    };
+                    let planet = Planet::new(
+                        renderer,
+                        &gpu.device,
+                        &gpu.queue,
+                        Rc::clone(shared),
+                        World::build(sphere, world),
+                    );
+                    self.planets.insert(n, planet);
+                }
+            }
+        }
+        self.show(gpu, live.active);
+    }
+
+    /// Carries out a replay control. PASTE needs the platform's clipboard, which egui-winit holds
+    /// natively; everything else is the viewer's.
+    fn replay_action(&mut self, action: cl_ui::ReplayAction) {
+        match action {
+            cl_ui::ReplayAction::Paste => {
+                if let Some(egui) = self.egui.as_mut() {
+                    crate::platform::read_clipboard(&mut egui.state, &self.viewer.clipboard_slot());
+                }
+            }
+            action => self.viewer.act(action, &mut self.hud.replay),
         }
     }
 
@@ -757,6 +896,22 @@ impl App {
         self.follow.set_reduced(reduced);
         self.ensure_egui(&window, gpu);
         self.ensure_scene(gpu);
+        self.viewer.poll_clipboard(&mut self.hud.replay);
+        if self.hud.replay_open() {
+            // Autoplay runs on the clock that stands still while the app is paused, as the follow
+            // does, so a replay left playing in a hidden tab resumes where it stood.
+            self.viewer.tick(paced.shown_ms);
+            self.sync_replay(gpu);
+        } else {
+            // A closed viewer does not play, and hands the scene back to the live world; on
+            // opening again it shows the replay where it was left.
+            self.viewer.pause();
+            if self.live.is_some() {
+                self.leave_replay(gpu);
+                self.viewer.reshow();
+            }
+        }
+        let replay_info = self.viewer.info();
         self.apply_taps(gpu, false);
         self.apply_keys(gpu);
         self.step_opponents(gpu);
@@ -867,10 +1022,17 @@ impl App {
         let raw_input = egui.state.take_egui_input(&window);
         let hud = &mut self.hud;
         let mut actions = Vec::new();
+        let mut replay_action = None;
         let output = egui.ctx.run_ui(raw_input, |ctx| {
             actions = hud.ui(ctx, &info);
+            replay_action = hud.replay_ui(ctx, replay_info.as_ref());
         });
         self.hud_input = false;
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                crate::platform::write_clipboard(text, &self.viewer.clipboard_slot());
+            }
+        }
         egui.state
             .handle_platform_output(&window, output.platform_output);
         let clipped = egui.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -922,6 +1084,9 @@ impl App {
         frame.finish();
 
         self.apply_actions(gpu, actions);
+        if let Some(action) = replay_action {
+            self.replay_action(action);
+        }
         self.apply_taps(gpu, true);
         // Sizes not yet shown are built in the background, one a frame and only once the opening
         // world is on screen, so the slider never waits on a size it has not seen. Like the

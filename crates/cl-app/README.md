@@ -28,6 +28,10 @@ no desktop binary. Local runs use the web build.
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
+| `Viewer` | Replay viewer glue (opened from the debug panels' `REPLAY` toggle): `ReplayAction`s to `cl_session::Replay`, the `ReplayInfo` readout, autoplay on the frame clock, and each move of the replay handed to the scene once | done |
+| Replay scene update | A move of the replay goes through `Dirty::between` and `Planet::update` on the world built for its size, so a step either way rebuilds only what it touched; a recording on another seed replaces that size's world and is shown, as "New continents" does | done |
+| `sample::recording()` | The SAMPLE match: Red and Yellow building on the opening planet, scripted while the AI tiers are passive | done |
+| Clipboard | Web: egui's copies go to `navigator.clipboard.writeText` and PASTE reads `readText`, both answering through a slot polled each frame. Android and iOS: egui-winit's in-app clipboard, the only one it has there | done |
 | `Follow`, `App::watch`, `App::following`, `follow::{focus, stops, aim, glide_ms, fit, Rot, Arc}` | R-TURN-04: the camera follows another faction's moves to the sub-camera point | ported |
 | `Game` | A match as the human plays it: the `cl_session::Session`, the `Selection`, `Game::tap` (select, move, deselect), `Game::dispatch` (every human order), `Game::step_ai` (one opponent's whole turn), `Game::view` | game |
 | `Order`, `Action`, `Refusal` | What `Game::dispatch` takes — a `Command`, a purchase on the selection (`Act`), `Undo`, `EndTurn` — and why it refuses one | game |
@@ -39,7 +43,8 @@ no desktop binary. Local runs use the web build.
 ## Playing a match
 Until the main menu (#40) exists, the debug panel's `Match` control starts the first campaign level
 (`Play`) and ends it (`Leave`); the size slider, "New continents" and the clears also leave it, since
-they edit the generated worlds. The match is drawn on a planet of its own, built from the level, and
+they edit the generated worlds. A replay taking the scene ends the match too, and `Play` does
+nothing while a replay holds it. The match is drawn on a planet of its own, built from the level, and
 the generated worlds stay cached behind it.
 
 The selection model and the command dispatch belong to this crate; the HUD only reads and asks.
@@ -80,6 +85,16 @@ The selection model and the command dispatch belong to this crate; the HUD only 
   milliseconds.
 - "New continents" draws its seeds from a `Mulberry32` stream seeded with the opening world's seed
   rather than from `Math.random()`, so the rerolls of a session replay.
+- The replay advances on the paced clock (`Frame::shown_ms`, which stands still while the app is
+  paused), truncated to whole microseconds each frame;
+  `Replay::tick` takes differences of that one clock, so the truncation never accumulates and
+  autoplay keeps its rate at any frame rate.
+- The scene follows the replay only while the viewer is open, and only when the replay moves. While
+  a replay is on screen, click-mode edits, "New continents" and the clear buttons do nothing: the
+  live world is not touched. Closing the viewer (or the debug panels it rides with) pauses autoplay
+  and puts back every world the replay drew on and the size that was on show; opening it again
+  shows the replay where it was left.
+- PASTE refuses a clipboard over `MAX_PASTE_BYTES` before it reaches the text box.
 - The redraw loop is continuous, as the prototype's `requestAnimationFrame` is: the clocks step and
   a flick decays with time.
 - The animation clocks (`clocks.rs`) never read the time: the redraw hands them the frame's
@@ -151,6 +166,9 @@ The selection model and the command dispatch belong to this crate; the HUD only 
   two distances, which keeps it the same multiple of the atmosphere at every zoom.
 
 ## Testing
+The replay glue (`viewer.rs`) is unit tested without a GPU: loading and its errors, every control,
+autoplay on frame times, that each move is handed to the scene once, and the clipboard round trip
+through the paste slot. The sample match is tested to replay and to build for both sides.
 The camera follow is unit tested (`r_turn_04_*`): which events are followed and which are not, that
 `aim` lands every tile of a sphere on the sub-camera point along the shortest arc, the antipodal
 and zero-length cases, that a glide stays on one great circle, the pause, reduced motion, the turn
