@@ -75,7 +75,7 @@ game. `cl-scenery/src/units.rs` and `stars.rs` hold the constants.
 | Question | Decision | Why |
 |---|---|---|
 | Which pawn look | `UnitLook::pawn`, A by default, one look for every pawn | Pawn A/B are one unit kind; the snapshot has no per-unit look, and a look rolled per tile would change a pawn's hat whenever it moves |
-| Faction colours | `FACTION_TINTS`: red `#b23a48`, yellow `#cfae3a`, green `#3f9a78`, blue `#4c92b2`; a parameter in `UnitLook::tints` | blue is the pack's default; red stays apart from the roof brick and green from the grass |
+| Faction colours | `FACTION_TINTS`: red `#b44e36`, yellow `#d7b543`, green `#4c813a`, blue `#4c92b2`; a parameter in `UnitLook::tints` | the four faction choices of the reference pack's pages, blue its default; the capital banners fly the same four |
 | Cover top under a unit | an upper bound per cover kind from the cover builders' constants: none 0, field 3, forest 15.432, town 8.439, capital 14 WP | every unit on a kind of cover stands at one height, and the 2-WP gap holds against the tallest crown or chimney the builders can grow on the unit's own tile; a test grows each cover for 24 seeds at three frequencies against it |
 | Capital top before #72 | `CAPITAL_TOP_WP` = 14: keep at most 8, one merlon course, pole at most 5 | the star must clear the banner of any layout the pack can generate |
 | Unit facing | model `+z` toward the planet's `+y` pole, square to the tile's facet | neighbouring units face one way instead of a per-tile random heading |

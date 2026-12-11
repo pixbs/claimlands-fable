@@ -41,10 +41,9 @@ pub const KNIGHT_TOP_WP: f64 = 9.8;
 /// over a capital is anchored to this bound so it never cuts through the banner.
 pub const CAPITAL_TOP_WP: f64 = 14.0;
 /// Faction colours of the unit tunics, the warrior's shield, the knight's crest and pennant, in
-/// [`Faction::ALL`] order. Blue is the reference pack's default. Red leans to crimson so a unit in
-/// a village stays apart from the roof brick, and green leans to teal so it does not sink into the
-/// grass.
-pub const FACTION_TINTS: [&str; 4] = ["#b23a48", "#cfae3a", "#3f9a78", "#4c92b2"];
+/// [`Faction::ALL`] order: the four faction choices of the reference pack's pages
+/// (`reference/designs/*.html`), blue being its default. The capital banners use the same four.
+pub const FACTION_TINTS: [&str; 4] = ["#b44e36", "#d7b543", "#4c813a", "#4c92b2"];
 /// Skin of a pawn's head.
 pub const UNIT_SKIN: &str = "#e2c599";
 /// Helmets of the warrior and the knight.
@@ -540,6 +539,37 @@ mod tests {
                 "{kind:?} {pawn:?}: at least the tunic takes the tint"
             );
         }
+    }
+
+    #[test]
+    fn faction_tints_are_the_reference_pages_faction_choices() {
+        // Every unit page of the pack offers the same four `<option value="#rrggbb">Name</option>`.
+        let pages = [
+            include_str!("../../../reference/designs/pawn-a.html"),
+            include_str!("../../../reference/designs/pawn-b.html"),
+            include_str!("../../../reference/designs/warrior.html"),
+            include_str!("../../../reference/designs/knight.html"),
+        ];
+        for page in pages {
+            let choices: Vec<(&str, &str)> = page
+                .split("<option value=\"")
+                .skip(1)
+                .filter(|rest| rest.starts_with('#'))
+                .map(|rest| {
+                    let (hex, rest) = rest.split_once("\">").unwrap();
+                    (hex, rest.split_once('<').unwrap().0)
+                })
+                .collect();
+            assert_eq!(choices.len(), 4, "{choices:?}");
+            for (hex, name) in choices {
+                let faction = Faction::ALL
+                    .into_iter()
+                    .find(|f| format!("{f:?}") == name)
+                    .unwrap_or_else(|| panic!("no faction named {name}"));
+                assert_eq!(FACTION_TINTS[faction.index()], hex, "{name}");
+            }
+        }
+        assert_eq!(UnitLook::default().tint(Faction::Blue), hex_rgb("#4c92b2"));
     }
 
     #[test]
