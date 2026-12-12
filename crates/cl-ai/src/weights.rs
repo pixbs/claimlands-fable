@@ -97,6 +97,20 @@ pub fn capital_exposed(gold: i64) -> i64 {
     CAPITAL_EXPOSED + GOLD * (gold.max(0) * cl_rules::constants::CAPTURE_GOLD_PERCENT / 100)
 }
 
+/// Tier 3 only: a turn end that wins the match, as the outlook values it (R-VIC-01, R-VIC-02).
+/// Above any value a position can have (a board of a few thousand tiles is worth well under a
+/// billion points), and far enough below `i64::MAX` that the difference of two outlooks never
+/// overflows.
+pub const MATCH_WON: i64 = 1 << 40;
+
+/// Tier 3 only: each land tile counted once more in the outlook, own tiles at
+/// [`NEUTRAL_HOSTILITY`] and rival tiles against at the policy's hostility. The land majority
+/// decides the match (R-VIC-02); counting land twice where a command's result is known after the
+/// rival's reply lets tier 3 press claims tier 2 weighs against units and gold. Tuned on the
+/// tier-3 strength test (`cl-session/tests/ai_strength.rs`): at the tier-2 weight alone tier 3
+/// won 87 and lost 40 of 200 matches, at twice the weight 94 and 38.
+pub const OUTLOOK_TILE: i64 = TILE;
+
 #[cfg(test)]
 mod tests {
     use super::*;

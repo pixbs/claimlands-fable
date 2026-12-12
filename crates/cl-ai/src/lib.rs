@@ -8,20 +8,24 @@ use serde::{Deserialize, Serialize};
 
 mod eval;
 mod greedy;
+mod lookahead;
 pub mod weights;
 
 #[cfg(test)]
 mod testkit;
 
 pub use greedy::{Greedy, MAX_GREEDY_COMMANDS_PER_TURN};
+pub use lookahead::{
+    BOOK_ROUNDS, LOOKAHEAD_CANDIDATES, Lookahead, MAX_OUTLOOKS_PER_TURN, MAX_VALUATIONS_PER_TURN,
+    REPLY_COMMANDS,
+};
 
 /// Difficulty knobs, as the level string defines them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     /// 0 = never attacks, 100 = attacks at every chance.
     pub hostility: u8,
-    /// 0 = passes, 1 = random legal, 2 = greedy, 3 = lookahead (tier 3 lands with an M5 issue and
-    /// plays as tier 2 until then).
+    /// 0 = passes, 1 = random legal, 2 = greedy, 3 = lookahead; above 3 plays as 3.
     pub intelligence: u8,
 }
 
@@ -95,8 +99,12 @@ struct Turn {
     key: (u32, Faction),
     /// The turn's generator.
     rng: Mulberry32,
-    /// Commands chosen so far this turn (tier 2 caps them).
+    /// Commands chosen so far this turn (tiers 2 and 3 cap them).
     commands: usize,
+    /// Outlooks valued so far this turn (tier 3 caps them).
+    outlooks: usize,
+    /// Positions modelled for those outlooks so far this turn (tier 3 caps them).
+    valuations: usize,
 }
 
 impl TurnStream {
@@ -112,6 +120,8 @@ impl TurnStream {
                 key,
                 rng: Mulberry32::from_i32(turn_seed(self.seed, state.turn, state.current)),
                 commands: 0,
+                outlooks: 0,
+                valuations: 0,
             });
         }
         self.turn.as_mut().expect("set above")
@@ -159,14 +169,15 @@ fn is_attack(state: &GameState, cmd: Command) -> bool {
         || (tile.cover == Cover::Capital && tile.owner.is_some_and(enemy))
 }
 
-/// The policy for a profile: intelligence 0 is [`Passive`], 1 is [`RandomLegal`], 2 and above
-/// [`Greedy`] until the lookahead tier lands. `seed` should differ per faction; `cl-session`
-/// passes the level seed plus the faction index.
+/// The policy for a profile: intelligence 0 is [`Passive`], 1 [`RandomLegal`], 2 [`Greedy`] and
+/// 3 or above [`Lookahead`]. `seed` should differ per faction; `cl-session` passes the level seed
+/// plus the faction index.
 pub fn policy_for(profile: Profile, seed: u32) -> Box<dyn Policy> {
     match profile.intelligence {
         0 => Box::new(Passive { profile }),
         1 => Box::new(RandomLegal::new(profile, seed)),
-        _ => Box::new(Greedy::new(profile, seed)),
+        2 => Box::new(Greedy::new(profile, seed)),
+        _ => Box::new(Lookahead::new(profile, seed)),
     }
 }
 
@@ -533,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn policy_for_maps_tiers_to_passive_random_legal_and_greedy() {
+    fn policy_for_maps_tiers_to_passive_random_legal_greedy_and_lookahead() {
         let (board, state, _) = with_attack();
         let p = |intelligence| profile(30, intelligence);
         let chosen = |policy: &mut dyn Policy| policy.choose(&state, &board);
@@ -543,10 +554,16 @@ mod tests {
                 chosen(&mut *policy_for(p(1), seed)),
                 chosen(&mut RandomLegal::new(p(1), seed)),
             );
-            for intelligence in 2..=3 {
+            assert_eq!(
+                chosen(&mut *policy_for(p(2), seed)),
+                chosen(&mut Greedy::new(p(2), seed)),
+            );
+            for intelligence in [3, 4, u8::MAX] {
+                let mut tier_3 = state.clone();
+                tier_3.turn = BOOK_ROUNDS;
                 assert_eq!(
-                    chosen(&mut *policy_for(p(intelligence), seed)),
-                    chosen(&mut Greedy::new(p(intelligence), seed)),
+                    policy_for(p(intelligence), seed).choose(&tier_3, &board),
+                    Lookahead::new(p(intelligence), seed).choose(&tier_3, &board),
                     "tier {intelligence}"
                 );
             }
