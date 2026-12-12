@@ -14,10 +14,15 @@ pub mod lifecycle;
 pub mod motion;
 pub mod planet;
 pub mod platform;
+pub mod progress;
 pub mod sample;
 pub mod save;
 pub mod space;
 mod start;
+#[cfg(test)]
+mod test_levels;
+#[cfg(test)]
+mod test_log;
 mod time;
 pub mod victory;
 pub mod viewer;

@@ -30,8 +30,8 @@ pub use info::{
 };
 pub use replay::{ReplayAction, ReplayInfo, ReplayPanel, TextSummary};
 pub use victory::{
-    COLUMNS, FactionTally, TOUCH, VictoryAction, VictoryCondition, VictoryInfo, panel_width,
-    victory_ui,
+    COLUMNS, FactionTally, NextStep, TOUCH, VictoryAction, VictoryCondition, VictoryInfo,
+    panel_width, victory_ui,
 };
 
 /// Gap between every panel and the edge of the screen (`top:12px; left:12px` …).

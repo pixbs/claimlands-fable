@@ -29,7 +29,8 @@ use crate::game::{Game, Played};
 use crate::lifecycle::{Pacer, Transition};
 use crate::planet::{Layers, Planet, Shared, StarPose};
 use crate::platform::{ReducedMotion, SURFACE_DIES_ON_SUSPEND};
-use crate::save::{Autosave, Storage};
+use crate::progress::ProgressStore;
+use crate::save::{Autosave, SharedStorage, Storage};
 use crate::space::Backdrop;
 use crate::start::{level_entries, start_match};
 use crate::time::now_ms;
@@ -190,6 +191,8 @@ pub struct App {
     resumable: Option<Session>,
     /// Keeps the session of `game` in the platform's storage.
     autosave: Autosave,
+    /// The won campaign levels and the pixel size, in the same storage.
+    progress: ProgressStore,
     attributes: WindowAttributes,
     renderer: Option<Renderer>,
     shared: Option<Rc<Shared>>,
@@ -265,14 +268,21 @@ struct Finished {
     info: VictoryInfo,
     /// The whole match, for `REPLAY`.
     recording: Recording,
+    /// The level the next step's button starts (`NEXT LEVEL`, `RETRY`), when one is offered.
+    next: Option<LevelChoice>,
 }
 
 impl Finished {
-    /// The victory screen of `session`, or `None` while its match runs.
-    fn of(session: &Session) -> Option<Finished> {
-        crate::victory::victory_info(session.state()).map(|info| Finished {
+    /// The victory screen of `session`, played on a level of `campaign` or not, or `None` while
+    /// its match runs.
+    fn of(session: &Session, campaign: &[CampaignLevel]) -> Option<Finished> {
+        let mut info = crate::victory::victory_info(session.state())?;
+        let next = crate::victory::next_step(campaign, session);
+        info.next = next.as_ref().map(|(step, _)| *step);
+        Some(Finished {
             info,
             recording: session.recording(),
+            next: next.map(|(_, choice)| choice),
         })
     }
 }
@@ -341,16 +351,24 @@ impl Input {
 
 impl App {
     /// An app showing the default world (`n = 8`, the prototype's default seed for that size),
-    /// keeping its match in `storage`. A saved match found there is offered as CONTINUE; the
-    /// title screen shows the default world either way.
+    /// keeping its match, its campaign progress and its pixel size in `storage`. A saved match
+    /// found there is offered as CONTINUE, the won levels are marked in the campaign list, and the
+    /// kept pixel size is the one the first frame is drawn at; the title screen shows the default
+    /// world either way.
     pub fn new(attributes: WindowAttributes, storage: Box<dyn Storage>) -> Self {
         let motion = ReducedMotion::new();
         let campaign = Level::campaign();
         let ui = egui::Context::default();
         cl_ui::theme::apply(&ui);
-        let mut autosave = Autosave::new(storage);
+        let storage = SharedStorage::new(storage);
+        let mut autosave = Autosave::new(Box::new(storage.clone()));
         let resumable = autosave.restore();
-        let mut menu = Menu::new(level_entries(&campaign));
+        let progress = ProgressStore::load(Box::new(storage));
+        let mut settings = Settings::default();
+        if let Some(scale) = progress.progress().pixel_scale() {
+            settings.pixel_scale = scale;
+        }
+        let mut menu = Menu::new(level_entries(&campaign, progress.progress()));
         if resumable.is_some() {
             menu.restored();
         }
@@ -360,12 +378,13 @@ impl App {
             ui,
             egui: None,
             hud: Hud::default(),
-            settings: Settings::default(),
+            settings,
             menu,
             campaign,
             game: None,
             resumable,
             autosave,
+            progress,
             attributes,
             renderer: None,
             shared: None,
@@ -407,7 +426,7 @@ impl App {
     /// (R-VIC-01/02) opens the victory screen on the session's statistics and recording.
     pub fn observe(&mut self, session: &Session, events: &[Event]) {
         if crate::victory::decides(events) {
-            self.victory = Finished::of(session);
+            self.victory = Finished::of(session, &self.campaign);
             if self.victory.is_some() {
                 // The screen is drawn over the match, like the HUD, so a menu in front gives way.
                 self.menu.close();
@@ -430,11 +449,12 @@ impl App {
         self.observe(&session, &events);
     }
 
-    /// Carries out what the victory screen asked for. Both buttons leave the screen.
-    fn apply_victory_action(&mut self, action: VictoryAction) {
-        let Some(finished) = self.victory.take() else {
-            return;
-        };
+    /// Carries out what the victory screen asked for. Every button leaves the screen. `NEXT LEVEL`
+    /// and `RETRY` return the level to start, which the caller hands to [`App::start_level`], the
+    /// one way a match starts.
+    #[must_use]
+    fn apply_victory_action(&mut self, action: VictoryAction) -> Option<LevelChoice> {
+        let finished = self.victory.take()?;
         match action {
             // The replay viewer lives behind the debug panels; it loads the match through its own
             // text form, as a pasted recording would, and opens on its first command.
@@ -451,7 +471,14 @@ impl App {
                 self.game = None;
                 self.menu.ended();
             }
+            // Only the step the screen offered: a stray action of the other kind does nothing.
+            VictoryAction::NextLevel | VictoryAction::Retry => {
+                if finished.info.next.map(cl_ui::NextStep::action) == Some(action) {
+                    return finished.next;
+                }
+            }
         }
+        None
     }
 
     /// Hands the camera the events of one command or one whole turn (R-TURN-04). `by_human` is
@@ -788,6 +815,7 @@ impl App {
     /// which is then shown, and the session is kept for CONTINUE and replaces the save.
     fn install(&mut self, gpu: &Gpu, session: Session) {
         self.autosave.begin(&session);
+        self.progress.begin();
         let n = session.level().frequency;
         if let (Some(renderer), Some(shared)) = (self.renderer.as_mut(), self.shared.as_ref()) {
             let world = World::build(session.board().clone(), session.snapshot());
@@ -981,7 +1009,10 @@ impl App {
         if self.victory.is_some() || self.paused() {
             return;
         }
-        self.victory = self.game.as_ref().and_then(|g| Finished::of(g.session()));
+        self.victory = self
+            .game
+            .as_ref()
+            .and_then(|g| Finished::of(g.session(), &self.campaign));
     }
 
     /// A game button or key: [`Game::act`], then the planet and the camera brought up to date.
@@ -1207,10 +1238,22 @@ impl App {
         }
     }
 
+    /// Applies a HUD action that only changes a setting, and keeps a new pixel size in the progress
+    /// record so the next start draws its first frame at it. `false` for any other action.
+    fn change_setting(&mut self, action: HudAction) -> bool {
+        if !self.settings.apply(action) {
+            return false;
+        }
+        if let HudAction::SetPixelScale(s) = action {
+            self.progress.set_pixel_scale(s);
+        }
+        true
+    }
+
     /// Carries out what the HUD asked for this frame.
     fn apply_actions(&mut self, gpu: &mut Gpu, actions: Vec<HudAction>) {
         for action in actions {
-            if self.settings.apply(action) {
+            if self.change_setting(action) {
                 if let HudAction::SetPixelScale(s) = action {
                     gpu.set_pixel_scale(s);
                 }
@@ -1287,7 +1330,9 @@ impl App {
             self.replay_action(action);
         }
         for action in outcome.victory {
-            self.apply_victory_action(action);
+            if let Some(choice) = self.apply_victory_action(action) {
+                self.start_level(gpu, &choice);
+            }
         }
         for action in outcome.menu {
             self.apply_menu(gpu, action);
@@ -1554,7 +1599,8 @@ impl App {
         window.request_redraw();
     }
 
-    /// Writes the match in play if it changed since it was last saved: run after every frame's
+    /// Writes the match in play if it changed since it was last saved, and records a campaign
+    /// level a human has just won, marking it in the campaign list: run after every frame's
     /// commands, and when the app is paused, which on Android and iOS can be the last moment
     /// before the system kills it. A replay on screen is never saved: it plays its own session,
     /// and the live one is saved again once the replay hands the scene back.
@@ -1563,6 +1609,10 @@ impl App {
             return;
         }
         if let Some(game) = &self.game {
+            // The win first: the autosave clears a decided match from storage.
+            if let Some(index) = self.progress.track(&self.campaign, game.session()) {
+                self.menu.mark_won(index);
+            }
             self.autosave.track(game.session());
         }
     }
@@ -1629,8 +1679,9 @@ impl ApplicationHandler for App {
         let scale = window.scale_factor();
         self.window = Some(window.clone());
         let slot = self.gpu.clone();
+        // The kept pixel size, so the first frame is drawn at it.
+        let pixel_scale = self.settings.pixel_scale;
         let init = async move {
-            let pixel_scale = Settings::default().pixel_scale;
             match Gpu::new(window.clone(), size.width, size.height, scale, pixel_scale).await {
                 Ok(mut gpu) => {
                     // A `Resized` that arrived while this future was awaiting the adapter found
@@ -2090,7 +2141,38 @@ mod tests {
                 outcome.menu.is_empty() && outcome.actions.is_empty(),
                 "{label}"
             );
-            d.app.apply_victory_action(action);
+            assert_eq!(d.app.apply_victory_action(action), None, "{label}");
+            assert!(d.app.victory.is_none(), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_click_within_one_frame_on_next_level_or_retry_names_the_level_to_start() {
+        use crate::test_levels::{LOSABLE, WINNABLE, campaign_of, decided};
+        for (played, label, action, choice) in [
+            (
+                WINNABLE,
+                "Next level",
+                VictoryAction::NextLevel,
+                LevelChoice::Campaign(1),
+            ),
+            (
+                LOSABLE,
+                "Retry",
+                VictoryAction::Retry,
+                LevelChoice::Campaign(1),
+            ),
+        ] {
+            let mut d = driver();
+            d.app.campaign = campaign_of(&[WINNABLE, LOSABLE]);
+            d.app.game = Some(Game::new(decided(played)));
+            d.app.menu.started();
+            d.app.show_match_victory();
+            d.settle();
+            let button = d.find(label);
+            let outcome = d.click(button);
+            assert_eq!(outcome.victory, [action], "{label}: {outcome:?}");
+            assert_eq!(d.app.apply_victory_action(action), Some(choice), "{label}");
             assert!(d.app.victory.is_none(), "{label}");
         }
     }
@@ -2342,6 +2424,184 @@ mod tests {
         assert_ne!(saved(), before);
     }
 
+    /// An app on `storage` whose campaign is `lines`, as `App::new` would set it up for them.
+    fn app_with_campaign(storage: &MemoryStorage, lines: &[&str]) -> App {
+        let mut app = App::new(WindowAttributes::default(), Box::new(storage.clone()));
+        app.campaign = crate::test_levels::campaign_of(lines);
+        app.menu = Menu::new(level_entries(&app.campaign, app.progress.progress()));
+        app
+    }
+
+    /// Puts `session` in play as `install` does, without a GPU.
+    fn play(app: &mut App, session: Session) {
+        app.autosave.begin(&session);
+        app.progress.begin();
+        app.game = Some(Game::new(session));
+        app.menu.started();
+    }
+
+    #[test]
+    fn campaign_progress_a_won_level_is_marked_and_offers_the_next_one() {
+        use crate::test_levels::{LOSABLE, WINNABLE, decided};
+        let storage = MemoryStorage::default();
+        let mut app = app_with_campaign(&storage, &[WINNABLE, LOSABLE]);
+        assert_eq!(app.menu.won_count(), 0);
+        play(&mut app, decided(WINNABLE));
+        app.keep_saved();
+        assert!(app.menu.levels()[0].won, "the row is marked at once");
+        assert_eq!(app.menu.won_count(), 1);
+        app.show_match_victory();
+        assert_eq!(
+            app.victory.as_ref().unwrap().info.next,
+            Some(cl_ui::NextStep::NextLevel)
+        );
+        assert_eq!(
+            app.apply_victory_action(VictoryAction::NextLevel),
+            Some(LevelChoice::Campaign(1)),
+            "NEXT LEVEL starts the following level through `start_level`"
+        );
+        assert!(app.victory.is_none());
+        // A restart on the same storage: the record is read back and the row marked.
+        let back = app_with_campaign(&storage, &[WINNABLE, LOSABLE]);
+        assert!(back.menu.levels()[0].won);
+        assert!(!back.menu.levels()[1].won);
+        // The campaign file changed under the same index: not won any more.
+        let changed = WINNABLE.replace("seed=0", "seed=1");
+        let edited = app_with_campaign(&storage, &[&changed, LOSABLE]);
+        assert_eq!(edited.menu.won_count(), 0);
+    }
+
+    #[test]
+    fn campaign_progress_the_last_level_and_custom_levels_offer_no_next_level() {
+        use crate::test_levels::{LOSABLE, WINNABLE, decided};
+        let storage = MemoryStorage::default();
+        let mut app = app_with_campaign(&storage, &[LOSABLE, WINNABLE]);
+        play(&mut app, decided(WINNABLE));
+        app.keep_saved();
+        assert!(app.menu.levels()[1].won, "the last level is still recorded");
+        app.show_match_victory();
+        assert_eq!(app.victory.as_ref().unwrap().info.next, None);
+        assert_eq!(app.apply_victory_action(VictoryAction::NextLevel), None);
+        // A custom level, won: nothing recorded, no next level.
+        let custom = WINNABLE.replace("name=Won", "name=Mine");
+        let mut app = app_with_campaign(&MemoryStorage::default(), &[WINNABLE, LOSABLE]);
+        play(&mut app, decided(&custom));
+        app.keep_saved();
+        assert_eq!(app.menu.won_count(), 0);
+        app.show_match_victory();
+        assert_eq!(app.victory.as_ref().unwrap().info.next, None);
+        // The scripted `?victory` match is no campaign level either.
+        let mut app = App::new(
+            WindowAttributes::default(),
+            Box::new(MemoryStorage::default()),
+        );
+        app.show_scripted_victory();
+        assert_eq!(app.victory.as_ref().unwrap().info.next, None);
+    }
+
+    #[test]
+    fn campaign_progress_retry_restarts_the_level_after_a_loss() {
+        use crate::test_levels::{LOSABLE, WINNABLE, decided};
+        let storage = MemoryStorage::default();
+        let mut app = app_with_campaign(&storage, &[WINNABLE, LOSABLE]);
+        play(&mut app, decided(LOSABLE));
+        app.keep_saved();
+        assert_eq!(app.menu.won_count(), 0, "a loss records nothing");
+        assert_eq!(storage.load(crate::progress::PROGRESS_SLOT), Ok(None));
+        app.show_match_victory();
+        assert_eq!(
+            app.victory.as_ref().unwrap().info.next,
+            Some(cl_ui::NextStep::Retry)
+        );
+        assert_eq!(
+            app.apply_victory_action(VictoryAction::NextLevel),
+            None,
+            "a step the screen does not offer"
+        );
+        app.show_match_victory();
+        assert_eq!(
+            app.apply_victory_action(VictoryAction::Retry),
+            Some(LevelChoice::Campaign(1))
+        );
+        // A custom level lost is retried from its canonical string.
+        let custom = LOSABLE.replace("name=Lost", "name=Mine");
+        play(&mut app, decided(&custom));
+        app.show_match_victory();
+        let Some(LevelChoice::Custom(text)) = app.apply_victory_action(VictoryAction::Retry) else {
+            panic!("a custom retry");
+        };
+        assert_eq!(Level::parse(&text).unwrap(), Level::parse(&custom).unwrap());
+        assert!(
+            start_match(&app.campaign, &LevelChoice::Custom(text)).is_ok(),
+            "the retry starts"
+        );
+    }
+
+    #[test]
+    fn the_pixel_size_persists_across_a_restart() {
+        let storage = MemoryStorage::default();
+        let mut app = App::new(WindowAttributes::default(), Box::new(storage.clone()));
+        assert_eq!(app.settings.pixel_scale, Settings::default().pixel_scale);
+        assert!(app.change_setting(HudAction::SetPixelScale(1)));
+        assert!(app.change_setting(HudAction::SetAir(false)));
+        assert!(!app.change_setting(HudAction::NewContinents));
+        let back = App::new(WindowAttributes::default(), Box::new(storage.clone()));
+        assert_eq!(back.settings.pixel_scale, 1, "read before the first frame");
+        assert!(back.settings.air, "only the pixel size is kept");
+        // The progress record and the saved match share the storage without touching each other.
+        let mut saved = tiny();
+        saved
+            .apply(cl_rules::Command::BuildField { at: TileId(1) })
+            .unwrap();
+        storage
+            .clone()
+            .store(MATCH_SLOT, &saved.recording().to_string())
+            .unwrap();
+        let both = App::new(WindowAttributes::default(), Box::new(storage.clone()));
+        assert_eq!(both.settings.pixel_scale, 1);
+        assert!(both.menu.can_continue());
+    }
+
+    #[test]
+    fn a_corrupt_progress_record_starts_with_nothing_won_and_one_log_line() {
+        let mut storage = MemoryStorage::default();
+        storage
+            .store(
+                crate::progress::PROGRESS_SLOT,
+                "CLP7
+pixel 1
+",
+            )
+            .unwrap();
+        let (app, lines) = crate::test_log::capture(|| {
+            App::new(WindowAttributes::default(), Box::new(storage.clone()))
+        });
+        let progress_lines: Vec<_> = lines.iter().filter(|l| l.contains("progress")).collect();
+        assert_eq!(progress_lines.len(), 1, "{lines:?}");
+        assert_eq!(app.menu.won_count(), 0);
+        assert_eq!(app.settings.pixel_scale, Settings::default().pixel_scale);
+    }
+
+    #[test]
+    fn a_won_level_of_the_shipped_campaign_is_marked_after_a_restart() {
+        let campaign = Level::campaign();
+        let mut progress = crate::progress::Progress::default();
+        progress.win(crate::progress::LevelKey::of(3, &campaign[3].level));
+        let mut storage = MemoryStorage::default();
+        storage
+            .store(crate::progress::PROGRESS_SLOT, &progress.to_string())
+            .unwrap();
+        let app = App::new(WindowAttributes::default(), Box::new(storage));
+        let won: Vec<_> = app
+            .menu
+            .levels()
+            .iter()
+            .filter(|l| l.won)
+            .map(|l| l.index)
+            .collect();
+        assert_eq!(won, [3]);
+    }
+
     fn moved(to: u32) -> Event {
         Event::UnitMoved {
             from: TileId(0),
@@ -2460,7 +2720,7 @@ mod tests {
         );
         // A new match leaves the screen for the main menu, where the ended match cannot be
         // continued.
-        app.apply_victory_action(VictoryAction::NewMatch);
+        assert_eq!(app.apply_victory_action(VictoryAction::NewMatch), None);
         assert_eq!(shown(&app), None);
         assert!(!app.hud.debug, "a new match opens no panel");
         assert_eq!(app.menu.screen(), Screen::MainMenu);
@@ -2500,7 +2760,7 @@ mod tests {
         assert_eq!(Some(&finished.info), info.as_ref());
         assert_eq!(finished.recording, recording);
         // REPLAY opens the viewer over the match; closing it brings the screen back.
-        app.apply_victory_action(VictoryAction::Replay);
+        assert_eq!(app.apply_victory_action(VictoryAction::Replay), None);
         app.show_match_victory();
         assert!(app.victory.is_none(), "the replay is on screen");
         app.hud.replay.open = false;
@@ -2516,7 +2776,7 @@ mod tests {
         app.show_match_victory();
         assert!(app.victory.is_some());
         // NEW MATCH leaves the match for the main menu.
-        app.apply_victory_action(VictoryAction::NewMatch);
+        assert_eq!(app.apply_victory_action(VictoryAction::NewMatch), None);
         app.show_match_victory();
         assert!(app.game.is_none() && app.victory.is_none());
         assert_eq!(app.menu.screen(), Screen::MainMenu);
@@ -2530,7 +2790,7 @@ mod tests {
         );
         app.show_scripted_victory();
         let (won, _) = crate::victory::scripted_victory();
-        app.apply_victory_action(VictoryAction::Replay);
+        assert_eq!(app.apply_victory_action(VictoryAction::Replay), None);
         assert!(app.victory.is_none(), "the viewer replaces the screen");
         assert!(app.hud.replay_open(), "the viewer window is on screen");
         let replay = app.viewer.replay().expect("the match is loaded");
@@ -2547,7 +2807,7 @@ mod tests {
             "the viewer is drawn in play"
         );
         // Without a screen on show, a stray action does nothing.
-        app.apply_victory_action(VictoryAction::Replay);
+        assert_eq!(app.apply_victory_action(VictoryAction::Replay), None);
         assert_eq!(app.viewer.replay().unwrap().position(), 0);
     }
 

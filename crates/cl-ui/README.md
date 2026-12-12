@@ -23,12 +23,12 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
 | `Hud::replay_ui(ctx, Option<&ReplayInfo>) -> Option<ReplayAction>`, `Hud::replay_open`, `ReplayPanel` | The replay viewer behind the `REPLAY` toggle, open only while the debug panels are, shown beside `≡` while the debug panels are open (the prototype has no such button, so the default screen keeps its look): start, step back, play/pause, step forward, end, scrubber, speed, the recording text box with COPY (through `egui::Context::copy_text`), PASTE, LOAD and SAMPLE. Apart from `HudAction`, which stays `Copy` while a replay action can carry a recording's text | done |
 | `ReplayPanel::set_text(text, Option<TextSummary>)`, `text`, `summary`, `summarised`, `TextSummary`, `replay::MAX_EDIT_BYTES`, `replay::summary_line`, `replay::kib` | The panel's buffer holds the whole recording text with what the app read of it (commands; turns when it replays). Up to `MAX_EDIT_BYTES` (12 KiB, measured so the frame that lays the box out stays within 4 ms in release) it is the editable box; past it a read-only summary (`RECORDING · 2708 KiB · 200000 COMMANDS · 3125 TURNS`) with COPY and CLEAR stands in, and COPY and LOAD take the whole text (#146) | done |
 | `Screen` | What the app shows: `MainMenu`, `LevelSelect`, `CustomLevel`, `Settings`, `Game`; new screens join as variants | done |
-| `Menu` | Menu view-model and drawing: `Menu::new(levels)`, transitions (`choose`, `back`, `pick`, `set_custom_text`, `paste`, `submit_custom`), the app's answers (`started`, `reject`, `close` for a screen shown over the match, `ended` when the match is over, `restored` for a saved match, which offers CONTINUE), `Menu::ui(ctx, pixel_scale) -> MenuAction` | done |
+| `Menu` | Menu view-model and drawing: `Menu::new(levels)`, transitions (`choose`, `back`, `pick`, `set_custom_text`, `paste`, `submit_custom`), the app's answers (`started`, `reject`, `close` for a screen shown over the match, `ended` when the match is over, `restored` for a saved match, which offers CONTINUE, `mark_won` for a campaign level just won), `won_count`, `Menu::ui(ctx, pixel_scale) -> MenuAction` | done |
 | `MenuAction`, `LevelChoice` | What the app does next: start a campaign index or a pasted string, read the clipboard, change the pixel scale | done |
-| `LevelEntry`, `MainItem`, `menu::level_rows`, `menu::panel_rect`, `menu::pixel_scale_action`, `menu::elide` | Rows of the campaign list, main-menu entries, and the pure layout, settings and message helpers | done |
+| `LevelEntry`, `MainItem`, `menu::level_rows`, `menu::won_line`, `menu::WON_MARK`, `menu::panel_rect`, `menu::pixel_scale_action`, `menu::elide` | Rows of the campaign list (with `●` on a won level) and its `N of M won` line, main-menu entries, and the pure layout, settings and message helpers | done |
 | `menu::MAX_LEVEL_CHARS`, `menu::MAX_ERROR_CHARS` | The field holds at most 65 536 characters (a paste over it is refused with a message); an error over 160 characters loses its middle, keeping the field it names and the reason | done |
-| `victory_ui(ctx, &VictoryInfo) -> Option<VictoryAction>` | The victory screen (R-STAT-01): winner, the rule that won, turns, killed / lost / all-time gold per faction, `REPLAY` and `NEW MATCH` (`docs/design/visuals.md`) | new |
-| `VictoryInfo`, `VictoryCondition`, `FactionTally`, `VictoryAction` | What the app fills from the decided state, and what the screen asks for; `describe`, `headline`, `cells` give its strings | new |
+| `victory_ui(ctx, &VictoryInfo) -> Option<VictoryAction>` | The victory screen (R-STAT-01): winner, the rule that won, turns, killed / lost / all-time gold per faction, `REPLAY`, `NEW MATCH` and, when offered, `NEXT LEVEL` or `RETRY` at the end of the row (`docs/design/visuals.md`, `docs/design/menus.md`) | new |
+| `VictoryInfo`, `VictoryCondition`, `FactionTally`, `VictoryAction`, `NextStep`, `victory::buttons`, `victory::button_width` | What the app fills from the decided state (`next` is the step it offers), and what the screen asks for; `describe`, `headline`, `cells`, `NextStep::label` give its strings | new |
 | `panel_width`, `TOUCH`, `COLUMNS` | The screen's width on a given screen, the 40 px touch height, the table's headings | new |
 
 ## Invariants
@@ -66,8 +66,9 @@ the prototype's CSS palette (`#0e0b16` deep, `rgba(27,22,38,.82)` panels, `#2f27
   debug panel closes. While the replay window is open the game panels are hidden: the scene shows
   the replay's world, not the match's.
 - The victory screen never leaves the screen's 12 px gutters: it is at most 340 px wide and scrolls
-  when the screen is shorter than it. Its buttons are 40 px tall and at least as wide. While it is
-  up, its scrim covers the whole screen above the HUD, so only its own buttons act.
+  when the screen is shorter than it. Its two or three buttons share one row, 40 px tall and at
+  least as wide, so the panel fits a 568 × 320 landscape phone without scrolling. While it is up,
+  its scrim covers the whole screen above the HUD, so only its own buttons act.
 
 ## Testing
 The strings (stats rows, tile line, slider label), the slider mapping, the defaults and
@@ -82,12 +83,16 @@ screen and off the debug panels and both toggles, are hidden under the replay wi
 painted at full strength on a clock that stands still. The menu's transitions, the campaign row
 text, the empty-field, too-long and rejection errors (and the cut of a long one), the pixel-size
 choices and the panel's fit on desktop, phone and safe-area rectangles are unit tested in
-`src/menu.rs`; the menu is driven by synthetic key events alone (Tab, Enter, Escape, typing), and
-every screen paints at full strength on a held clock. The victory screen's strings are unit tested,
-and it is laid out headless on desktop and phone screens in both orientations: it stays inside the
-gutters, each button takes a tap along its whole 40 px height and returns its action, the table and
-the space around the panel return none, the HUD under the scrim takes no tap, and a screen too short
-for it scrolls it. Visual review happens on the web preview (`?victory`).
+`src/menu.rs`; the menu is driven by synthetic key events alone (Tab, Enter, Escape, typing), every
+screen paints at full strength on a held clock, every button and the field on every screen are at
+least 40 px on each side (egui's widget rectangles), the won mark is one column of the monospace
+font, and the list shows its `N of M won` line and marks a row as soon as it is won. The victory
+screen's strings are unit tested, and it is laid out headless on desktop and phone screens in both
+orientations, without and with NEXT LEVEL or RETRY: it stays inside the gutters without scrolling,
+each button takes a tap at its edges and along its whole 40 px height and returns its action, the
+gaps, the table and the space around the panel return none, it paints at full strength on a held
+clock, the HUD under the scrim takes no tap, and a screen too short for it scrolls it. Visual review
+happens on the web preview (`?victory`).
 The replay panel's summary strings are unit tested, and driven headless it shows the box at exactly
 `MAX_EDIT_BYTES` and the summary one byte past it (with none of the text laid out), COPY of a
 summarised recording hands egui the exact text, LOAD carries it whole, CLEAR goes back to the box,

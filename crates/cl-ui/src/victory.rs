@@ -1,13 +1,13 @@
 //! The victory screen (R-STAT-01): who won and by which rule, the match's statistics per faction,
-//! and the way out (replay, new match). The app fills [`VictoryInfo`] from the decided game state;
-//! everything here is presentation.
+//! and the way out (the next campaign level or a retry when the app offers one, replay, new match).
+//! The app fills [`VictoryInfo`] from the decided game state; everything here is presentation.
 
 use cl_model::Faction;
 use egui::{Align, Align2, Color32, Layout, Margin, Order, RichText, Sense, Stroke, Ui, vec2};
 
 use crate::{BODY_PX, EDGE, hud_area, label, panel, theme};
 
-/// Height of the two buttons, and the least side of any control on the panel: a fingertip's
+/// Height of the buttons, and the least side of any control on the panel: a fingertip's
 /// target on a phone, the size of the painting rail's buttons.
 pub const TOUCH: f32 = 40.0;
 /// The panel is never wider than this; on a phone it takes the screen less both gutters.
@@ -20,7 +20,7 @@ const BORDER: f32 = 1.0;
 const HEADLINE_PX: f32 = 16.0;
 /// Side of the colour swatch before a faction's name.
 const SWATCH: f32 = 9.0;
-/// Gap between the swatch and the name, and between the two buttons.
+/// Gap between the swatch and the name, and between the buttons.
 const GAP: f32 = 8.0;
 /// Vertical gap between the panel's blocks: title, winner, statistics, buttons.
 const BLOCK_GAP: f32 = 10.0;
@@ -83,6 +83,34 @@ impl FactionTally {
     }
 }
 
+/// The step the screen offers after REPLAY and NEW MATCH, at the end of the button row
+/// (`docs/design/menus.md`, *Campaign progress*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextStep {
+    /// A human won a campaign level that is not the last: start the following one.
+    NextLevel,
+    /// The humans lost: start the same level again.
+    Retry,
+}
+
+impl NextStep {
+    /// Button text.
+    pub fn label(self) -> &'static str {
+        match self {
+            NextStep::NextLevel => "Next level",
+            NextStep::Retry => "Retry",
+        }
+    }
+
+    /// What pressing its button asks for.
+    pub fn action(self) -> VictoryAction {
+        match self {
+            NextStep::NextLevel => VictoryAction::NextLevel,
+            NextStep::Retry => VictoryAction::Retry,
+        }
+    }
+}
+
 /// Everything the victory screen shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VictoryInfo {
@@ -94,6 +122,8 @@ pub struct VictoryInfo {
     pub turns: u32,
     /// One line per faction, in turn order.
     pub factions: Vec<FactionTally>,
+    /// The third button, after the other two, if the app offers one.
+    pub next: Option<NextStep>,
 }
 
 impl VictoryInfo {
@@ -113,6 +143,10 @@ pub enum VictoryAction {
     Replay,
     /// Leave this match for a new one.
     NewMatch,
+    /// Start the next campaign level ([`NextStep::NextLevel`]).
+    NextLevel,
+    /// Start the same level again ([`NextStep::Retry`]).
+    Retry,
 }
 
 fn tint(rgb: [u8; 3]) -> Color32 {
@@ -216,6 +250,24 @@ pub fn victory_ui(ctx: &egui::Context, info: &VictoryInfo) -> Option<VictoryActi
     picked
 }
 
+/// The buttons of the bottom row, left to right: REPLAY, NEW MATCH, and the next step last, where
+/// the eye ends the row, when the app offers one. One row keeps the panel short enough for a
+/// phone in landscape.
+pub fn buttons(info: &VictoryInfo) -> Vec<(&'static str, VictoryAction)> {
+    let mut row = vec![
+        ("Replay", VictoryAction::Replay),
+        ("New match", VictoryAction::NewMatch),
+    ];
+    row.extend(info.next.map(|step| (step.label(), step.action())));
+    row
+}
+
+/// Width of each of `count` buttons sharing a row `width` wide, [`GAP`] apart.
+pub fn button_width(width: f32, count: usize) -> f32 {
+    let count = count.max(1) as f32;
+    ((width - (count - 1.0) * GAP) / count).max(0.0)
+}
+
 fn contents(ui: &mut Ui, info: &VictoryInfo, width: f32) -> Option<VictoryAction> {
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.label(label("Victory"));
@@ -276,15 +328,15 @@ fn contents(ui: &mut Ui, info: &VictoryInfo, width: f32) -> Option<VictoryAction
             }
         });
     ui.add_space(BLOCK_GAP);
-    let half = ((width - GAP) / 2.0).max(0.0);
+    let buttons = buttons(info);
+    let each = button_width(width, buttons.len());
     let mut picked = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = GAP;
-        if touch_button(ui, "Replay", half) {
-            picked = Some(VictoryAction::Replay);
-        }
-        if touch_button(ui, "New match", half) {
-            picked = Some(VictoryAction::NewMatch);
+        for (text, action) in buttons {
+            if touch_button(ui, text, each) {
+                picked = Some(action);
+            }
         }
     });
     picked
@@ -324,6 +376,15 @@ mod tests {
                 tally(Faction::Green, [0x4c, 0x81, 0x3a], 0, 0, 7),
                 tally(Faction::Blue, [0x4c, 0x92, 0xb2], 5, 7, 99),
             ],
+            next: None,
+        }
+    }
+
+    /// [`info`] with `next` offered.
+    fn info_with(next: NextStep) -> VictoryInfo {
+        VictoryInfo {
+            next: Some(next),
+            ..info()
         }
     }
 
@@ -421,6 +482,39 @@ mod tests {
     }
 
     #[test]
+    fn the_next_step_ends_the_button_row() {
+        let actions =
+            |info: &VictoryInfo| buttons(info).into_iter().map(|b| b.1).collect::<Vec<_>>();
+        assert_eq!(
+            actions(&info()),
+            [VictoryAction::Replay, VictoryAction::NewMatch]
+        );
+        assert_eq!(
+            actions(&info_with(NextStep::NextLevel)),
+            [
+                VictoryAction::Replay,
+                VictoryAction::NewMatch,
+                VictoryAction::NextLevel
+            ]
+        );
+        assert_eq!(
+            buttons(&info_with(NextStep::Retry))[2],
+            ("Retry", VictoryAction::Retry)
+        );
+        assert_eq!(button_width(100.0, 2), (100.0 - GAP) / 2.0);
+        assert_eq!(button_width(100.0, 3), (100.0 - 2.0 * GAP) / 3.0);
+        assert_eq!(button_width(4.0, 3), 0.0, "never negative");
+    }
+
+    #[test]
+    fn each_next_step_names_its_button_and_its_action() {
+        assert_eq!(NextStep::NextLevel.label(), "Next level");
+        assert_eq!(NextStep::NextLevel.action(), VictoryAction::NextLevel);
+        assert_eq!(NextStep::Retry.label(), "Retry");
+        assert_eq!(NextStep::Retry.action(), VictoryAction::Retry);
+    }
+
+    #[test]
     fn the_panel_is_never_wider_than_the_screen_less_its_gutters() {
         assert_eq!(panel_width(1280.0), PANEL_MAX_W);
         assert_eq!(panel_width(390.0), PANEL_MAX_W);
@@ -430,7 +524,17 @@ mod tests {
 
     #[test]
     fn the_panel_fits_every_screen_and_its_buttons_are_touch_sized() {
-        let info = info();
+        for info in [
+            info(),
+            info_with(NextStep::NextLevel),
+            info_with(NextStep::Retry),
+        ] {
+            panel_fits_every_screen(&info);
+        }
+    }
+
+    fn panel_fits_every_screen(info: &VictoryInfo) {
+        let info = info.clone();
         for screen in [DESKTOP, PHONE, SMALL, LANDSCAPE, SMALL_LANDSCAPE] {
             let ctx = context();
             let rect = settle(&ctx, screen, &info);
@@ -451,29 +555,42 @@ mod tests {
             }
             // The button row is the last block, inside the padding and the border.
             let inner = rect.shrink(f32::from(PAD) + BORDER);
-            let half = (inner.width() - GAP) / 2.0;
+            let row = buttons(&info);
+            let each = button_width(inner.width(), row.len());
             assert!(
-                half >= TOUCH,
+                each >= TOUCH,
                 "buttons at least as wide as tall on {screen:?}"
             );
             assert!(
                 rect.height() < screen.height() - 2.0 * EDGE,
                 "the whole panel shows without scrolling on {screen:?}: {rect:?}"
             );
-            let replay_x = inner.left() + half / 2.0;
-            let new_x = inner.right() - half / 2.0;
-            // Both the top and the bottom of each button take a tap: 40 points tall at least.
-            for y in [inner.bottom() - 1.0, inner.bottom() - TOUCH + 1.0] {
-                assert_eq!(
-                    click(&ctx, screen, &info, pos2(replay_x, y)),
-                    Some(VictoryAction::Replay),
-                    "replay at y {y} on {screen:?}"
-                );
-                assert_eq!(
-                    click(&ctx, screen, &info, pos2(new_x, y)),
-                    Some(VictoryAction::NewMatch),
-                    "new match at y {y} on {screen:?}"
-                );
+            for (i, (text, action)) in row.iter().enumerate() {
+                let left = inner.left() + i as f32 * (each + GAP);
+                // Both edges, the top and the bottom of each button take a tap: 40 points tall
+                // at least.
+                for x in [left + 1.0, left + each / 2.0, left + each - 1.0] {
+                    for y in [inner.bottom() - 1.0, inner.bottom() - TOUCH + 1.0] {
+                        assert_eq!(
+                            click(&ctx, screen, &info, pos2(x, y)),
+                            Some(*action),
+                            "{text} at {x}, {y} on {screen:?}"
+                        );
+                    }
+                }
+                if i + 1 < row.len() {
+                    // The gap between two buttons does nothing.
+                    assert_eq!(
+                        click(
+                            &ctx,
+                            screen,
+                            &info,
+                            pos2(left + each + GAP / 2.0, inner.bottom() - TOUCH / 2.0)
+                        ),
+                        None,
+                        "after {text} on {screen:?}"
+                    );
+                }
             }
             // Just above the buttons is the table, which does nothing.
             assert_eq!(
@@ -481,7 +598,7 @@ mod tests {
                     &ctx,
                     screen,
                     &info,
-                    pos2(replay_x, inner.bottom() - TOUCH - 3.0)
+                    pos2(inner.left() + each / 2.0, inner.bottom() - TOUCH - 3.0)
                 ),
                 None,
                 "{screen:?}"
@@ -505,7 +622,16 @@ mod tests {
         // screenshot harness freezes, so a fade-in keyed on it would leave the screen faint
         // there. Every frame here is at the same instant; the first is egui's invisible sizing
         // pass, and from the next one on the scrim, the panel and its text are at full strength.
-        let info = info();
+        for info in [
+            info(),
+            info_with(NextStep::NextLevel),
+            info_with(NextStep::Retry),
+        ] {
+            drawn_at_full_strength(&info);
+        }
+    }
+
+    fn drawn_at_full_strength(info: &VictoryInfo) {
         let ctx = context();
         let scrim = Color32::from_rgba_unmultiplied(
             theme::DEEP.r(),
@@ -536,7 +662,7 @@ mod tests {
                 ..RawInput::default()
             };
             let mut output = ctx.run_ui(input, |ctx| {
-                victory_ui(ctx, &info);
+                victory_ui(ctx, info);
             });
             output.textures_delta.clear();
             if n == 0 {
@@ -575,6 +701,15 @@ mod tests {
             }
             assert!(scrims > 0, "frame {n}: no scrim in {shapes:?}");
             assert!(texts > 0, "frame {n}: no text in {shapes:?}");
+            if let Some(step) = info.next {
+                let label = step.label().to_uppercase();
+                assert!(
+                    shapes
+                        .iter()
+                        .any(|s| matches!(s, Shape::Text(t) if t.galley.text() == label)),
+                    "frame {n}: no {label} button"
+                );
+            }
         }
     }
 

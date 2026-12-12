@@ -10,15 +10,16 @@ HUD, the replay viewer, the victory screen) joins as a variant.
 | Screen | Content | Escape / BACK |
 |---|---|---|
 | `MainMenu` | CONTINUE (only while a match is in memory or saved), CAMPAIGN, CUSTOM LEVEL, SETTINGS | resumes the match, if any |
-| `LevelSelect` | one row per `Level::campaign()` entry: number, title, difficulty label | main menu |
+| `LevelSelect` | a `N of M won` line, then one row per `Level::campaign()` entry: number, the won mark `●` when won, title, difficulty label | main menu |
 | `CustomLevel` | the level-string field, PASTE, PLAY | main menu |
-| `Settings` | PIXEL SIZE 1×–4×, the readout's control | main menu |
+| `Settings` | PIXEL SIZE 1×–4×, the readout's control; kept across restarts | main menu |
 | `Game` | the match; a MENU button under the debug toggle (left of it is the REPLAY button's place) | main menu |
 
 The victory screen (#133) is drawn over `Game`. A decided match closes any menu, so the screen is
 seen at once, and while it is up the menu is not drawn and Escape does nothing: REPLAY opens the
-viewer on the match, NEW MATCH ends it and opens the main menu without CONTINUE. Starting a level
-clears the screen.
+viewer on the match, NEW MATCH ends it and opens the main menu without CONTINUE, and NEXT LEVEL or
+RETRY, when offered (*Campaign progress*), start a level through `App::start_level`. Starting a
+level clears the screen.
 
 Starting a level, from the list or the field, replaces the match in memory without asking. A replay
 on screen is closed first and its worlds put back, and while a menu is open the replay viewer
@@ -96,5 +97,51 @@ with a warning that it will not resume. WebKit counts the quota in UTF-16 bytes,
 characters, so there writes start failing near 180 000 commands: a refused write removes the older
 save and logs once that the match will not resume after a restart, and the match plays on.
 
-The pixel size applies at once and lasts until the page or app is closed, like every HUD setting;
-nothing is stored. Reduced motion is not a menu setting: it follows the system preference (#118).
+The pixel size applies at once and is kept (*Campaign progress*); every other HUD setting lasts
+until the page or app is closed. Reduced motion is not a menu setting: it follows the system
+preference (#118).
+
+## Campaign progress
+
+Status: decided (#154). The game remembers which campaign levels the player has won, offers the
+next one from the victory screen, and keeps the pixel size. Progress is shown, never enforced:
+every level stays playable.
+
+| Decision | Choice |
+|---|---|
+| What counts as won | The match is decided and its winner is a human faction (`Level::humans`). In a hot-seat level any human's win counts. A loss, a match still running, or a level outside the campaign records nothing |
+| Which level it is | Campaign level k when the match's `Level` equals `Level::campaign()[k].level` exactly; a pasted string identical to a campaign level is that level. Any difference makes it a custom level |
+| The record's key | The campaign index and the 64-bit FNV-1a hash of the level's canonical string (`Level`'s `Display`), so a level edited later is no longer marked by its old win. FNV-1a, not the standard library's hasher, so every platform and release computes the same value |
+| When it is written | On the frame the win is played (and on pause or suspend, with the autosave), before the autosave clears the decided match, and when the pixel size changes |
+| Level select | Each won row carries `●` after its number (the monospace font has no check mark, and a glyph of the font keeps the columns aligned); a header line says `N of M won` |
+| Victory screen | One row of equal buttons: REPLAY, NEW MATCH, then the next step at the end. After a human win on campaign level k that is not the last, NEXT LEVEL starts k + 1. After a loss, RETRY starts the same level again: a campaign level by its index, a custom one from its canonical string. After a win on the last level or on a custom level there is no third button. One row, not a full-width button above it, keeps the panel short enough for a 568 × 320 phone in landscape without scrolling |
+| Pixel size | Written on change; read in `App::new`, so the GPU starts at it and the first frame is drawn at it |
+
+The record lives in the slot `progress` of the autosave's storage (`save::Storage`): `localStorage`
+key `claimlands.progress` on the web, `progress.clr` beside `match.clr` on Android and iOS. Both
+owners write through one `save::SharedStorage`. It is a few lines of text, versioned by the first:
+
+```text
+CLP1
+pixel 2
+won 0 8f3c2a51d07be694
+won 3 01a2b3c4d5e6f708
+```
+
+| Line | Meaning |
+|---|---|
+| `CLP1` | the format and its version; always first |
+| `pixel N` | the pixel size, one of `PIXEL_SCALES` (1–4), at most once |
+| `won I H` | a won level: campaign index `I` from 0 in decimal digits (at most 32 bits, so every platform reads the same record alike), and `H`, the level hash in exactly 16 lowercase hexadecimal digits |
+
+Fields are separated by one space; lines end in `\n` (a `\r\n` is read too). The writer puts
+`pixel` first and the `won` lines in index order. Anything else — another first line, an unknown
+entry, an empty line, a value out of range, a sign, upper-case hex, `pixel` twice — makes the whole
+record unreadable.
+
+| Failure | Effect |
+|---|---|
+| No record | nothing won, the default pixel size; nothing is logged |
+| A record that is not `CLP1` (another version or format) or breaks a rule above | ignored with one log line naming the reason: nothing counts as won and the default pixel size applies. It is left in place and replaced by the next write (a win or a pixel-size change); a newer build's record is therefore overwritten by an older build that changes something |
+| The storage refuses the read | the same, with the storage's error in the line |
+| The storage refuses a write | one log line until a write succeeds again (then one line saying so); the change stays in memory, so the list keeps the mark until the app closes, and the match plays on |

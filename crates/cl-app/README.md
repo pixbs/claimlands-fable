@@ -24,8 +24,10 @@ no desktop binary. Local runs use the web build.
 | `start()` (wasm) | Installs panic and log hooks, appends the canvas, spawns the event loop with `WebStorage` | ported |
 | `android_main` | `GameActivity` entry via `android-activity`; saves in the internal data path | compiled by `mobile.yml` |
 | `claimlands_main` | iOS entry called from the Xcode project's `main.m`; saves in `Library/Application Support` | compiled by `mobile.yml` |
-| `App::new(attributes, storage)` | The app on a platform's `save::Storage`: a saved match found there is offered as CONTINUE | done |
+| `App::new(attributes, storage)` | The app on a platform's `save::Storage`: a saved match found there is offered as CONTINUE, the won campaign levels are marked in the list, and the kept pixel size is the one the GPU starts at | done |
 | `save::Storage`, `StorageError`, `MATCH_SLOT` | The storage seam: `load`, `store` and `clear` of one named text slot | done |
+| `save::SharedStorage` | One storage behind several owners (the autosave and the progress record), each writing through its own clone | new |
+| `progress::{ProgressStore, Progress, LevelKey, PROGRESS_SLOT, PROGRESS_VERSION}`, `progress::{level_hash, campaign_index, human_won}` | Campaign progress and the pixel size in the `progress` slot, as the versioned `CLP1` text (`docs/design/menus.md`, *Campaign progress*): `ProgressStore::load` at start-up (an unreadable, corrupt or unknown-version record counts as nothing won, with one log line), `track` whenever the match may have changed, which records a campaign level a human won (keyed by its index and the FNV-1a hash of its canonical string) and returns its index, `set_pixel_scale` on change; a refused write is logged once until a write succeeds | new |
 | `save::{WebStorage, FileStorage, MemoryStorage}` | `localStorage` with its errors returned, never thrown (wasm); one file per slot with atomic writes (native); slots in memory shared between clones (tests, and a platform with no data directory) | done |
 | `save::Autosave`, `save::resume` | The match in play kept in `MATCH_SLOT` as its `CLR1` recording: `restore` at start-up (discarding with a logged reason a save that does not parse, replay, or is decided), `begin` for a new or resumed match, `track` whenever the session may have changed, which writes only when `Session::revision` moved and clears the slot on victory; a refused write empties the slot (no older save comes back as the match) and is logged once until a write succeeds | done |
 | Tap picking and the hover ring | prototype section 6 through `cl_scenery::pick`; `setRing` as `Planet::set_hover`, a teal line strip around the hovered tile | ported |
@@ -34,7 +36,7 @@ no desktop binary. Local runs use the web build.
 | Reduced motion per platform (`platform::ReducedMotion`) | `prefers-reduced-motion` on the web, *Remove animations* on Android, *Reduce Motion* on iOS | done |
 | Cloud decks: one shell, one material per deck; `Planet::set_camera_distance` opens the see-through hole | section 5 (`buildClouds`), the see-through half of `stepSky` | ported |
 | `App::observe(&session, &events)` | Takes a command's events; the one that decides the match (R-VIC-01/02) opens the victory screen on the session's statistics and keeps its recording for `REPLAY`, which loads it into the replay viewer. `App::show_scripted_victory` does it for the web build's `?victory` | new |
-| `victory` | `victory_info(&GameState)`, the screen's pure view model (every `Stats` field destructured, so a new one fails to compile until shown); `decides(&events)`; `scripted_victory()`, a real R-VIC-01 win on `SCRIPTED_LEVEL`; `asks_for_scripted_victory(query)` | new |
+| `victory` | `victory_info(&GameState)`, the screen's pure view model (every `Stats` field destructured, so a new one fails to compile until shown); `next_step(campaign, &session)`, the NEXT LEVEL or RETRY the screen offers and the `LevelChoice` it starts through `App::start_level`; `decides(&events)`; `scripted_victory()`, a real R-VIC-01 win on `SCRIPTED_LEVEL`; `asks_for_scripted_victory(query)` | new |
 | `Halo`, `placement` | `makeGlow`'s quad and its per-frame parking | ported |
 | `Planet::set_surf_frame`, `Planet::set_sky_offset`, `Backdrop::flicker` | where the clocks land in the scene | ported |
 | `Viewer` | Replay viewer glue (opened from the debug panels' `REPLAY` toggle): `ReplayAction`s to `cl_session::Replay`, the `ReplayInfo` readout, autoplay on the frame clock, and each move of the replay handed to the scene once; `Viewer::take_played` gives the events of a change autoplay played. A loaded or pasted text goes into the panel's buffer with its command count when it parses and its turn count (`Replay::turns`) when it replays, for the summary of a recording too long to edit (#146) | done |
@@ -112,7 +114,11 @@ the replay viewer or its world on screen), then brings the planet up to date and
 - A finished match keeps its victory screen up whenever it is on screen: the screen opens on the
   frame after the deciding command, the human's or the computer's, and comes back when the replay
   its `REPLAY` opened is closed or the match is continued from the menu. `NEW MATCH` leaves the
-  match for the main menu, without CONTINUE.
+  match for the main menu, without CONTINUE; `NEXT LEVEL` and `RETRY` start their level through
+  `App::start_level`, like a pick from the list.
+- A campaign level a human wins is recorded in the same step that saves the match (every frame,
+  and on pause or suspend), before the autosave clears the decided match, and marked in the
+  campaign list at once. The pixel size is written whenever it changes.
 - The background prewarm builds one size a frame only while no pointer is held, as the
   prototype's `requestIdleCallback` does; a build at the largest sizes takes a few hundred
   milliseconds.
@@ -269,6 +275,19 @@ back. `tests/autosave.rs` is the property test: random matches on every campaign
 restored after every command, undo and end of turn, give the same state, recording, players, turn
 and snapshot, and keep playing the same. The web storage runs in headless Chromium
 (`docs/testing.md`, "Browser checks").
+Campaign progress is unit tested in `progress.rs`: the FNV-1a test vectors, the record's round trip
+and every way it can be refused (another format or version, unknown entries, signs, out-of-range
+and malformed numbers, a repeated pixel size), parsing noise without a panic, property tests that any record round-trips and any text parses or
+is refused without a panic, a campaign match resumed from its save and won later counting, every
+shipped level reading back as itself after a save, a win surviving a
+restart on `MemoryStorage` and on files, a changed level under the same index not counting, losses,
+custom levels and running matches recording nothing, and a failing storage for each failure path —
+a corrupt or unknown-version record, an unreadable slot and a refused write — each logging exactly
+one line (read through the test logger in `test_log.rs`). `app.rs` tests that a win marks the row
+and offers NEXT LEVEL for the following level, that the last level and custom levels offer none,
+that a loss offers RETRY of the same level (a custom one by its string), that the pixel size and a
+saved match share the storage and survive a restart, and that a shipped campaign level's mark comes
+back after one.
 The camera follow is unit tested (`r_turn_04_*`): which events are followed and which are not, that
 `aim` lands every tile of a sphere on the sub-camera point along the shortest arc, the antipodal
 and zero-length cases, that a glide stays on one great circle, the pause, reduced motion, the turn

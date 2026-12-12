@@ -35,6 +35,10 @@ pub const MAX_LEVEL_CHARS: usize = 1 << 16;
 /// be as long as the field: past this the middle of the message is cut, keeping the field it
 /// names at the start and the reason at the end.
 pub const MAX_ERROR_CHARS: usize = 160;
+/// Marks a won campaign level in its row, between the number and the title. A glyph of the
+/// monospace font itself, so a marked row keeps the columns of an unmarked one (the font has no
+/// check mark).
+pub const WON_MARK: char = '●';
 /// Main-menu entries with a match in memory, and without one.
 const MAIN_ITEMS: [MainItem; 4] = [
     MainItem::Continue,
@@ -61,6 +65,8 @@ pub struct LevelEntry {
     pub title: String,
     /// Difficulty label, e.g. `Easy`.
     pub difficulty: String,
+    /// The player has won this level as it is now (`docs/design/menus.md`, *Campaign progress*).
+    pub won: bool,
 }
 
 /// The level the player chose to start.
@@ -146,6 +152,28 @@ impl Menu {
     /// The campaign rows.
     pub fn levels(&self) -> &[LevelEntry] {
         &self.levels
+    }
+
+    /// How many campaign levels are won, for the list's `N of M won` line.
+    pub fn won_count(&self) -> usize {
+        self.levels.iter().filter(|l| l.won).count()
+    }
+
+    /// Marks campaign level `index` as won, as the app does when the player wins it. An index the
+    /// list does not have is ignored.
+    pub fn mark_won(&mut self, index: usize) {
+        let mut changed = false;
+        for level in self
+            .levels
+            .iter_mut()
+            .filter(|l| l.index == index && !l.won)
+        {
+            level.won = true;
+            changed = true;
+        }
+        if changed {
+            self.rows = level_rows(&self.levels);
+        }
     }
 
     /// Whether a match is in memory for CONTINUE to resume.
@@ -348,6 +376,9 @@ impl Menu {
         if !subtitle.is_empty() {
             ui.label(label(subtitle));
         }
+        if self.screen == Screen::LevelSelect {
+            ui.label(label(&won_line(self.won_count(), self.levels.len())));
+        }
         ui.add_space(GAP);
         match self.screen {
             Screen::MainMenu => {
@@ -521,8 +552,14 @@ pub fn elide(message: String, max: usize) -> String {
     out
 }
 
-/// The text of each campaign row: number, title and difficulty in aligned columns. The type is
-/// monospace, so padding every title to the longest one lines the difficulties up.
+/// The level list's progress line, e.g. `3 of 10 won`.
+pub fn won_line(won: usize, total: usize) -> String {
+    format!("{won} of {total} won")
+}
+
+/// The text of each campaign row: number, [`WON_MARK`] or a space, title and difficulty in aligned
+/// columns. The type is monospace, so padding every title to the longest one lines the
+/// difficulties up.
 pub fn level_rows(levels: &[LevelEntry]) -> Vec<String> {
     let title_width = levels
         .iter()
@@ -538,8 +575,9 @@ pub fn level_rows(levels: &[LevelEntry]) -> Vec<String> {
         .iter()
         .map(|l| {
             format!(
-                "{:02}  {:<title_width$}  {:>difficulty_width$}",
+                "{:02} {} {:<title_width$}  {:>difficulty_width$}",
                 l.index + 1,
+                if l.won { WON_MARK } else { ' ' },
                 l.title,
                 l.difficulty
             )
@@ -597,6 +635,7 @@ mod tests {
             index,
             title: title.to_owned(),
             difficulty: difficulty.to_owned(),
+            won: false,
         })
         .collect()
     }
@@ -823,14 +862,54 @@ mod tests {
         assert_eq!(
             rows,
             [
-                "01  Quiet Shore    Easy",
-                "02  Two Rivers   Normal",
-                "03  Last Stand   Brutal",
+                "01   Quiet Shore    Easy",
+                "02   Two Rivers   Normal",
+                "03   Last Stand   Brutal",
             ]
         );
         let widths: Vec<_> = rows.iter().map(|r| r.chars().count()).collect();
         assert!(widths.windows(2).all(|w| w[0] == w[1]), "{rows:?}");
         assert!(level_rows(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_won_level_shows_its_mark_and_counts_in_the_header() {
+        let mut levels = entries();
+        levels[2].won = true;
+        let mut m = Menu::new(levels);
+        assert_eq!(m.won_count(), 1);
+        assert_eq!(won_line(m.won_count(), m.levels().len()), "1 of 3 won");
+        assert_eq!(m.rows[2], "03 ● Last Stand   Brutal");
+        assert_eq!(m.rows[0], "01   Quiet Shore    Easy");
+        m.mark_won(0);
+        assert!(m.levels()[0].won);
+        assert_eq!(
+            m.rows[0], "01 ● Quiet Shore    Easy",
+            "the row is laid out again"
+        );
+        assert_eq!(m.won_count(), 2);
+        m.mark_won(0);
+        m.mark_won(7);
+        assert_eq!(m.won_count(), 2, "again, or past the list: nothing");
+        let widths: Vec<_> = m.rows.iter().map(|r| r.chars().count()).collect();
+        assert!(widths.windows(2).all(|w| w[0] == w[1]), "{:?}", m.rows);
+        assert_eq!(won_line(0, 10), "0 of 10 won");
+    }
+
+    #[test]
+    fn the_won_mark_is_one_column_of_the_monospace_font() {
+        // A glyph from a fallback font would be another width and shift the marked rows.
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        ctx.fonts_mut(|fonts| {
+            let font = egui::FontId::monospace(BODY_PX);
+            assert!(fonts.has_glyph(&font, WON_MARK));
+            assert_eq!(
+                fonts.glyph_width(&font, WON_MARK),
+                fonts.glyph_width(&font, '0')
+            );
+        });
     }
 
     #[test]
@@ -840,16 +919,18 @@ mod tests {
                 index: 9,
                 title: "Ödland".to_owned(),
                 difficulty: "Hard".to_owned(),
+                won: false,
             },
             LevelEntry {
                 index: 10,
                 title: "Isles".to_owned(),
                 difficulty: "Easy".to_owned(),
+                won: true,
             },
         ];
         assert_eq!(
             level_rows(&levels),
-            ["10  Ödland  Hard", "11  Isles   Easy"]
+            ["10   Ödland  Hard", "11 ● Isles   Easy"]
         );
     }
 
@@ -897,7 +978,9 @@ mod tests {
             theme::INK,
             field,
         ];
-        let mut m = menu();
+        let mut levels = entries();
+        levels[1].won = true;
+        let mut m = Menu::new(levels);
         m.started();
         for screen in [
             Screen::MainMenu,
@@ -954,6 +1037,96 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn every_control_on_every_screen_is_touch_sized() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        // Text can be selected, so it senses a press; it is no control. The buttons and the
+        // level-string field are what is left.
+        ctx.all_styles_mut(|s| s.interaction.selectable_labels = false);
+        let mut levels = entries();
+        levels[0].won = true;
+        let mut m = Menu::new(levels);
+        m.started();
+        for (item, screen) in [
+            (None, Screen::MainMenu),
+            (Some(MainItem::Campaign), Screen::LevelSelect),
+            (Some(MainItem::CustomLevel), Screen::CustomLevel),
+            (Some(MainItem::Settings), Screen::Settings),
+            (Some(MainItem::Continue), Screen::Game),
+        ] {
+            m.back();
+            if let Some(item) = item {
+                m.choose(item);
+            }
+            assert_eq!(m.screen(), screen);
+            for _ in 0..3 {
+                frame(&ctx, &mut m, vec![]);
+            }
+            let controls: Vec<Rect> = ctx.viewport(|v| {
+                v.prev_pass
+                    .widgets
+                    .layers()
+                    .flat_map(|(_, widgets)| widgets.iter())
+                    .filter(|w| w.visible && w.enabled && w.sense.senses_click())
+                    .map(|w| w.interact_rect)
+                    .collect()
+            });
+            assert!(!controls.is_empty(), "{screen:?}: no controls");
+            for r in controls {
+                assert!(
+                    r.width() >= TOUCH - 0.5 && r.height() >= TOUCH - 0.5,
+                    "{screen:?}: {r:?} is under {TOUCH} px"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_level_list_says_how_many_levels_are_won() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut levels = entries();
+        levels[1].won = true;
+        let mut m = Menu::new(levels);
+        m.choose(MainItem::Campaign);
+        let texts = |ctx: &egui::Context, m: &mut Menu| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(390.0, 844.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let _ = m.ui(ui.ctx(), 3);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|c| match c.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        texts(&ctx, &mut m);
+        let shown = texts(&ctx, &mut m);
+        assert!(shown.iter().any(|t| t == "1 OF 3 WON"), "{shown:?}");
+        assert!(
+            shown.iter().any(|t| t == "02 ● Two Rivers   Normal"),
+            "{shown:?}"
+        );
+        m.mark_won(2);
+        let shown = texts(&ctx, &mut m);
+        assert!(shown.iter().any(|t| t == "2 OF 3 WON"), "{shown:?}");
+        m.back();
+        texts(&ctx, &mut m);
+        let shown = texts(&ctx, &mut m);
+        assert!(
+            !shown.iter().any(|t| t.ends_with(" WON")),
+            "only the list: {shown:?}"
+        );
     }
 
     #[test]

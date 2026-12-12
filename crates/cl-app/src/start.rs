@@ -6,14 +6,17 @@ use cl_level::{CampaignLevel, Level};
 use cl_session::{Session, SessionError};
 use cl_ui::{LevelChoice, LevelEntry};
 
-/// The menu's rows for the campaign, in play order.
-pub(crate) fn level_entries(campaign: &[CampaignLevel]) -> Vec<LevelEntry> {
+use crate::progress::Progress;
+
+/// The menu's rows for the campaign, in play order, each marked won when `progress` has it won.
+pub(crate) fn level_entries(campaign: &[CampaignLevel], progress: &Progress) -> Vec<LevelEntry> {
     campaign
         .iter()
         .map(|c| LevelEntry {
             index: c.index,
             title: c.title.clone(),
             difficulty: c.difficulty.label().to_owned(),
+            won: progress.is_won(c),
         })
         .collect()
 }
@@ -43,18 +46,38 @@ pub(crate) fn start_match(
 #[allow(clippy::pedantic)]
 mod tests {
     use super::*;
+    use crate::progress::LevelKey;
 
     #[test]
     fn the_menu_lists_every_campaign_level_in_order() {
         let campaign = Level::campaign();
-        let entries = level_entries(&campaign);
+        let entries = level_entries(&campaign, &Progress::default());
         assert_eq!(entries.len(), cl_level::CAMPAIGN_LEN);
         for (i, (e, c)) in entries.iter().zip(&campaign).enumerate() {
             assert_eq!(e.index, i);
             assert_eq!(e.title, c.title);
             assert_eq!(e.difficulty, c.difficulty.label());
+            assert!(!e.won);
         }
         assert_eq!(entries[0].title, "Quiet Shore");
+    }
+
+    #[test]
+    fn a_row_is_marked_won_only_for_the_level_as_it_is() {
+        let campaign = Level::campaign();
+        let mut progress = Progress::default();
+        progress.win(LevelKey::of(2, &campaign[2].level));
+        // A record of level 5 as it was before an edit: its hash no longer matches.
+        progress.win(LevelKey {
+            index: 4,
+            hash: crate::progress::level_hash(&campaign[4].level) ^ 1,
+        });
+        let won: Vec<usize> = level_entries(&campaign, &progress)
+            .iter()
+            .filter(|e| e.won)
+            .map(|e| e.index)
+            .collect();
+        assert_eq!(won, [2]);
     }
 
     #[test]
