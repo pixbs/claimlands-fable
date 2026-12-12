@@ -362,14 +362,26 @@ impl Hud {
             let screen = ctx.content_rect();
             let room = notice::Room::between(screen, placed.status, placed.bar, above);
             // The corner toggles and the readout stay clear: the stack stops above whichever it
-            // would meet.
-            let avoid: Vec<Rect> = ctx.memory(|m| {
-                [m.area_rect(toggle_id()), below]
-                    .into_iter()
-                    .flatten()
-                    .collect()
+            // would meet. The MENU button under the toggles, drawn after the HUD, is passed by
+            // narrowing the notices to its last place.
+            let (avoid, beside): (Vec<Rect>, Vec<Rect>) = ctx.memory(|m| {
+                (
+                    [m.area_rect(toggle_id()), below]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                    m.area_rect(menu::button_id()).into_iter().collect(),
+                )
             });
-            notice::notices_ui(ctx, view, &info.notices, room, &avoid, &mut actions);
+            notice::notices_ui(
+                ctx,
+                view,
+                &info.notices,
+                room,
+                &avoid,
+                &beside,
+                &mut actions,
+            );
         }
         actions
     }
@@ -1223,6 +1235,9 @@ mod tests {
                     ..Hud::default()
                 };
                 let info = with_notices(MAX_NOTICES);
+                // The match's MENU button, drawn after the HUD as the app does.
+                let mut menu = menu::Menu::new(Vec::new());
+                menu.started();
                 for _ in 0..3 {
                     let input = RawInput {
                         screen_rect: Some(screen),
@@ -1231,6 +1246,7 @@ mod tests {
                     };
                     let mut output = ctx.run_ui(input, |ctx| {
                         hud.ui(ctx, &info);
+                        menu.ui(ctx, 1);
                     });
                     output.textures_delta.clear();
                 }
@@ -1248,6 +1264,7 @@ mod tests {
                     .into_iter()
                     .filter_map(|id| shown(&ctx, id))
                     .collect();
+                panels.extend(ctx.memory(|m| m.area_rect(menu::button_id())));
                 if debug {
                     panels.extend([readout_id(), controls_id()].map(|id| shown(&ctx, id).unwrap()));
                 }
@@ -1267,6 +1284,45 @@ mod tests {
                         assert!(!other.intersects(*n), "{screen:?}: notices overlap");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn r_ui_03_notices_pass_the_menu_button_on_a_small_phone() {
+        // A short status panel, as before the first selection: the newest notice then stands
+        // beside the MENU button, whose label makes it wider than the toggle above it.
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(360.0, 740.0));
+        let mut info = with_notices(MAX_NOTICES);
+        if let MatchInfo::Playing(view) = &mut info.game {
+            view.treasury = None;
+        }
+        let ctx = context();
+        let mut hud = Hud::default();
+        let mut menu = menu::Menu::new(Vec::new());
+        menu.started();
+        for _ in 0..3 {
+            let input = RawInput {
+                screen_rect: Some(screen),
+                ..RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ctx| {
+                hud.ui(ctx, &info);
+                menu.ui(ctx, 1);
+            });
+            output.textures_delta.clear();
+        }
+        let button = ctx
+            .memory(|m| m.area_rect(menu::button_id()))
+            .expect("the MENU button");
+        let first = shown(&ctx, notice::slot_id(0)).expect("the newest notice");
+        assert!(
+            first.top() < button.bottom(),
+            "{first:?} beside {button:?}: the case this test is for"
+        );
+        for slot in 0..MAX_NOTICES {
+            if let Some(n) = shown(&ctx, notice::slot_id(slot)) {
+                assert!(!n.intersects(button), "{n:?} on the MENU button {button:?}");
             }
         }
     }

@@ -459,6 +459,27 @@ pub(crate) fn stack(
     rects
 }
 
+/// The widest a notice may be on `screen` with the stack starting at `top`: `max_width`, narrowed
+/// so a notice centred on the screen keeps [`GAP`] from each of `beside` that reaches below `top`
+/// and stands wholly to one side of the centre (the MENU button under the corner toggle, whose
+/// label can be wider than the toggle). Never below [`MIN_TOUCH`].
+pub(crate) fn clear_width(screen: Rect, max_width: f32, top: f32, beside: &[Rect]) -> f32 {
+    let centre = screen.center().x;
+    let half = beside
+        .iter()
+        .filter(|r| r.bottom() > top)
+        .fold(max_width / 2.0, |half, r| {
+            if r.left() >= centre {
+                half.min(r.left() - centre - GAP)
+            } else if r.right() <= centre {
+                half.min(centre - r.right() - GAP)
+            } else {
+                half
+            }
+        });
+    (2.0 * half).max(MIN_TOUCH)
+}
+
 /// Where the stack may go this frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Room {
@@ -492,19 +513,25 @@ pub(crate) fn slot_id(slot: usize) -> Id {
     Id::unique("notice").with(slot)
 }
 
-/// Draws `shown` (newest first) in `room`, clear of `avoid`, in the colours of `view`. A tap on
-/// a notice that names a tile reports [`HudAction::Centre`]; a tap on any notice is the notice's,
-/// never the planet's.
+/// Draws `shown` (newest first) in `room`, clear of `avoid` and narrow enough to pass `beside`
+/// ([`clear_width`]), in the colours of `view`. A tap on a notice that names a tile reports
+/// [`HudAction::Centre`]; a tap on any notice is the notice's, never the planet's.
 pub(crate) fn notices_ui(
     ctx: &egui::Context,
     view: &GameView,
     shown: &[ShownNotice],
     room: Room,
     avoid: &[Rect],
+    beside: &[Rect],
     actions: &mut Vec<HudAction>,
 ) {
     let screen = ctx.content_rect();
-    let max_width = crate::game::status_max_width(screen);
+    let max_width = clear_width(
+        screen,
+        crate::game::status_max_width(screen),
+        room.top,
+        beside,
+    );
     let shown = &shown[..shown.len().min(MAX_NOTICES)];
     let galleys: Vec<std::sync::Arc<Galley>> = shown
         .iter()
@@ -999,6 +1026,29 @@ mod tests {
         let rects = stack(screen, 50.0, 300.0, &sizes, &[panel]);
         assert_eq!(rects.len(), 1, "the wide second notice meets the panel");
         assert!(stack(screen, 50.0, 60.0, &sizes, &[]).is_empty());
+    }
+
+    #[test]
+    fn notices_narrow_to_pass_a_button_at_the_side() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(360.0, 740.0));
+        // The MENU button on a phone: 42 wide, 12 from the right edge.
+        let menu = Rect::from_min_size(pos2(306.0, 48.0), vec2(42.0, 42.0));
+        let width = clear_width(screen, 256.0, 66.0, &[menu]);
+        assert_eq!(width, 2.0 * (306.0 - 180.0 - GAP));
+        let notice = Rect::from_center_size(pos2(180.0, 86.0), vec2(width, 40.0));
+        assert!(notice.right() + GAP <= menu.left());
+        // A button above the stack, or one across the centre, narrows nothing.
+        assert_eq!(clear_width(screen, 256.0, 100.0, &[menu]), 256.0);
+        let wide = Rect::from_min_size(pos2(100.0, 48.0), vec2(200.0, 42.0));
+        assert_eq!(clear_width(screen, 256.0, 66.0, &[wide]), 256.0);
+        // On its left too, and never below a touch.
+        let left = Rect::from_min_size(pos2(12.0, 48.0), vec2(42.0, 42.0));
+        assert_eq!(
+            clear_width(screen, 256.0, 66.0, &[left]),
+            2.0 * (180.0 - 54.0 - GAP)
+        );
+        let huge = Rect::from_min_size(pos2(181.0, 48.0), vec2(170.0, 42.0));
+        assert_eq!(clear_width(screen, 256.0, 66.0, &[huge]), MIN_TOUCH);
     }
 
     #[test]

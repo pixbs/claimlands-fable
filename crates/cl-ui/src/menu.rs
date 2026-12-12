@@ -474,7 +474,7 @@ impl Menu {
     /// In a match: one button under the debug toggle that opens the main menu. Left of the toggle
     /// is where the REPLAY button appears with the debug panels.
     fn game_ui(&mut self, ctx: &egui::Context) {
-        hud_area("menu-button")
+        crate::hud_area_with(button_id())
             .anchor(Align2::RIGHT_TOP, vec2(-GUTTER, GUTTER + TOGGLE + GAP))
             .show(ctx, |ui| {
                 // Over the planet the button carries the panel fill, as the prototype's `#dbg` does.
@@ -487,6 +487,11 @@ impl Menu {
                 }
             });
     }
+}
+
+/// Area of the in-match MENU button.
+pub(crate) fn button_id() -> egui::Id {
+    egui::Id::unique("menu-button")
 }
 
 /// What a pixel-size button does: switch to `wanted` unless it is already in use or not offered.
